@@ -42,6 +42,9 @@ python -m atomic.run --dataset asqa --mock --data tests/fixtures/asqa.json --out
 ## 超算上运行
 
 ```bash
+# 0. 检查环境：调度器、依赖、模型路径（只读，不需要 GPU）
+python scripts/check_env.py
+
 # 1. 先确认数据能被正确读取（只读，不需要 GPU）
 python scripts/inspect_dataset.py asqa /data/t_2014041/datasets/asqa_dataset
 

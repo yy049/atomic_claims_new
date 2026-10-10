@@ -1,6 +1,8 @@
 #!/bin/bash
 # Start vLLM, wait until it is ready, run the pipeline, stop vLLM.
 #   sbatch scripts/run_slurm.sh asqa [extra args for atomic.run, e.g. --limit 200]
+# Without a scheduler, on a node that has the GPUs:  bash scripts/run_slurm.sh asqa ...
+# Job log: atomic-claims-<jobid>.out in the submit directory; vLLM log: logs/vllm-<jobid>.log
 #
 # ASSUMPTIONS TO ADAPT: Slurm scheduler, 3 GPUs per job (2 for Qwen, 1 for NLI),
 # and the partition / environment lines marked TODO.
@@ -10,7 +12,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=128G
 #SBATCH --time=48:00:00
-#SBATCH --output=logs/%x-%j.out
+#SBATCH --output=%x-%j.out
 ##SBATCH --partition=TODO
 
 set -euo pipefail
@@ -19,6 +21,8 @@ shift
 
 # TODO: activate the environment that has vllm / torch / transformers, e.g.
 # source ~/miniconda3/etc/profile.d/conda.sh && conda activate vllm
+echo "host=$(hostname) job=${SLURM_JOB_ID:-none} python=$(command -v python) vllm=$(command -v vllm || echo MISSING)"
+command -v vllm > /dev/null || { echo "ERROR: 'vllm' not on PATH - activate the environment above"; exit 1; }
 
 MODEL=${MODEL:-/data/t_2014041/models/Qwen2.5-32B-Instruct}
 VLLM_GPUS=${VLLM_GPUS:-0,1}     # GPUs for Qwen (bf16 weights are ~65 GB)
