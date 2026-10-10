@@ -12,6 +12,7 @@ _CONJUNCTION = re.compile(
     r"\b(?:and|but|while|whereas|although|though|as well as|in addition|also)\b|;",
     re.IGNORECASE,
 )
+_DEFINITE_SUBJECT = re.compile(r"(?:The|This|That|These|Those)\s+[a-z]")
 _WORD = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
     "a an the of in on at to for by with from as is are was were be been being and or but "
@@ -55,6 +56,8 @@ def form_flags(claim, max_words):
         flags.add("conjunction")
     if _PRONOUN.search(claim):
         flags.add("pronoun")
+    if _DEFINITE_SUBJECT.match(claim):
+        flags.add("definite_subject")  # "The film was ..." - which film?
     return flags
 
 

@@ -48,6 +48,7 @@ def _bool_schema(*names):
 ENTAIL_SCHEMA = _bool_schema("entailed")
 FORM_SCHEMA = _bool_schema("atomic", "self_contained")
 QA_JUDGE_SCHEMA = _bool_schema("correct")
+NON_CONTENT_SCHEMA = _bool_schema("has_information")
 
 # ---------------------------------------------------------------- decompose
 
@@ -57,16 +58,32 @@ You are given the question, the full answer (context only) and the target senten
 
 Rules:
 1. Atomic: each claim states exactly one fact and cannot be split into smaller claims without losing or changing meaning.
-2. Self-contained: each claim must be fully understandable without the question, the answer or the other claims. Replace pronouns and vague references ("he", "it", "the film", "this") with the explicit entity they refer to, using ONLY the question and the full answer. Replace a generic "you"/"your" with "a person"/"a person's".
+2. Self-contained: each claim must be fully understandable without the question, the answer or the other claims. Replace pronouns and vague references ("he", "it", "the film", "this") with the explicit entity they refer to, using ONLY the question and the full answer. Replace a generic "you"/"your" with "a person"/"a person's". Never write a bare "the film", "the game", "the group", "the song" when the question or the answer names it: write the name.
 3. No fabrication: never add information that is not stated in the target sentence. Context may be used only to resolve references, never to add new facts.
 4. No omission: together the claims must cover every piece of information in the target sentence.
 5. Preserve qualifiers exactly: times, places, quantities, numbers, names, negation, hedges ("may", "probably", "often") and attribution ("according to X", "some scientists think").
 6. Do not break logical relations: a condition ("if A, B"), a cause ("A because B"), a comparison or a contrast must stay inside ONE claim when splitting it would assert something the sentence does not assert.
 7. Rephrasing is allowed; changing the meaning is not. Copy names, numbers and dates verbatim.
 8. Label each claim "factual" (a checkable statement about the world) or "opinion" (a personal view, preference or recommendation; attribute it to "the author of the answer").
-9. If the target sentence carries no information about the topic (greetings, thanks, edit notes, pure filler, a bare question), return "sentence_type": "non_content" with an empty claims list. Otherwise use "content".
+{rule_9}
 
 Return only JSON: {"sentence_type": "content" | "non_content", "claims": [{"text": "...", "type": "factual" | "opinion"}]}"""
+
+
+_RULE_9_ALLOW = (
+    '9. If the target sentence carries no information about the topic (greetings, thanks, edit '
+    'notes, pure filler, a bare question), return "sentence_type": "non_content" with an empty '
+    'claims list. Otherwise use "content".'
+)
+_RULE_9_FORBID = (
+    '9. Every target sentence carries information: always return "sentence_type": "content" with '
+    "at least one claim. If the target sentence is an incomplete fragment, use the full answer to "
+    "work out what it states."
+)
+_SYSTEM = {
+    True: DECOMPOSE_SYSTEM.replace("{rule_9}", _RULE_9_ALLOW),
+    False: DECOMPOSE_SYSTEM.replace("{rule_9}", _RULE_9_FORBID),
+}
 
 
 def decompose_user(question, context, sentence, must_keep=()):
@@ -180,9 +197,9 @@ _FEWSHOT = {
 }
 
 
-def decompose_messages(dataset, question, context, sentence, must_keep=()):
+def decompose_messages(dataset, question, context, sentence, must_keep=(), allow_non_content=True):
     return (
-        [{"role": "system", "content": DECOMPOSE_SYSTEM}]
+        [{"role": "system", "content": _SYSTEM[bool(allow_non_content)]}]
         + _FEWSHOT[dataset]
         + [{"role": "user", "content": decompose_user(question, context, sentence, must_keep)}]
     )
@@ -262,6 +279,18 @@ def form_messages(claim):
     return [
         {"role": "system", "content": FORM_SYSTEM},
         {"role": "user", "content": f"Claim: {claim}"},
+    ]
+
+
+NON_CONTENT_SYSTEM = """You decide whether one sentence of an answer carries any information about the topic of the question.
+"has_information" is false only for greetings, thanks, edit notes, sign-offs, pure filler ("So..", "Hope this helps!") or a bare question. It is true for anything that states, explains, lists or even fragmentarily mentions something about the topic.
+Return only JSON: {"has_information": true | false}"""
+
+
+def non_content_messages(question, sentence):
+    return [
+        {"role": "system", "content": NON_CONTENT_SYSTEM},
+        {"role": "user", "content": f"Question: {question}\nSentence: {sentence}"},
     ]
 
 

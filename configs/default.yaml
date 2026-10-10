@@ -12,11 +12,15 @@ datasets:
     files: "*"          # 目录下参与处理的文件名通配符，如 "*dev*"
     split: null         # ASQA.json 这类 {"train":{...},"dev":{...}} 结构时选择 split；null=全部
     annotations: all    # all | first：一个问题有多条 long_answer 时是否全部处理
+    sentence_terminators: ".?"   # 不按 "!" 分句：百科文本里 "!" 多是标题的一部分（Up! Tour）
+    allow_non_content: false     # 标注者写的答案每句都有内容，不允许标成"无信息句"
   eli5:
     files: "*"
     split: null
     answers: top1       # top1（得分最高的回答）| all
     subreddits: null    # 只保留这些子版块，如 [explainlikeimfive]；null=不过滤
+    sentence_terminators: ".!?"
+    allow_non_content: true      # 寒暄/致谢可标成无信息句，但需另一次 LLM 判断确认
   qampari:
     files: "*"
     split: null

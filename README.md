@@ -56,7 +56,16 @@ bash scripts/run_job.sh asqa
 bash scripts/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
 ```
 
-`scripts/run_job.sh` 会自动挑选空闲显存最多的两张 GPU（一张跑 Qwen，一张跑 NLI），需在装有 vllm 的环境里执行；也可用 `VLLM_GPUS=4 NLI_GPU=5` 手动指定。长任务建议用 `nohup ... &` 或 tmux 挂在后台。
+`scripts/run_job.sh` 会自动挑选空闲显存最多的两张 GPU（一张跑 Qwen，一张跑 NLI）和一个空闲端口，需在装有 vllm 的环境里执行；也可用 `VLLM_GPUS=4 NLI_GPU=5` 手动指定。
+
+长任务用 PBS 批处理提交（退出登录后继续运行），参数与 `run_job.sh` 相同：
+
+```bash
+bash scripts/submit_pbs.sh asqa --set datasets.asqa.split=dev
+QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard 0/4
+```
+
+作业输出在 `logs/job-<数据集>-<时间>.out`。同时提交多个作业时，用 `VLLM_GPUS` / `NLI_GPU` 给每个作业指定不同的卡，否则它们可能选中同一张。
 
 常用参数：`--retry-failed` 重跑 failed / warning 的单元；`--set a.b=c` 覆盖 `configs/default.yaml` 里的任意配置。
 

@@ -30,6 +30,17 @@ class SegmentTest(unittest.TestCase):
         self.assertEqual(split_sentences(text),
                          ["First point.", "second point", "third point.", "Fourth one."])
 
+    def test_titles_with_exclamation_marks(self):
+        text = "In the second concert tour (Up! Tour), Emerson Drive performed. Park portrays Eun Jae in Hello My Twenties! Season 1."
+        self.assertEqual(split_sentences(text, ".?"), [
+            "In the second concert tour (Up! Tour), Emerson Drive performed.",
+            "Park portrays Eun Jae in Hello My Twenties! Season 1.",
+        ])
+        self.assertEqual(split_sentences("It rained (a lot. Then it stopped.", ".!?"),
+                         ["It rained (a lot.", "Then it stopped."])  # never-closed bracket
+        self.assertEqual(split_sentences("Wow! It works. (Really! Yes.) Done.", ".!?"),
+                         ["Wow!", "It works.", "(Really! Yes.)", "Done."])
+
     def test_window_keeps_head_and_target(self):
         sentences = [f"Sentence number {i} is here." for i in range(50)]
         text = window(sentences, 30, 200)
@@ -52,6 +63,9 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(checks.form_flags("Paris is the capital of France.", 25), set())
         self.assertEqual(checks.form_flags("He was born and raised in Paris.", 25),
                          {"pronoun", "conjunction"})
+        self.assertEqual(checks.form_flags("The film was written by Patricia Knop.", 25),
+                         {"definite_subject"})
+        self.assertEqual(checks.form_flags("The Beatles released Abbey Road.", 25), set())
 
 
 class DataTest(unittest.TestCase):
@@ -103,8 +117,9 @@ class ParseTest(unittest.TestCase):
 class ScriptedLLM:
     """Returns queued outputs for "decompose"; judges answer from fixed tables."""
 
-    def __init__(self, outputs, not_atomic=(), entail_judge=True):
+    def __init__(self, outputs, not_atomic=(), entail_judge=True, has_information=False):
         self.outputs, self.not_atomic, self.entail_judge = list(outputs), set(not_atomic), entail_judge
+        self.has_information = has_information
         self.calls = []
 
     async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
@@ -118,6 +133,8 @@ class ScriptedLLM:
             return {"atomic": claim not in self.not_atomic, "self_contained": True}
         if name == "entail_judge":
             return {"entailed": self.entail_judge}
+        if name == "non_content_judge":
+            return {"has_information": self.has_information}
         return {"correct": True}
 
 
@@ -136,8 +153,8 @@ class PipelineTest(unittest.TestCase):
         stats = {}
         return Pipeline(cfg, llm, NLIService(cfg["nli"], stats), stats), stats
 
-    def unit(self, must_keep=()):
-        return Unit("s::0", "s", "asqa", 0, self.SENTENCE, self.QUESTION,
+    def unit(self, must_keep=(), dataset="asqa"):
+        return Unit("s::0", "s", dataset, 0, self.SENTENCE, self.QUESTION,
                     sentences=[self.SENTENCE], must_keep=list(must_keep))
 
     def run_unit(self, llm, unit=None, **overrides):
@@ -162,6 +179,15 @@ class PipelineTest(unittest.TestCase):
         feedback = [m for name, m in llm.calls if name == "decompose"][1][-1]["content"]
         self.assertIn("Claim 3", feedback)
         self.assertIn("not fully supported", feedback)
+
+    def test_repair_conversation_keeps_all_attempts_and_votes(self):
+        partial = claims("Leonard Cohen wrote Hallelujah in 1984.")
+        llm = ScriptedLLM([partial] * 3)
+        record, _ = self.run_unit(llm, max_repair_rounds=2, keep_history=True)
+        rounds = [m for name, m in llm.calls if name == "decompose"]
+        self.assertEqual(len(rounds[2]) - len(rounds[0]), 4)  # two (assistant, user) pairs
+        incomplete = [i for i in record["history"][0]["issues"] if i["code"] == "incomplete"][0]
+        self.assertEqual(incomplete["nli"], {"mock": False})
 
     def test_omission_fails_after_max_rounds(self):
         partial = claims("Leonard Cohen wrote Hallelujah in 1984.")
@@ -194,11 +220,23 @@ class PipelineTest(unittest.TestCase):
 
     def test_non_content(self):
         empty = {"sentence_type": "non_content", "claims": []}
-        record, _ = self.run_unit(ScriptedLLM([empty]))
+        # eli5: accepted only when the second-opinion judge agrees
+        llm = ScriptedLLM([empty])
+        record, _ = self.run_unit(llm, unit=self.unit(dataset="eli5"))
         self.assertEqual(record["status"], "non_content")
-        unit = self.unit(must_keep=[("John Cale", ["John Cale"])])
-        record, _ = self.run_unit(ScriptedLLM([empty, self.GOOD]), unit=unit)
+        self.assertIn("non_content_judge", [name for name, _ in llm.calls])
+        record, stats = self.run_unit(ScriptedLLM([empty, self.GOOD], has_information=True),
+                                      unit=self.unit(dataset="eli5"))
         self.assertEqual((record["status"], record["rounds"]), ("passed", 1))
+        self.assertEqual(stats["issue.wrong_non_content"], 1)
+        # asqa: never accepted, and the prompt says so
+        llm = ScriptedLLM([empty, self.GOOD])
+        record, _ = self.run_unit(llm)
+        self.assertEqual((record["status"], record["rounds"]), ("passed", 1))
+        self.assertIn("always return", llm.calls[0][1][0]["content"])
+        self.assertNotIn("non_content_judge", [name for name, _ in llm.calls])
+        record, _ = self.run_unit(ScriptedLLM([empty] * 4))
+        self.assertEqual(record["status"], "failed")
 
     def test_llm_error_is_recorded(self):
         record, _ = self.run_unit(ScriptedLLM([]))

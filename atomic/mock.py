@@ -37,6 +37,8 @@ def _respond(name, messages):
         return {"entailed": content_tokens(hypothesis) <= content_tokens(premise)}
     if name == "form_judge":
         return {"atomic": True, "self_contained": True}
+    if name == "non_content_judge":
+        return {"has_information": False}
     if name == "qampari_judge":
         return {"correct": True}
     return {}

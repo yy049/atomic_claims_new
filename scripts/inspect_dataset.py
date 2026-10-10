@@ -39,15 +39,17 @@ def main():
     for record in iter_records(path, cfg.get("files") or "*", cfg.get("split")):
         print(json.dumps(shorten(record), indent=2, ensure_ascii=False, default=str))
         break
+    terminators = cfg.get("sentence_terminators") or ".!?"
     print("\n== loader result ==")
     count = units = 0
     for sample in iter_samples(dataset, path, cfg):
         if count == 0:
             print("first sample:", json.dumps(shorten(sample.__dict__), indent=2, ensure_ascii=False))
             if sample.answer:
-                print("sentences:", json.dumps(split_sentences(sample.answer)[:5], indent=2))
+                print("sentences:", json.dumps(split_sentences(sample.answer, terminators)[:5], indent=2))
         count += 1
-        units += len(sample.answers) if dataset == "qampari" else len(split_sentences(sample.answer))
+        units += (len(sample.answers) if dataset == "qampari"
+                  else len(split_sentences(sample.answer, terminators)))
     print(f"\nsamples: {count:,}   units (LLM decomposition calls, before repairs): {units:,}")
 
 

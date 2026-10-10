@@ -3,6 +3,7 @@
 Deliberately conservative: when unsure it does NOT split, because an over-long
 unit is still decomposed correctly, while a sentence cut in half is not.
 """
+import functools
 import re
 
 # Abbreviations that never end a sentence when followed by a capitalised word.
@@ -16,7 +17,14 @@ _ABBR_BEFORE_DIGIT = {
     "no", "nos", "vol", "fig", "pp", "ca", "approx", "ch", "sec", "jan", "feb",
     "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
 }
-_BOUNDARY = re.compile(r"([.!?]+[\"')\]”’]*)\s+(?=[\"'(\[“‘]?[A-Z0-9])")
+
+
+@functools.lru_cache(maxsize=None)
+def _boundary(terminators):
+    chars = re.escape(terminators)
+    return re.compile(rf"([{chars}]+[\"')\]”’]*)\s+(?=[\"'(\[“‘]?[A-Z0-9])")
+
+
 _DOTTED = re.compile(r"(?:[a-z]\.)+[a-z]?")
 _BULLET = re.compile(r"^\s*(?:[-*•]+|\d+[.)])\s+")
 
@@ -37,10 +45,20 @@ def _is_false_boundary(before, punct, after):
     return False
 
 
-def _split_paragraph(text):
+def _inside_brackets(sentence, rest):
+    """True if a "(" or "[" opened in `sentence` is only closed later: "(Up! Tour)"."""
+    for opener, closer in ("()", "[]"):
+        if sentence.count(opener) > sentence.count(closer) and closer in rest:
+            return True
+    return False
+
+
+def _split_paragraph(text, terminators):
     sentences, start = [], 0
-    for match in _BOUNDARY.finditer(text):
+    for match in _boundary(terminators).finditer(text):
         if _is_false_boundary(text[start:match.start(1)], match.group(1), text[match.end():]):
+            continue
+        if _inside_brackets(text[start:match.end(1)], text[match.end():]):
             continue
         sentences.append(text[start:match.end(1)])
         start = match.end()
@@ -48,15 +66,19 @@ def _split_paragraph(text):
     return sentences
 
 
-def split_sentences(text):
-    """Split an answer into sentence units. Paragraph / list breaks always split."""
+def split_sentences(text, terminators=".!?"):
+    """Split an answer into sentence units. Paragraph / list breaks always split.
+
+    `terminators` are the characters that may end a sentence. Encyclopedic text
+    (ASQA) should leave out "!", which there mostly belongs to titles ("Up! Tour").
+    """
     sentences = []
     for line in re.split(r"[\r\n]+", text or ""):
         line = _BULLET.sub("", line)
         line = re.sub(r"\s+", " ", line).strip()
         if not line:
             continue
-        for sentence in _split_paragraph(line):
+        for sentence in _split_paragraph(line, terminators):
             sentence = sentence.strip()
             if any(ch.isalnum() for ch in sentence):
                 sentences.append(sentence)

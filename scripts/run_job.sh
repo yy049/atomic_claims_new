@@ -8,6 +8,7 @@
 # GPUs are picked automatically (the ones with the most free memory), which
 # matters on a shared node. Override with environment variables if needed:
 #   VLLM_GPUS=4 NLI_GPU=5 GPU_UTIL=0.80 PORT=8000 bash scripts/run_job.sh asqa
+# As a PBS batch job: bash scripts/submit_pbs.sh asqa ...
 # vLLM log: logs/vllm-<dataset>-<port>.log
 
 set -euo pipefail
@@ -15,7 +16,15 @@ DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari> [atomic.run args]}
 shift
 
 MODEL=${MODEL:-/data/t_2014041/models/Qwen2.5-32B-Instruct}
-PORT=${PORT:-8000}
+if [ -z "${PORT:-}" ]; then   # first port from 8000 that nothing is listening on
+    PORT=$(python -c '
+import socket
+for port in range(8000, 8100):
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", port)) != 0:
+            print(port)
+            break')
+fi
 VLLM_MIN_FREE_MIB=${VLLM_MIN_FREE_MIB:-90000}   # Qwen2.5-32B bf16: ~65 GB weights + KV cache
 NLI_MIN_FREE_MIB=${NLI_MIN_FREE_MIB:-32000}     # T5-xxl bf16 (~23 GB) + DeBERTa + activations
 HEADROOM_MIB=8000                                # left free on the vLLM GPU

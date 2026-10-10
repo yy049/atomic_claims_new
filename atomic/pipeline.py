@@ -21,6 +21,7 @@ class Issue:
     code: str
     message: str
     severity: str = HARD
+    detail: dict = None      # verifier votes, kept in the history for debugging
 
 
 @dataclass
@@ -36,14 +37,15 @@ class Unit:
     aliases: list = field(default_factory=list)     # QAMPARI answer aliases
 
 
-def build_units(sample, cfg):
+def build_units(sample, cfg, dataset_cfg=None):
+    dataset_cfg = dataset_cfg or {}
     if sample.dataset == "qampari":
         return [
             Unit(f"{sample.id}::{i}", sample.id, sample.dataset, i, answer["text"],
                  sample.question, aliases=answer["aliases"])
             for i, answer in enumerate(sample.answers)
         ]
-    sentences = split_sentences(sample.answer)
+    sentences = split_sentences(sample.answer, dataset_cfg.get("sentence_terminators") or ".!?")
     units = []
     for i, sentence in enumerate(sentences):
         must_keep = []
@@ -61,6 +63,7 @@ def _quote(n, text):
 class Pipeline:
     def __init__(self, cfg, llm, nli, stats):
         self.cfg = cfg["pipeline"]
+        self.dataset_cfg = cfg.get("datasets", {})
         self.policy = cfg["nli"].get("policy", "arbitrate")
         self.retry_temperature = cfg["llm"]["retry_temperature"]
         self.llm, self.nli, self.stats = llm, nli, stats
@@ -81,16 +84,21 @@ class Pipeline:
         return self._judge_cache[key]
 
     async def entails(self, premise, hypothesis, allow_judge=True):
+        return (await self.entails_detail(premise, hypothesis, allow_judge))[0]
+
+    async def entails_detail(self, premise, hypothesis, allow_judge=True):
+        """(verdict, {"nli": {model: vote}, "judge": vote or absent})."""
         votes = await self.nli.entail(premise, hypothesis)
+        detail = {"nli": dict(zip(self.nli.names, votes))}
         if votes:
             if self.policy == "primary":
-                return votes[0]
+                return votes[0], detail
             if self.policy == "any":
-                return any(votes)
+                return any(votes), detail
             if self.policy == "all" or all(votes) or not any(votes):
-                return all(votes)
+                return all(votes), detail
         if not allow_judge:
-            return False
+            return False, detail
         self._count("nli_arbitrated")
 
         async def call():
@@ -98,7 +106,8 @@ class Pipeline:
                                            prompts.ENTAIL_SCHEMA, "entail_judge", max_tokens=32)
             return bool(out.get("entailed"))
 
-        return await self._cached_judge("entail", f"{premise}\x00{hypothesis}", call)
+        detail["judge"] = await self._cached_judge("entail", f"{premise}\x00{hypothesis}", call)
+        return detail["judge"], detail
 
     async def _form_issues(self, claims):
         """Soft issues for claims that are not atomic / not self-contained."""
@@ -171,23 +180,27 @@ class Pipeline:
         first = max(0, unit.idx - self.cfg["completeness_prev_sentences"])
         prefix = " ".join([unit.question] + unit.sentences[first:unit.idx])
         results = await asyncio.gather(
-            asyncio.gather(*(self.entails(source, text) for text in texts)),
-            self.entails(f"{prefix} {joined}", unit.text),
+            asyncio.gather(*(self.entails_detail(source, text) for text in texts)),
+            self.entails_detail(f"{prefix} {joined}", unit.text),
             self._form_issues(texts),
         )
-        supported, complete, form_issues = results
-        for n, (text, ok) in enumerate(zip(texts, supported), 1):
+        supported, (complete, complete_detail), form_issues = results
+        for n, (text, (ok, detail)) in enumerate(zip(texts, supported), 1):
             if not ok:
                 issues.append(Issue(
                     "unsupported",
-                    f"{_quote(n, text)} is not fully supported by the source. Remove or correct "
-                    "the unsupported information; do not state anything the target sentence "
-                    "does not state."))
+                    f"{_quote(n, text)} is not fully supported by the source. If it adds or "
+                    "changes information, correct or remove it. If the information is in the "
+                    "target sentence, the claim is probably too vague: keep it and name every "
+                    "entity explicitly (which game, which film, which person).",
+                    detail={"claim": text, **detail}))
         if not complete:
             issues.append(Issue(
                 "incomplete",
                 "The claims do not cover all the information in the target sentence. Add claims "
-                "for what is missing (check every name, number, date, qualifier and clause)."))
+                "for what is missing (check every name, number, date, qualifier and clause). Do "
+                "not drop information that the target sentence states.",
+                detail=complete_detail))
         return issues + form_issues
 
     async def _verify_qampari(self, unit, claims):
@@ -240,7 +253,15 @@ class Pipeline:
             claims.append({"text": text, "type": item.get("type", "factual")})
         return claims
 
+    async def _confirm_non_content(self, unit):
+        """Second opinion before a sentence is dropped as carrying no information."""
+        out = await self.llm.chat_json(prompts.non_content_messages(unit.question, unit.text),
+                                       prompts.NON_CONTENT_SCHEMA, "non_content_judge",
+                                       max_tokens=32)
+        return not out.get("has_information")
+
     async def _run_unit(self, unit):
+        allow_non_content = self.dataset_cfg.get(unit.dataset, {}).get("allow_non_content", False)
         if unit.dataset == "qampari":
             messages = prompts.qampari_messages(unit.question, unit.text)
             schema, name, verify = prompts.QAMPARI_SCHEMA, "qampari", self._verify_qampari
@@ -248,7 +269,8 @@ class Pipeline:
             context = window(unit.sentences, unit.idx, self.cfg["llm_context_chars"])
             messages = prompts.decompose_messages(
                 unit.dataset, unit.question, context, unit.text,
-                must_keep=[alias for alias, _ in unit.must_keep])
+                must_keep=[alias for alias, _ in unit.must_keep],
+                allow_non_content=allow_non_content)
             schema, name, verify = prompts.DECOMPOSE_SCHEMA, "decompose", self._verify_decomposition
 
         record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
@@ -259,17 +281,20 @@ class Pipeline:
         for round_no in range(max_rounds + 1):
             claims = self._extract_claims(unit, out)
             if out.get("sentence_type") == "non_content" and not claims:
-                if unit.must_keep:
+                if (not allow_non_content or unit.must_keep
+                        or not await self._confirm_non_content(unit)):
                     issues = [Issue("wrong_non_content",
                                     "The target sentence carries information about the topic, so "
-                                    'it is not "non_content". Decompose it.')]
+                                    'it is not "non_content". Decompose it; if it is a fragment, '
+                                    "use the full answer to work out what it states.")]
                 else:
                     record.update(status="non_content", claims=[], rounds=round_no, issues=[])
                     break
             else:
                 issues = await verify(unit, claims)
             if self.cfg["keep_history"]:
-                history.append({"claims": claims, "issues": [i.code for i in issues]})
+                history.append({"claims": claims, "issues": [
+                    {"code": i.code, **(i.detail or {})} for i in issues]})
             if not issues:
                 record.update(status="passed", claims=claims, rounds=round_no, issues=[])
                 break
@@ -285,12 +310,14 @@ class Pipeline:
                     issues=[{"code": i.code, "message": i.message} for i in kept_issues])
                 break
             self._count("repair_rounds")
-            out = await self.llm.chat_json(
-                messages + [
-                    {"role": "assistant", "content": json.dumps(out, ensure_ascii=False)},
-                    {"role": "user", "content": prompts.repair_message([i.message for i in issues])},
-                ],
-                schema, name, temperature=self.retry_temperature)
+            # Keep every earlier attempt in the conversation, so the model does not
+            # swing back to an output that was already rejected.
+            messages = messages + [
+                {"role": "assistant", "content": json.dumps(out, ensure_ascii=False)},
+                {"role": "user", "content": prompts.repair_message([i.message for i in issues])},
+            ]
+            out = await self.llm.chat_json(messages, schema, name,
+                                           temperature=self.retry_temperature)
         if history:
             record["history"] = history
         return record
@@ -336,7 +363,7 @@ class Pipeline:
 
     async def process_sample(self, sample, cached, on_unit_done):
         """Run every unit of a sample (reusing `cached` records) and merge the result."""
-        units = build_units(sample, self.cfg)
+        units = build_units(sample, self.cfg, self.dataset_cfg.get(sample.dataset))
 
         async def one(unit):
             record = cached.get(unit.key)
