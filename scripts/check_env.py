@@ -35,9 +35,9 @@ def main():
         print(f"{name:8} {path or '-'}")
     if found["sbatch"]:
         print(run(["sinfo", "-o", "%P %a %l %D %G"]))
-    else:
-        problems.append("sbatch not found: this cluster is not Slurm (or the module is not loaded); "
-                        "scripts/run_slurm.sh cannot be submitted with sbatch as-is")
+    if found["qsub"]:
+        print(run(["qstat", "-Q"]))
+    print("(scripts/run_job.sh needs no scheduler: it runs directly on a node that has GPUs)")
 
     section("python")
     print(sys.executable, sys.version.split()[0])
@@ -51,11 +51,11 @@ def main():
                 problems.append(f"python module '{module}' cannot be imported in this environment")
     print(f"{'vllm CLI':14} {shutil.which('vllm') or '-'}")
     if not shutil.which("vllm"):
-        problems.append("'vllm' command not on PATH: activate the vLLM environment in "
-                        "scripts/run_slurm.sh (the TODO line)")
+        problems.append("'vllm' command not on PATH: activate the vLLM environment before "
+                        "running scripts/run_job.sh")
 
     section("gpu (on a login node this is often empty)")
-    print(run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used", "--format=csv"]))
+    print(run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.free", "--format=csv"]))
     print("CUDA_VISIBLE_DEVICES =", os.environ.get("CUDA_VISIBLE_DEVICES"))
 
     section("paths from configs/default.yaml")

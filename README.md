@@ -49,14 +49,14 @@ python scripts/check_env.py
 python scripts/inspect_dataset.py asqa /data/t_2014041/datasets/asqa_dataset
 
 # 2. 小样本试跑，人工看 outputs/asqa/claims.jsonl 和 failed.jsonl
-sbatch scripts/run_slurm.sh asqa --limit 200 --set pipeline.keep_history=true
+bash scripts/run_job.sh asqa --limit 200 --set pipeline.keep_history=true
 
 # 3. 全量；中断后重新提交同一条命令即可续跑
-sbatch scripts/run_slurm.sh asqa
-sbatch scripts/run_slurm.sh eli5 --shard 0/4     # 大数据集可分片并行
+bash scripts/run_job.sh asqa
+bash scripts/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
 ```
 
-`scripts/run_slurm.sh` 里的调度器参数、GPU 数量和环境激活方式需要按平台修改（文件内标了 TODO）。
+`scripts/run_job.sh` 会自动挑选空闲显存最多的两张 GPU（一张跑 Qwen，一张跑 NLI），需在装有 vllm 的环境里执行；也可用 `VLLM_GPUS=4 NLI_GPU=5` 手动指定。长任务建议用 `nohup ... &` 或 tmux 挂在后台。
 
 常用参数：`--retry-failed` 重跑 failed / warning 的单元；`--set a.b=c` 覆盖 `configs/default.yaml` 里的任意配置。
 
