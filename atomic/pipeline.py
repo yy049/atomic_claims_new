@@ -1,0 +1,376 @@
+"""Decompose -> verify -> targeted repair, one unit (sentence / answer entity) at a time.
+
+Hard checks guard meaning (nothing invented, nothing lost). Form checks
+(atomic, self-contained) are soft: a unit that only fails those after all
+repair rounds is kept with status "warning" instead of being discarded.
+"""
+import asyncio
+import hashlib
+import json
+from dataclasses import dataclass, field
+
+from . import checks, prompts
+from .segment import split_sentences, window
+
+HARD, SOFT = "hard", "soft"
+OK_STATUSES = ("passed", "non_content", "warning")
+
+
+@dataclass
+class Issue:
+    code: str
+    message: str
+    severity: str = HARD
+
+
+@dataclass
+class Unit:
+    key: str
+    sample_id: str
+    dataset: str
+    idx: int
+    text: str                                       # target sentence, or QAMPARI answer
+    question: str
+    sentences: list = field(default_factory=list)   # all sentences of the answer
+    must_keep: list = field(default_factory=list)   # [(matched_alias, [aliases])]
+    aliases: list = field(default_factory=list)     # QAMPARI answer aliases
+
+
+def build_units(sample, cfg):
+    if sample.dataset == "qampari":
+        return [
+            Unit(f"{sample.id}::{i}", sample.id, sample.dataset, i, answer["text"],
+                 sample.question, aliases=answer["aliases"])
+            for i, answer in enumerate(sample.answers)
+        ]
+    sentences = split_sentences(sample.answer)
+    units = []
+    for i, sentence in enumerate(sentences):
+        must_keep = []
+        if cfg["check_short_answers"] and sample.short_answers:
+            must_keep = checks.term_groups_in(sentence, sample.short_answers)
+        units.append(Unit(f"{sample.id}::{i}", sample.id, sample.dataset, i, sentence,
+                          sample.question, sentences=sentences, must_keep=must_keep))
+    return units
+
+
+def _quote(n, text):
+    return f'Claim {n} "{text}"'
+
+
+class Pipeline:
+    def __init__(self, cfg, llm, nli, stats):
+        self.cfg = cfg["pipeline"]
+        self.policy = cfg["nli"].get("policy", "arbitrate")
+        self.retry_temperature = cfg["llm"]["retry_temperature"]
+        self.llm, self.nli, self.stats = llm, nli, stats
+        self._unit_slots = asyncio.Semaphore(self.cfg["unit_concurrency"])
+        self._judge_cache = {}
+
+    def _count(self, name, n=1):
+        self.stats[name] = self.stats.get(name, 0) + n
+
+    # ------------------------------------------------------------- judges
+
+    async def _cached_judge(self, kind, text, call):
+        key = (kind, hashlib.md5(text.encode("utf-8")).digest())
+        if key not in self._judge_cache:
+            if len(self._judge_cache) > 200_000:
+                self._judge_cache.clear()
+            self._judge_cache[key] = await call()
+        return self._judge_cache[key]
+
+    async def entails(self, premise, hypothesis, allow_judge=True):
+        votes = await self.nli.entail(premise, hypothesis)
+        if votes:
+            if self.policy == "primary":
+                return votes[0]
+            if self.policy == "any":
+                return any(votes)
+            if self.policy == "all" or all(votes) or not any(votes):
+                return all(votes)
+        if not allow_judge:
+            return False
+        self._count("nli_arbitrated")
+
+        async def call():
+            out = await self.llm.chat_json(prompts.entail_messages(premise, hypothesis),
+                                           prompts.ENTAIL_SCHEMA, "entail_judge", max_tokens=32)
+            return bool(out.get("entailed"))
+
+        return await self._cached_judge("entail", f"{premise}\x00{hypothesis}", call)
+
+    async def _form_issues(self, claims):
+        """Soft issues for claims that are not atomic / not self-contained."""
+        mode = self.cfg["form_judge"]
+        if mode == "off":
+            return []
+
+        async def judge(text):
+            async def call():
+                return await self.llm.chat_json(prompts.form_messages(text), prompts.FORM_SCHEMA,
+                                                "form_judge", max_tokens=32)
+            return await self._cached_judge("form", text, call)
+
+        targets = [
+            (n, text) for n, text in enumerate(claims, 1)
+            if mode == "all" or checks.form_flags(text, self.cfg["atomic_max_words"])
+        ]
+        verdicts = await asyncio.gather(*(judge(text) for _, text in targets))
+        issues = []
+        for (n, text), verdict in zip(targets, verdicts):
+            if not verdict.get("atomic", True):
+                issues.append(Issue(
+                    "not_atomic",
+                    f"{_quote(n, text)} is not atomic: split it into separate single-fact claims "
+                    "(keep conditions, causes and comparisons intact).", SOFT))
+            if not verdict.get("self_contained", True):
+                issues.append(Issue(
+                    "not_self_contained",
+                    f"{_quote(n, text)} is not self-contained: replace pronouns or vague "
+                    "references with the explicit entity.", SOFT))
+        return issues
+
+    # ------------------------------------------------------- verification
+
+    async def _verify_decomposition(self, unit, claims):
+        texts = [c["text"] for c in claims]
+        if not texts:
+            return [Issue("empty", "No claims were returned for a sentence that has content. "
+                                   "Decompose the target sentence.")]
+        issues = []
+        full_answer = " ".join(unit.sentences)
+        joined = " ".join(texts)
+
+        if self.cfg["check_numbers"]:
+            allowed = checks.numbers(f"{unit.question} {full_answer}")
+            for n, text in enumerate(texts, 1):
+                extra = sorted(checks.numbers(text) - allowed)
+                if extra:
+                    issues.append(Issue(
+                        "unsupported_number",
+                        f"{_quote(n, text)} contains number(s) {', '.join(extra)} that do not "
+                        "appear in the source. Use only numbers stated in the source."))
+            missing = sorted(checks.numbers(unit.text) - checks.numbers(joined))
+            if missing:
+                issues.append(Issue(
+                    "missing_number",
+                    f"The number(s) {', '.join(missing)} from the target sentence do not appear "
+                    "in any claim. Copy numbers verbatim."))
+
+        for alias, group in unit.must_keep:
+            if not any(checks.contains_term(joined, a) for a in group):
+                issues.append(Issue(
+                    "missing_term",
+                    f'The term "{alias}" from the target sentence must appear verbatim in at '
+                    "least one claim."))
+
+        # Faithfulness: source => each claim.
+        source = f"{unit.question} {window(unit.sentences, unit.idx, self.cfg['nli_premise_chars'])}"
+        # Completeness: preceding context (to resolve references) + claims => target sentence.
+        first = max(0, unit.idx - self.cfg["completeness_prev_sentences"])
+        prefix = " ".join([unit.question] + unit.sentences[first:unit.idx])
+        results = await asyncio.gather(
+            asyncio.gather(*(self.entails(source, text) for text in texts)),
+            self.entails(f"{prefix} {joined}", unit.text),
+            self._form_issues(texts),
+        )
+        supported, complete, form_issues = results
+        for n, (text, ok) in enumerate(zip(texts, supported), 1):
+            if not ok:
+                issues.append(Issue(
+                    "unsupported",
+                    f"{_quote(n, text)} is not fully supported by the source. Remove or correct "
+                    "the unsupported information; do not state anything the target sentence "
+                    "does not state."))
+        if not complete:
+            issues.append(Issue(
+                "incomplete",
+                "The claims do not cover all the information in the target sentence. Add claims "
+                "for what is missing (check every name, number, date, qualifier and clause)."))
+        return issues + form_issues
+
+    async def _verify_qampari(self, unit, claims):
+        texts = [c["text"] for c in claims]
+        if not texts:
+            return [Issue("empty", "No claims were returned. Write at least one claim.")]
+        issues = []
+        names = [unit.text] + unit.aliases
+        allowed = checks.numbers(" ".join([unit.question] + names))
+        for n, text in enumerate(texts, 1):
+            if not any(checks.contains_term(text, name) for name in names):
+                issues.append(Issue(
+                    "missing_answer",
+                    f'{_quote(n, text)} must contain the answer "{unit.text}" verbatim.'))
+            extra = sorted(checks.numbers(text) - allowed) if self.cfg["check_numbers"] else []
+            if extra:
+                issues.append(Issue(
+                    "unsupported_number",
+                    f"{_quote(n, text)} contains number(s) {', '.join(extra)} that are not in "
+                    "the question or the answer."))
+
+        async def qa_judge():
+            out = await self.llm.chat_json(
+                prompts.qa_judge_messages(unit.question, unit.text, texts),
+                prompts.QA_JUDGE_SCHEMA, "qampari_judge", max_tokens=32)
+            return bool(out.get("correct"))
+
+        correct, form_issues = await asyncio.gather(qa_judge(), self._form_issues(texts))
+        if not correct:
+            issues.append(Issue(
+                "not_equivalent",
+                "The claims are not an exact declarative rewrite of the question-answer pair: "
+                "they must state every condition of the question and nothing else."))
+        return issues + form_issues
+
+    # -------------------------------------------------------- repair loop
+
+    @staticmethod
+    def _extract_claims(unit, out):
+        raw = out.get("claims") or []
+        claims, seen = [], set()
+        for item in raw:
+            if isinstance(item, str):
+                item = {"text": item, "type": "factual"}
+            text = " ".join(str(item.get("text", "")).split())
+            norm = checks.normalize(text)
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            claims.append({"text": text, "type": item.get("type", "factual")})
+        return claims
+
+    async def _run_unit(self, unit):
+        if unit.dataset == "qampari":
+            messages = prompts.qampari_messages(unit.question, unit.text)
+            schema, name, verify = prompts.QAMPARI_SCHEMA, "qampari", self._verify_qampari
+        else:
+            context = window(unit.sentences, unit.idx, self.cfg["llm_context_chars"])
+            messages = prompts.decompose_messages(
+                unit.dataset, unit.question, context, unit.text,
+                must_keep=[alias for alias, _ in unit.must_keep])
+            schema, name, verify = prompts.DECOMPOSE_SCHEMA, "decompose", self._verify_decomposition
+
+        record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
+                  "idx": unit.idx, "text": unit.text}
+        history, fallback = [], None
+        max_rounds = self.cfg["max_repair_rounds"]
+        out = await self.llm.chat_json(messages, schema, name)
+        for round_no in range(max_rounds + 1):
+            claims = self._extract_claims(unit, out)
+            if out.get("sentence_type") == "non_content" and not claims:
+                if unit.must_keep:
+                    issues = [Issue("wrong_non_content",
+                                    "The target sentence carries information about the topic, so "
+                                    'it is not "non_content". Decompose it.')]
+                else:
+                    record.update(status="non_content", claims=[], rounds=round_no, issues=[])
+                    break
+            else:
+                issues = await verify(unit, claims)
+            if self.cfg["keep_history"]:
+                history.append({"claims": claims, "issues": [i.code for i in issues]})
+            if not issues:
+                record.update(status="passed", claims=claims, rounds=round_no, issues=[])
+                break
+            for issue in issues:
+                self._count(f"issue.{issue.code}")
+            if all(issue.severity == SOFT for issue in issues):
+                fallback = (claims, issues)
+            if round_no == max_rounds:
+                status = "warning" if fallback else "failed"
+                kept_claims, kept_issues = fallback or (claims, issues)
+                record.update(
+                    status=status, claims=kept_claims, rounds=round_no,
+                    issues=[{"code": i.code, "message": i.message} for i in kept_issues])
+                break
+            self._count("repair_rounds")
+            out = await self.llm.chat_json(
+                messages + [
+                    {"role": "assistant", "content": json.dumps(out, ensure_ascii=False)},
+                    {"role": "user", "content": prompts.repair_message([i.message for i in issues])},
+                ],
+                schema, name, temperature=self.retry_temperature)
+        if history:
+            record["history"] = history
+        return record
+
+    async def process_unit(self, unit):
+        async with self._unit_slots:
+            try:
+                record = await self._run_unit(unit)
+            except Exception as err:  # keep the run alive; errored units are retried on resume
+                record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
+                          "idx": unit.idx, "text": unit.text, "status": "error", "claims": [],
+                          "rounds": 0, "issues": [{"code": "error", "message": repr(err)}]}
+        self._count(f"unit.{record['status']}")
+        return record
+
+    # ---------------------------------------------------------- per sample
+
+    async def _dedup(self, claims):
+        """Merge claims that say the same thing (same text, or mutual NLI entailment)."""
+        kept = []
+        for claim in claims:
+            duplicate = None
+            norm = checks.normalize(claim["text"])
+            for other in kept:
+                if norm == checks.normalize(other["text"]):
+                    duplicate = other
+                    break
+                if (self.cfg["dedup"] and self.nli.names
+                        and not set(claim["sources"]) & set(other["sources"])
+                        and checks.jaccard(claim["text"], other["text"]) >= self.cfg["dedup_jaccard"]):
+                    forward, backward = await asyncio.gather(
+                        self.entails(other["text"], claim["text"], allow_judge=False),
+                        self.entails(claim["text"], other["text"], allow_judge=False))
+                    if forward and backward:
+                        duplicate = other
+                        break
+            if duplicate:
+                duplicate["sources"] = sorted(set(duplicate["sources"]) | set(claim["sources"]))
+                self._count("claims_deduplicated")
+            else:
+                kept.append(claim)
+        return kept
+
+    async def process_sample(self, sample, cached, on_unit_done):
+        """Run every unit of a sample (reusing `cached` records) and merge the result."""
+        units = build_units(sample, self.cfg)
+
+        async def one(unit):
+            record = cached.get(unit.key)
+            if record is not None and record.get("text") == unit.text:
+                self._count("unit.cached")
+                return record
+            record = await self.process_unit(unit)
+            on_unit_done(record)
+            return record
+
+        records = await asyncio.gather(*(one(unit) for unit in units))
+        claims = [
+            {"text": c["text"], "type": c["type"], "sources": [r["idx"]]}
+            for r in records if r["status"] in ("passed", "warning") for c in r["claims"]
+        ]
+        claims = await self._dedup(claims)
+
+        by_status = {}
+        for record in records:
+            by_status.setdefault(record["status"], []).append(record["idx"])
+        if by_status.get("failed") or by_status.get("error"):
+            status = "partial"
+        elif by_status.get("warning"):
+            status = "complete_with_warnings"
+        else:
+            status = "complete"
+        result = {"id": sample.id, "dataset": sample.dataset, "question": sample.question,
+                  "status": status, "claims": claims, "num_units": len(units)}
+        if sample.dataset == "qampari":
+            result["answers"] = [a["text"] for a in sample.answers]
+        else:
+            result["answer"] = sample.answer
+        for name in ("failed", "error", "warning", "non_content"):
+            if by_status.get(name):
+                result[f"{name}_units"] = by_status[name]
+        self._count(f"sample.{status}")
+        return result, records

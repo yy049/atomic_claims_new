@@ -1,0 +1,8 @@
+# 核心流水线只依赖标准库 + pyyaml（本地 --mock 调试无需 GPU / 无需下面的包）。
+pyyaml
+# 以下仅在超算上真实运行时需要（装了 vllm 的环境一般都已自带）：
+# vllm
+# torch
+# transformers
+# sentencepiece        # T5 / DeBERTa-v3 的 tokenizer
+# pyarrow / datasets   # 仅当数据集是 parquet / HF save_to_disk 格式时

@@ -1,0 +1,57 @@
+{
+ "dev": {
+  "q1": {
+   "ambiguous_question": "Who sang the song \"Hallelujah\"?",
+   "qa_pairs": [
+    {
+     "question": "Who originally sang Hallelujah?",
+     "short_answers": [
+      "Leonard Cohen",
+      "Cohen"
+     ]
+    },
+    {
+     "question": "Who covered Hallelujah in 1991?",
+     "short_answers": [
+      "John Cale"
+     ]
+    }
+   ],
+   "annotations": [
+    {
+     "long_answer": "\"Hallelujah\" is a song written by Leonard Cohen and it was released in 1984. John Cale covered the song in 1991."
+    },
+    {
+     "long_answer": "Leonard Cohen wrote the song in 1984."
+    }
+   ]
+  },
+  "q2": {
+   "ambiguous_question": "Who won the men's singles title at Wimbledon?",
+   "qa_pairs": [
+    {
+     "question": "Who won in 2023?",
+     "short_answers": [
+      "Carlos Alcaraz"
+     ]
+    }
+   ],
+   "annotations": [
+    {
+     "long_answer": "Novak Djokovic won the title in 2019. Carlos Alcaraz won the title in 2023 and Dr. Smith presented the trophy."
+    }
+   ]
+  }
+ },
+ "train": {
+  "q3": {
+   "ambiguous_question": "Train question?",
+   "qa_pairs": [],
+   "annotations": [
+    {
+     "long_answer": "Train answer one."
+    }
+   ]
+  }
+ }
+}

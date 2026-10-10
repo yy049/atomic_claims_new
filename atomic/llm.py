@@ -1,0 +1,113 @@
+"""Minimal OpenAI-compatible chat client for a local vLLM server.
+
+Standard library only (urllib + a thread pool), so the same code runs on a
+laptop without pip and on the cluster. Proxies are bypassed on purpose: HPC
+login environments often export http_proxy, which breaks calls to localhost.
+"""
+import asyncio
+import json
+import random
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def parse_json(text):
+    """Parse a JSON object, tolerating code fences or stray text around it."""
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        pass
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        return json.loads(text[start:end + 1])
+    raise json.JSONDecodeError("no JSON object found", text or "", 0)
+
+
+class LLMClient:
+    def __init__(self, cfg, stats=None):
+        self.cfg = cfg
+        self.url = cfg["base_url"].rstrip("/") + "/chat/completions"
+        self.stats = stats if stats is not None else {}
+        self._pool = ThreadPoolExecutor(max_workers=cfg["concurrency"], thread_name_prefix="llm")
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def close(self):
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _payload(self, messages, schema, name, max_tokens, temperature):
+        payload = {
+            "model": self.cfg["model"],
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens or self.cfg["max_tokens"],
+        }
+        if self.cfg.get("seed") is not None:
+            payload["seed"] = self.cfg["seed"]
+        mode = self.cfg.get("structured_mode", "json_schema")
+        if mode == "json_schema":
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": name, "schema": schema},
+            }
+        elif mode == "guided_json":
+            payload["guided_json"] = schema
+        return payload
+
+    def _post(self, payload):
+        body = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.cfg.get('api_key', 'EMPTY')}",
+        }
+        retries = self.cfg["http_retries"]
+        for attempt in range(retries + 1):
+            request = urllib.request.Request(self.url, data=body, headers=headers)
+            try:
+                with self._opener.open(request, timeout=self.cfg["timeout"]) as response:
+                    return json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                detail = err.read().decode("utf-8", "replace")[:500]
+                if err.code not in (408, 429) and err.code < 500:
+                    raise LLMError(f"HTTP {err.code}: {detail}") from err
+                error = f"HTTP {err.code}: {detail}"
+            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as err:
+                error = repr(err)
+            if attempt == retries:
+                raise LLMError(f"request failed after {retries + 1} attempts: {error}")
+            time.sleep(min(60, 2 ** attempt) + random.random())
+
+    def _chat_json(self, messages, schema, name, max_tokens, temperature):
+        error = None
+        for attempt in range(self.cfg["parse_retries"] + 1):
+            if attempt:  # a deterministic retry would fail the same way
+                temperature = max(temperature, self.cfg["retry_temperature"])
+            data = self._post(self._payload(messages, schema, name, max_tokens, temperature))
+            choice = data["choices"][0]
+            if choice.get("finish_reason") == "length":
+                error = "output truncated (finish_reason=length)"
+                continue
+            try:
+                result = parse_json(choice["message"]["content"])
+            except json.JSONDecodeError as err:
+                error = f"invalid JSON: {err}"
+                continue
+            if isinstance(result, dict):
+                return result
+            error = "JSON output is not an object"
+        raise LLMError(error)
+
+    async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+        """One chat completion constrained to `schema`; returns the parsed object."""
+        if temperature is None:
+            temperature = self.cfg["temperature"]
+        self.stats[f"llm_calls.{name}"] = self.stats.get(f"llm_calls.{name}", 0) + 1
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._pool, self._chat_json, messages, schema, name, max_tokens, temperature
+        )

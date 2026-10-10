@@ -1,0 +1,74 @@
+# 所有默认值都在这里；可用 --config 叠加另一份 yaml，或用 --set a.b=c 临时覆盖。
+paths:
+  llm_model: /data/t_2014041/models/Qwen2.5-32B-Instruct
+  datasets:
+    asqa: /data/t_2014041/datasets/asqa_dataset
+    eli5: /data/t_2014041/datasets/eli5_dataset
+    qampari: /data/t_2014041/datasets/qampari_dataset
+  output_dir: outputs
+
+datasets:
+  asqa:
+    files: "*"          # 目录下参与处理的文件名通配符，如 "*dev*"
+    split: null         # ASQA.json 这类 {"train":{...},"dev":{...}} 结构时选择 split；null=全部
+    annotations: all    # all | first：一个问题有多条 long_answer 时是否全部处理
+  eli5:
+    files: "*"
+    split: null
+    answers: top1       # top1（得分最高的回答）| all
+  qampari:
+    files: "*"
+    split: null
+
+llm:
+  base_url: http://127.0.0.1:8000/v1
+  api_key: EMPTY
+  model: qwen2.5-32b-instruct     # 与 vllm --served-model-name 保持一致
+  concurrency: 64                 # 同时在途的 HTTP 请求数
+  temperature: 0.0
+  retry_temperature: 0.3          # 修复轮 / JSON 解析失败重试时使用
+  max_tokens: 1024
+  timeout: 300
+  http_retries: 5
+  parse_retries: 2
+  structured_mode: json_schema    # json_schema | guided_json（旧版 vLLM）| none
+  seed: 0
+
+nli:
+  backend: hf                     # hf | mock | none（none=全部交给 LLM 裁决）
+  policy: arbitrate               # arbitrate：模型一致则采纳，不一致交给 LLM 裁决
+                                  # all：全部判蕴含才通过 | any | primary：只看第一个
+  max_wait_ms: 20                 # 微批等待时间
+  models:
+    - name: t5_true
+      type: t5_true
+      path: /data/t_2014041/models/t5_xxl_true_nli_mixture
+      device: cuda:0
+      dtype: bfloat16
+      batch_size: 32
+      max_length: 1024
+    - name: deberta
+      type: classifier
+      path: /data/t_2014041/models/deberta_v3_large_nli
+      device: cuda:0
+      dtype: float32
+      batch_size: 64
+      max_length: 512
+      threshold: 0.5
+      entailment_index: null      # 模型 id2label 里找不到 entailment 时手动指定
+
+pipeline:
+  sample_concurrency: 64          # 同时处理的样本数
+  unit_concurrency: 128           # 同时处理的句子（单元）数
+  max_repair_rounds: 3
+  llm_context_chars: 6000         # 给 LLM 的上下文窗口（字符）
+  nli_premise_chars: 1600         # 给 NLI 的前提窗口（字符），约 400 token
+  completeness_prev_sentences: 2  # 完整性校验时附带的前文句数（用于消解代词）
+  check_numbers: true             # 数字不丢失 / 不新增
+  check_short_answers: true       # ASQA：原句里出现的 short answer 必须保留
+  form_judge: flagged             # flagged（规则粗筛后再问 LLM）| all | off
+  atomic_max_words: 25
+  dedup: true
+  dedup_jaccard: 0.6
+  keep_history: false             # true 时在 units.jsonl 中保留每一轮的尝试，便于调 prompt
+  progress_every: 50

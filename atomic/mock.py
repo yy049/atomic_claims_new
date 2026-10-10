@@ -1,0 +1,66 @@
+"""Fake OpenAI-compatible server for local debugging (python -m atomic.run --mock).
+
+It exercises the real HTTP client, schemas, resume logic and output files
+without a GPU. The "model" is a few string rules, so the claims it produces
+are NOT meaningful; only the plumbing is being tested.
+"""
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .checks import content_tokens
+
+_SPLIT = re.compile(r",? and |; |, but ")
+_FILLER = re.compile(r"hope this helps|^edit:|^thanks", re.IGNORECASE)
+
+
+def _field(text, label):
+    match = re.search(rf"{re.escape(label)}\s*(.*?)(?:\n\n|\Z)", text, re.DOTALL)
+    return match.group(1).strip() if match else ""
+
+
+def _respond(name, messages):
+    user = messages[-1]["content"]
+    if name == "decompose":
+        sentence = _field(user, "Target sentence:")
+        if _FILLER.search(sentence):
+            return {"sentence_type": "non_content", "claims": []}
+        parts = [p.strip().rstrip(".") + "." for p in _SPLIT.split(sentence) if p.strip()]
+        return {"sentence_type": "content",
+                "claims": [{"text": p, "type": "factual"} for p in parts]}
+    if name == "qampari":
+        question = re.search(r"Question: (.*)\nAnswer: (.*)", user)
+        return {"claims": [f"{question.group(2)} is an answer to: {question.group(1)}"]}
+    if name == "entail_judge":
+        premise, hypothesis = user.split("\n\nHypothesis:\n")
+        return {"entailed": content_tokens(hypothesis) <= content_tokens(premise)}
+    if name == "form_judge":
+        return {"atomic": True, "self_contained": True}
+    if name == "qampari_judge":
+        return {"correct": True}
+    return {}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        name = payload.get("response_format", {}).get("json_schema", {}).get("name", "")
+        content = json.dumps(_respond(name, payload["messages"]))
+        body = json.dumps({"choices": [{"finish_reason": "stop",
+                                        "message": {"role": "assistant", "content": content}}]})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body.encode("utf-8"))
+
+    def log_message(self, *args):
+        pass
+
+
+def start_mock_server():
+    """Start the fake server on a free local port; returns (server, base_url)."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/v1"

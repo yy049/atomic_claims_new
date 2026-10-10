@@ -1,0 +1,248 @@
+"""Dataset loading: turns the on-disk formats into a uniform stream of Samples.
+
+The exact files on the cluster are not known in advance, so the readers accept
+the common distributions of each dataset (original release, ALCE, HF, KILT).
+Run scripts/inspect_dataset.py on the cluster if a loader reports 0 samples.
+"""
+import fnmatch
+import gzip
+import hashlib
+import json
+import os
+from dataclasses import dataclass, field
+
+_HF_META = {"dataset_info.json", "state.json", "dataset_dict.json", "dataset_infos.json"}
+_SPLIT_NAMES = {"train", "dev", "validation", "valid", "val", "test"}
+_EXTENSIONS = (".jsonl.gz", ".json.gz", ".jsonl", ".json", ".parquet", ".arrow")
+
+
+@dataclass
+class Sample:
+    id: str
+    dataset: str
+    question: str
+    answer: str = ""                                  # asqa / eli5: gold long answer
+    answers: list = field(default_factory=list)        # qampari: [{"text", "aliases"}]
+    short_answers: list = field(default_factory=list)  # asqa: alias groups per qa_pair
+
+
+# ---------------------------------------------------------------- raw records
+
+def _to_py(obj):
+    """numpy / arrow containers -> plain python (parquet rows come back as arrays)."""
+    if hasattr(obj, "tolist") and not isinstance(obj, (str, bytes)):
+        obj = obj.tolist()
+    if isinstance(obj, dict):
+        return {k: _to_py(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_py(v) for v in obj]
+    return obj
+
+
+def _list_of_dicts(value):
+    """Accept a list of dicts or HF's dict-of-lists encoding of the same thing."""
+    if isinstance(value, dict):
+        if value and all(isinstance(v, list) for v in value.values()):
+            keys = list(value)
+            return [dict(zip(keys, row)) for row in zip(*(value[k] for k in keys))]
+        return [value]
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, dict)]
+    return []
+
+
+def _first(rec, *keys):
+    for key in keys:
+        value = rec.get(key)
+        if value not in (None, "", []):
+            return value
+    return None
+
+
+def _split_of(name):
+    stem = os.path.basename(name).lower()
+    for split in _SPLIT_NAMES:
+        if split in stem:
+            return split
+    return None
+
+
+def _discover(path, pattern):
+    if os.path.isfile(path):
+        return [path]
+    if not os.path.isdir(path):
+        raise FileNotFoundError(f"dataset path does not exist: {path}")
+    files = []
+    for root, _, names in os.walk(path):
+        for name in sorted(names):
+            if name in _HF_META or name.startswith("."):
+                continue
+            if name.endswith(_EXTENSIONS) and fnmatch.fnmatch(name, pattern or "*"):
+                files.append(os.path.join(root, name))
+    return sorted(files)
+
+
+def _records_from_json(obj, split):
+    if isinstance(obj, list):
+        for rec in obj:
+            if isinstance(rec, dict):
+                yield rec
+        return
+    if not isinstance(obj, dict):
+        return
+    if obj and set(obj) <= _SPLIT_NAMES:                 # {"train": ..., "dev": ...}
+        for name, part in obj.items():
+            if split and name != split:
+                continue
+            for rec in _records_from_json(part, None):
+                rec.setdefault("_split", name)
+                yield rec
+    elif isinstance(obj.get("data"), list):              # {"data": [...]}
+        yield from _records_from_json(obj["data"], None)
+    elif obj and all(isinstance(v, dict) for v in obj.values()):   # {id: record}
+        for key, rec in obj.items():
+            rec.setdefault("_id", key)
+            yield rec
+    else:
+        yield obj
+
+
+def _read_file(path, split):
+    lower = path.lower()
+    if lower.endswith((".jsonl", ".jsonl.gz")):
+        opener = gzip.open if lower.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    rec = json.loads(line)
+                    if isinstance(rec, dict):
+                        yield rec
+    elif lower.endswith((".json", ".json.gz")):
+        opener = gzip.open if lower.endswith(".gz") else open
+        with opener(path, "rt", encoding="utf-8") as f:
+            yield from _records_from_json(json.load(f), split)
+    elif lower.endswith(".parquet"):
+        import pyarrow.parquet as pq
+        parquet = pq.ParquetFile(path)
+        for batch in parquet.iter_batches(batch_size=1024):
+            for rec in batch.to_pylist():
+                yield _to_py(rec)
+    elif lower.endswith(".arrow"):
+        from datasets import Dataset
+        for rec in Dataset.from_file(path):
+            yield _to_py(rec)
+
+
+def iter_records(path, pattern="*", split=None):
+    files = _discover(path, pattern)
+    if not files:
+        raise FileNotFoundError(f"no data files matching {pattern!r} under {path}")
+    for file in files:
+        file_split = _split_of(file)
+        if split and file_split and file_split != split:
+            continue
+        for rec in _read_file(file, split):
+            if split and rec.get("_split") and rec["_split"] != split:
+                continue
+            yield rec
+
+
+# ------------------------------------------------------------ normalisation
+
+def _make_id(rec, question, *keys):
+    value = _first(rec, *keys, "_id")
+    if value is None:
+        value = hashlib.md5(question.encode("utf-8")).hexdigest()[:16]
+    return str(value)
+
+
+def _asqa(rec, cfg):
+    question = _first(rec, "ambiguous_question", "question")
+    if not question:
+        return
+    sid = _make_id(rec, question, "sample_id", "id")
+    groups = []
+    for pair in _list_of_dicts(rec.get("qa_pairs")):
+        aliases = [a for a in (pair.get("short_answers") or []) if isinstance(a, str) and a.strip()]
+        if aliases:
+            groups.append(aliases)
+    answers = [a.get("long_answer") for a in _list_of_dicts(rec.get("annotations"))]
+    answers = [a for a in answers if isinstance(a, str) and a.strip()]
+    if not answers and isinstance(rec.get("answer"), str) and rec["answer"].strip():
+        answers = [rec["answer"]]
+    if cfg.get("annotations", "all") == "first":
+        answers = answers[:1]
+    for k, answer in enumerate(answers):
+        yield Sample(f"{sid}#a{k}", "asqa", question, answer=answer, short_answers=groups)
+
+
+def _eli5(rec, cfg):
+    question = _first(rec, "question", "title", "input")
+    if not question:
+        return
+    sid = _make_id(rec, question, "q_id", "question_id", "id")
+    candidates = []  # (score, text)
+    answers = rec.get("answers")
+    if isinstance(answers, dict) and isinstance(answers.get("text"), list):
+        scores = answers.get("score") or []
+        for i, text in enumerate(answers["text"]):
+            candidates.append((scores[i] if i < len(scores) else 0, text))
+    elif isinstance(answers, list):
+        for item in answers:
+            if isinstance(item, str):
+                candidates.append((0, item))
+            elif isinstance(item, dict):
+                candidates.append((item.get("score") or 0, _first(item, "text", "answer", "body")))
+    for out in _list_of_dicts(rec.get("output")):            # KILT
+        if isinstance(out.get("answer"), str):
+            candidates.append((0, out["answer"]))
+    if not candidates and isinstance(rec.get("answer"), str):  # ALCE
+        candidates.append((0, rec["answer"]))
+    candidates = [(s, t) for s, t in candidates if isinstance(t, str) and t.strip()]
+    if not candidates:
+        return
+    if cfg.get("answers", "top1") == "top1":
+        candidates = [max(candidates, key=lambda c: c[0])]   # max() keeps the first on ties
+    for k, (_, text) in enumerate(candidates):
+        yield Sample(f"{sid}#a{k}", "eli5", question, answer=text)
+
+
+def _qampari(rec, cfg):
+    question = _first(rec, "question_text", "question")
+    if not question:
+        return
+    sid = _make_id(rec, question, "qid", "id")
+    raw = rec.get("answer_list") or rec.get("answers") or []
+    answers, seen = [], set()
+    for item in raw:
+        if isinstance(item, str):
+            text, aliases = item, []
+        elif isinstance(item, list) and item:
+            text, aliases = item[0], item[1:]
+        elif isinstance(item, dict):
+            text, aliases = _first(item, "answer_text", "text", "answer"), item.get("aliases") or []
+        else:
+            continue
+        if not isinstance(text, str) or not text.strip() or text.lower() in seen:
+            continue
+        seen.add(text.lower())
+        aliases = [a for a in aliases if isinstance(a, str) and a.strip() and a != text]
+        answers.append({"text": text.strip(), "aliases": aliases})
+    if answers:
+        yield Sample(sid, "qampari", question, answers=answers)
+
+
+_NORMALIZERS = {"asqa": _asqa, "eli5": _eli5, "qampari": _qampari}
+
+
+def iter_samples(dataset, path, cfg=None):
+    """Yield Samples for `dataset` from a file or directory."""
+    cfg = cfg or {}
+    normalizer = _NORMALIZERS[dataset]
+    seen = set()
+    for rec in iter_records(path, cfg.get("files") or "*", cfg.get("split")):
+        for sample in normalizer(rec, cfg):
+            if sample.id not in seen:
+                seen.add(sample.id)
+                yield sample
