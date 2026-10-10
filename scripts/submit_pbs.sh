@@ -3,8 +3,9 @@
 #
 #   bash scripts/submit_pbs.sh asqa --limit 200 --set datasets.asqa.split=dev
 #
-# Run it from inside the conda environment that has vllm: the job reuses that
-# environment's bin directory. Settings are taken from environment variables:
+# The job runs with the conda environment that has vllm: the activated one, else
+# ~/.conda/envs/$CONDA_ENV (default data-labeling), else ENV_BIN=/path/to/env/bin.
+# Settings are taken from environment variables:
 #   QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB WALLTIME=200:00:00
 #   VLLM_GPUS / NLI_GPU / GPU_UTIL / PORT / MODEL are passed on to run_job.sh
 # Job output: logs/job-<dataset>-<timestamp>.out     Monitor: qstat -u $USER
@@ -23,9 +24,22 @@ MEM=${MEM:-64GB}
 WALLTIME=${WALLTIME:-200:00:00}
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-command -v vllm > /dev/null || { echo "ERROR: 'vllm' not on PATH - activate the environment first"; exit 1; }
-command -v python > /dev/null || { echo "ERROR: 'python' not on PATH - activate the environment first"; exit 1; }
-ENV_BIN=$(dirname "$(command -v python)")
+# Directory holding the environment's python / vllm. It only has to exist on the
+# compute node's filesystem, so the environment need not be activated here.
+CONDA_ENV=${CONDA_ENV:-data-labeling}
+if [ -z "${ENV_BIN:-}" ]; then
+    if command -v vllm > /dev/null; then
+        ENV_BIN=$(dirname "$(command -v vllm)")
+    elif [ -x "$HOME/.conda/envs/$CONDA_ENV/bin/vllm" ]; then
+        ENV_BIN="$HOME/.conda/envs/$CONDA_ENV/bin"
+    else
+        echo "ERROR: cannot find vllm. Either 'conda activate <env>' first, or pass the"
+        echo "       environment explicitly:  CONDA_ENV=<name> or ENV_BIN=/path/to/env/bin"
+        exit 1
+    fi
+fi
+[ -x "$ENV_BIN/vllm" ] && [ -x "$ENV_BIN/python" ] || { echo "ERROR: no vllm/python in $ENV_BIN"; exit 1; }
+echo "environment: $ENV_BIN"
 mkdir -p "$REPO/logs"
 STAMP=$(date +%Y%m%d-%H%M%S)
 JOB="$REPO/logs/job-$DATASET-$STAMP.sh"
