@@ -7,7 +7,7 @@ import unittest
 
 from atomic import checks, run
 from atomic.config import load_config
-from atomic.data import iter_samples
+from atomic.data import _split_of, iter_samples
 from atomic.llm import LLMError, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.pipeline import Pipeline, Unit
@@ -62,6 +62,12 @@ class DataTest(unittest.TestCase):
         self.assertEqual(samples[0].short_answers, [["Leonard Cohen", "Cohen"], ["John Cale"]])
         everything = list(iter_samples("asqa", FIXTURES, {"files": "asqa*"}))
         self.assertEqual(len(everything), 4)
+
+    def test_split_from_directory_or_file_name(self):
+        self.assertEqual(_split_of(os.path.join(FIXTURES, "dev", "data-00000-of-00001.arrow"), FIXTURES), "dev")
+        self.assertEqual(_split_of(os.path.join(FIXTURES, "train", "data-00000-of-00001.arrow"), FIXTURES), "train")
+        self.assertEqual(_split_of(os.path.join(FIXTURES, "asqa_dev.jsonl"), FIXTURES), "dev")
+        self.assertIsNone(_split_of(os.path.join(FIXTURES, "asqa.json"), FIXTURES))
 
     def test_eli5_formats(self):
         samples = list(iter_samples("eli5", os.path.join(FIXTURES, "eli5.jsonl"), {"answers": "top1"}))

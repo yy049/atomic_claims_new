@@ -59,10 +59,15 @@ def _first(rec, *keys):
     return None
 
 
-def _split_of(name):
-    stem = os.path.basename(name).lower()
+def _split_of(file, root):
+    """Split named by a parent directory (HF save_to_disk: dev/data-0.arrow) or the file name."""
+    rel = os.path.relpath(file, root) if os.path.isdir(root) else os.path.basename(file)
+    *folders, name = rel.lower().split(os.sep)
+    for folder in reversed(folders):
+        if folder in _SPLIT_NAMES:
+            return folder
     for split in _SPLIT_NAMES:
-        if split in stem:
+        if split in name:
             return split
     return None
 
@@ -139,7 +144,7 @@ def iter_records(path, pattern="*", split=None):
     if not files:
         raise FileNotFoundError(f"no data files matching {pattern!r} under {path}")
     for file in files:
-        file_split = _split_of(file)
+        file_split = _split_of(file, path)
         if split and file_split and file_split != split:
             continue
         for rec in _read_file(file, split):
