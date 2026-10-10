@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 _HF_META = {"dataset_info.json", "state.json", "dataset_dict.json", "dataset_infos.json"}
@@ -66,10 +67,8 @@ def _split_of(file, root):
     for folder in reversed(folders):
         if folder in _SPLIT_NAMES:
             return folder
-    for split in _SPLIT_NAMES:
-        if split in name:
-            return split
-    return None
+    matches = [split for split in _SPLIT_NAMES if split in name]
+    return max(matches, key=len) if matches else None  # "validation" over "val"
 
 
 def _discover(path, pattern):
@@ -182,9 +181,24 @@ def _asqa(rec, cfg):
         yield Sample(f"{sid}#a{k}", "asqa", question, answer=answer, short_answers=groups)
 
 
+_MD_LINK = re.compile(r"\[([^\]]+)\]\(\s*[^)\s]*\s*\)")
+_URL_PLACEHOLDER = re.compile(r"_?URL_\d+_?")
+_MD_EMPHASIS = re.compile(r"\*+([^\s*](?:[^*\n]*[^\s*])?)\*+")
+
+
+def clean_reddit(text):
+    """Drop Reddit markup that carries no content: [text](link), _URL_0_, *emphasis*."""
+    text = _MD_LINK.sub(r"\1", text)
+    text = _URL_PLACEHOLDER.sub("", text)
+    return _MD_EMPHASIS.sub(r"\1", text)
+
+
 def _eli5(rec, cfg):
     question = _first(rec, "question", "title", "input")
     if not question:
+        return
+    subreddits = cfg.get("subreddits")
+    if subreddits and str(rec.get("subreddit", "")).lower() not in {s.lower() for s in subreddits}:
         return
     sid = _make_id(rec, question, "q_id", "question_id", "id")
     candidates = []  # (score, text)
@@ -210,7 +224,7 @@ def _eli5(rec, cfg):
     if cfg.get("answers", "top1") == "top1":
         candidates = [max(candidates, key=lambda c: c[0])]   # max() keeps the first on ties
     for k, (_, text) in enumerate(candidates):
-        yield Sample(f"{sid}#a{k}", "eli5", question, answer=text)
+        yield Sample(f"{sid}#a{k}", "eli5", question, answer=clean_reddit(text))
 
 
 def _qampari(rec, cfg):

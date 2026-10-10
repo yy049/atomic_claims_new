@@ -16,6 +16,7 @@ datasets:
     files: "*"
     split: null
     answers: top1       # top1（得分最高的回答）| all
+    subreddits: null    # 只保留这些子版块，如 [explainlikeimfive]；null=不过滤
   qampari:
     files: "*"
     split: null

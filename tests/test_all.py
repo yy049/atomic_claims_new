@@ -7,7 +7,7 @@ import unittest
 
 from atomic import checks, run
 from atomic.config import load_config
-from atomic.data import _split_of, iter_samples
+from atomic.data import _split_of, clean_reddit, iter_samples
 from atomic.llm import LLMError, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.pipeline import Pipeline, Unit
@@ -68,6 +68,15 @@ class DataTest(unittest.TestCase):
         self.assertEqual(_split_of(os.path.join(FIXTURES, "train", "data-00000-of-00001.arrow"), FIXTURES), "train")
         self.assertEqual(_split_of(os.path.join(FIXTURES, "asqa_dev.jsonl"), FIXTURES), "dev")
         self.assertIsNone(_split_of(os.path.join(FIXTURES, "asqa.json"), FIXTURES))
+        self.assertEqual(_split_of(os.path.join(FIXTURES, "validation_data.jsonl"), FIXTURES), "validation")
+        self.assertEqual(_split_of(os.path.join(FIXTURES, "validation", "data-0.arrow"), FIXTURES), "validation")
+
+    def test_reddit_cleanup_and_subreddit_filter(self):
+        text = "See [this page](_URL_0_) or _URL_1_ about *Penny Dreadful* and **bold text**. 2 * 3 = 6."
+        self.assertEqual(clean_reddit(text),
+                         "See this page or  about Penny Dreadful and bold text. 2 * 3 = 6.")
+        path = os.path.join(FIXTURES, "eli5.jsonl")
+        self.assertEqual(len(list(iter_samples("eli5", path, {"subreddits": ["explainlikeimfive"]}))), 0)
 
     def test_eli5_formats(self):
         samples = list(iter_samples("eli5", os.path.join(FIXTURES, "eli5.jsonl"), {"answers": "top1"}))
@@ -264,7 +273,8 @@ class EndToEndMockTest(unittest.TestCase):
             self.assertEqual(stats["unit.cached"], len(before))
 
             eli5 = self.read(os.path.join(out, "eli5", "claims.jsonl"))
-            self.assertEqual(eli5[0]["non_content_units"], [2])
+            by_id = {s["id"]: s for s in eli5}  # lines are written in completion order
+            self.assertEqual(by_id["e1#a0"]["non_content_units"], [2])
 
     def test_sharding_partitions_samples(self):
         with tempfile.TemporaryDirectory() as out:
