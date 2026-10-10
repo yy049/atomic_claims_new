@@ -24,22 +24,22 @@ MEM=${MEM:-64GB}
 WALLTIME=${WALLTIME:-200:00:00}
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-# Directory holding the environment's python / vllm. It only has to exist on the
-# compute node's filesystem, so the environment need not be activated here.
+# Directory holding the environment's python / vllm ON THE COMPUTE NODE. The login
+# node may not see it (node-local home or conda), so it is not required to exist here;
+# the job itself stops with a clear message if it is missing there.
 CONDA_ENV=${CONDA_ENV:-data-labeling}
 if [ -z "${ENV_BIN:-}" ]; then
     if command -v vllm > /dev/null; then
         ENV_BIN=$(dirname "$(command -v vllm)")
-    elif [ -x "$HOME/.conda/envs/$CONDA_ENV/bin/vllm" ]; then
-        ENV_BIN="$HOME/.conda/envs/$CONDA_ENV/bin"
     else
-        echo "ERROR: cannot find vllm. Either 'conda activate <env>' first, or pass the"
-        echo "       environment explicitly:  CONDA_ENV=<name> or ENV_BIN=/path/to/env/bin"
-        exit 1
+        ENV_BIN="$HOME/.conda/envs/$CONDA_ENV/bin"
     fi
 fi
-[ -x "$ENV_BIN/vllm" ] && [ -x "$ENV_BIN/python" ] || { echo "ERROR: no vllm/python in $ENV_BIN"; exit 1; }
-echo "environment: $ENV_BIN"
+if [ -x "$ENV_BIN/vllm" ]; then
+    echo "environment: $ENV_BIN"
+else
+    echo "environment: $ENV_BIN  (not visible on $(hostname); assuming it exists on $NODE)"
+fi
 mkdir -p "$REPO/logs"
 STAMP=$(date +%Y%m%d-%H%M%S)
 JOB="$REPO/logs/job-$DATASET-$STAMP.sh"
@@ -51,7 +51,12 @@ OUT="$REPO/logs/job-$DATASET-$STAMP.out"
     for name in VLLM_GPUS NLI_GPU GPU_UTIL PORT MODEL; do
         if [ -n "${!name:-}" ]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
     done
-    printf 'cd %q\n' "$REPO"
+    printf 'ENV_BIN=%q\nREPO=%q\n' "$ENV_BIN" "$REPO"
+    cat <<'JOB'
+echo "job ${PBS_JOBID:-?} on $(hostname) at $(date)"
+[ -x "$ENV_BIN/vllm" ] || { echo "ERROR: $ENV_BIN/vllm not found on $(hostname). Resubmit with ENV_BIN=/path/to/env/bin"; exit 1; }
+cd "$REPO" || { echo "ERROR: $REPO is not visible on $(hostname): the code must be on a filesystem shared with the compute node"; exit 1; }
+JOB
     printf 'exec bash scripts/run_job.sh'
     printf ' %q' "$@"
     echo
