@@ -31,6 +31,33 @@ def contains_term(text, term):
     return bool(term) and f" {term} " in f" {normalize(text)} "
 
 
+def _stem(token):
+    for suffix in ("ing", "ed", "s"):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+            token = token[:-len(suffix)]
+            break
+    return token.rstrip("e") if len(token) > 3 else token
+
+
+def term_present(text, term):
+    """Is a term that must be kept (an ASQA short answer) still in `text`?
+
+    A name must appear as written. A bare number may be re-spelled ("47th", "eleven").
+    A longer phrase need not stay in one piece or keep its inflection - atomic claims
+    split "the 1980s and 1990s", and "connecting" becomes "connects" - but every
+    content word of it must still be there.
+    """
+    if contains_term(text, term):
+        return True
+    tokens = normalize(term).split()
+    if len(tokens) == 1 and tokens[0].isdigit():
+        return tokens[0] in numbers(text) | spelled_numbers(text)
+    if len(tokens) >= 3:
+        have = {_stem(token) for token in normalize(text).split()}
+        return all(_stem(token) in have for token in tokens if token not in _STOPWORDS)
+    return False
+
+
 # ---------------------------------------------------------------- numbers
 #
 # The number check compares digits literally, so the ways a faithful rewrite may
@@ -49,7 +76,10 @@ _ROUND_PLURAL = re.compile(r"(?<!\w)(?<!\d[.,])(\d*0)'?s\b")          # 60s, 196
 _YEAR_RANGE = re.compile(
     r"(?<![\d.,/-])(\d{4})[-\u2013\u2014](\d{2})(?![\w^]|[.,]\d|[-\u2013\u2014/]\d)")
 _FRACTION = re.compile(r"(?<![\d/.,])(\d{1,2})/(\d{1,2})(?![\d/]|[.,]\d)")
-_PLAIN_NUMBER = re.compile(r"(?<![\w.])\.\d+|\d+(?:,\d{3})*(?:\.\d+)?")
+# "50,000" is one number; "November 10,1982" and "3,5" are two
+_PLAIN_NUMBER = re.compile(
+    r"(?<![\w.])\.\d+|\d{1,3}(?:,\d{3})+(?!\d|,\d)(?:\.\d+)?|\d+(?:\.\d+)?")
+_THOUSANDS = re.compile(r"(?<![\d,.])\d{1,3}(?:,\s?\d{3})+(?!\d|,\d)")     # also "11, 872"
 
 _UNITS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
@@ -128,6 +158,9 @@ def spelled_numbers(text):
     number is present, never to demand one.
     """
     found = {match.group().rstrip(".,").replace(",", "") for match in _IN_NAME.finditer(text)}
+    for match in _THOUSANDS.finditer(text):     # "11, 872 mm" backs up "11,872 mm" and vice versa
+        groups = re.findall(r"\d+", match.group())
+        found |= {"".join(groups), *groups}
     for token in numbers(text):       # "TF37" backs up "Task Force 37", "the 60s" "the 1960s"
         if token.endswith("s"):
             found |= _decade_forms(token)

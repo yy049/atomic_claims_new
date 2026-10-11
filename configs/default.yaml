@@ -32,7 +32,7 @@ llm:
   concurrency: 64                 # 同时在途的 HTTP 请求数
   temperature: 0.0
   retry_temperature: 0.3          # 修复轮 / JSON 解析失败重试时使用
-  max_tokens: 1024
+  max_tokens: 4096                # 拆分输出上限；一句话展开成上百条陈述时 1024 不够（判断类调用固定用 32）
   timeout: 300
   http_retries: 5
   parse_retries: 2

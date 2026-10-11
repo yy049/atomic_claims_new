@@ -18,6 +18,15 @@ class LLMError(RuntimeError):
     pass
 
 
+class LLMUnprocessable(LLMError):
+    """This request can never succeed (output hit max_tokens, or the server rejected it,
+    e.g. prompt too long), so it must not be retried on resume."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def parse_json(text):
     """Parse a JSON object, tolerating code fences or stray text around it."""
     try:
@@ -78,6 +87,8 @@ class LLMClient:
                     return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as err:
                 detail = err.read().decode("utf-8", "replace")[:500]
+                if err.code in (400, 413, 422):
+                    raise LLMUnprocessable("request_rejected", f"HTTP {err.code}: {detail}") from err
                 if err.code not in (408, 429) and err.code < 500:
                     raise LLMError(f"HTTP {err.code}: {detail}") from err
                 error = f"HTTP {err.code}: {detail}"
@@ -104,8 +115,8 @@ class LLMClient:
             self._record(name, time.monotonic() - started, data.get("usage") or {})
             choice = data["choices"][0]
             if choice.get("finish_reason") == "length":
-                error = "output truncated (finish_reason=length)"
-                continue
+                limit = max_tokens or self.cfg["max_tokens"]
+                raise LLMUnprocessable("output_truncated", f"output longer than {limit} tokens")
             try:
                 result = parse_json(choice["message"]["content"])
             except json.JSONDecodeError as err:

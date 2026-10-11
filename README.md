@@ -27,7 +27,7 @@
 | `passed` | 全部校验通过 | `claims` |
 | `warning` | 语义校验通过，仅原子性/独立性未通过 | `claims`，对应陈述带 `flags` |
 | `non_content` | 寒暄、致谢等无信息句（经第二次判断确认） | 无陈述 |
-| `failed` | 忠实性/完整性等硬校验始终未通过 | 不进 `claims`；最后一次尝试保留在 `units[i].unverified_claims` |
+| `failed` | 忠实性/完整性等硬校验始终未通过，或输出超过长度上限（`output_truncated`） | 不进 `claims`；最后一次尝试保留在 `units[i].unverified_claims` |
 | `error` | 请求异常 | 无；下次运行自动重跑 |
 
 ## 本地调试（无 GPU、无需安装依赖）
@@ -75,6 +75,7 @@ SHARDS=2 AFTER=<上一个作业号> bash scripts/submit_pbs.sh eli5 --output-dir
 - 全部分片完成后自动合并出 `claims.jsonl`、`failed.jsonl`、`stats.json`；各分片自己的文件（`*.shard0of2.*`）保留。
 - 中断后重新提交同一条命令即可续跑，分片数不要改。
 - 连续 100 个句子请求出错（例如 vLLM 挂了）时该分片会自动中止，已完成的部分不受影响。
+- 改进了提示词或校验规则后，在原命令后加 `--retry-failed` 只重跑 failed / warning / error 的句子，其余复用。
 
 调试时可以让 vLLM 常驻，只加载一次模型，后续每次运行直接复用：
 

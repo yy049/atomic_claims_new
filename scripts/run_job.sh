@@ -31,6 +31,7 @@ KEEP_VLLM=${KEEP_VLLM:-0}
 VLLM_MIN_FREE_MIB=${VLLM_MIN_FREE_MIB:-90000}   # Qwen2.5-32B bf16: ~65 GB weights + KV cache
 NLI_MIN_FREE_MIB=${NLI_MIN_FREE_MIB:-32000}     # T5-xxl bf16 (~23 GB) + DeBERTa + activations
 HEADROOM_MIB=8000                                # left free on the vLLM GPU
+MAX_MODEL_LEN=${MAX_MODEL_LEN:-16384}            # prompt (with repair history) + up to 4096 output tokens
 NLI_GPUS=${NLI_GPUS:-${NLI_GPU:-}}               # NLI_GPU: older name for a single GPU
 NLI_GPU_COUNT=${NLI_GPU_COUNT:-1}
 SHARDS=${SHARDS:-1}
@@ -206,7 +207,7 @@ else
         --served-model-name "$SERVED_NAME" \
         --port "$PORT" \
         --tensor-parallel-size "$TP_SIZE" \
-        --max-model-len 8192 \
+        --max-model-len "$MAX_MODEL_LEN" \
         --gpu-memory-utilization "$GPU_UTIL" \
         --enable-prefix-caching \
         > "$VLLM_LOG" 2>&1 < /dev/null &

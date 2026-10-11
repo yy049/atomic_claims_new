@@ -11,7 +11,7 @@ import unittest
 from atomic import checks, run
 from atomic.config import load_config
 from atomic.data import _clean_wiki, _split_of, clean_reddit, iter_samples
-from atomic.llm import LLMError, parse_json
+from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
 from atomic.pipeline import Pipeline, Unit, mask_answer
@@ -98,6 +98,8 @@ class ChecksTest(unittest.TestCase):
             ("the vector (E/c,p,0,0)", "its last two components are 0"),
             ("7^th November, 1917 - 25^th October old style", "7th November 1917 or 25th October"),
             ("2.) Colder water holds more oxygen.", "Colder water holds more oxygen."),
+            ("began on November 10,1982 and", "began on November 10, 1982"),      # typos in the gold
+            ("an average annual rainfall of 11, 872 mm", "an average annual rainfall of 11,872 mm"),
         ]
         for sentence, claims_text in same:
             self.assertEqual(checks.missing_numbers(sentence, claims_text), [], sentence)
@@ -122,8 +124,36 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(checks.unsupported_numbers("in the 1960s", "in the late 60's"), [])
         self.assertEqual(checks.unsupported_numbers("in the 1860s", "in the late 60's"), ["1860s"])
         self.assertEqual(checks.unsupported_numbers("a 1940s paper", "helpful.1940s Manchukuo industry"), [])
+        self.assertEqual(checks.unsupported_numbers("a price tag of $55,000.", "priced at $55,000, only 180"), [])
+        self.assertEqual(checks.unsupported_numbers("rainfall of 11,872 mm", "rainfall of 11, 872 mm"), [])
+        self.assertEqual(checks.unsupported_numbers("sent 2,000 trees", "sent 2,00 cherry trees"), ["2000"])
         self.assertEqual(checks.numbers("In 2019-12, on 2019-12-25, pages 100-120, open 24/7, 3,000 people"),
                          {"2019", "12", "25", "100", "120", "24/7", "3000"})
+
+    def test_required_terms_survive_rewording_but_not_changes(self):
+        present = [
+            ("The episode is the 47th overall episode of Criminal Minds.", "47"),
+            ("Eleven players have scored exactly 60 points.", "11"),
+            ("The Panama Canal connects the Atlantic Ocean and the Pacific Ocean.",
+             "connecting the Atlantic Ocean and the Pacific Ocean"),
+            ("Hammer pants were popularized in the 1980s by rapper MC Hammer. "
+             "Hammer pants were popularized in the 1990s by rapper MC Hammer.",
+             "popularized in the 1980s and 1990s by rapper MC Hammer"),
+            ("The members are 2-D, Murdoc Niccals, Russel Hobbs, and Noodle.",
+             "2-D, Murdoc Niccals, Russel Hobbs, Noodle"),
+            ("Leonard Cohen wrote it.", "Leonard Cohen"),
+        ]
+        for text, term in present:
+            self.assertTrue(checks.term_present(text, term), term)
+        absent = [
+            ("The winners include Barbra Streisand and Liza Minnelli.", "Barbra Streisand, Liza Minelli"),
+            ("Cohen wrote it.", "Leonard Cohen"),                    # a name must stay whole
+            ("The episode aired in 1947.", "47"),
+            ("The canal connects the Atlantic Ocean and the Caribbean Sea.",
+             "connecting the Atlantic Ocean and the Pacific Ocean"),
+        ]
+        for text, term in absent:
+            self.assertFalse(checks.term_present(text, term), term)
 
     def test_form_flags(self):
         self.assertEqual(checks.form_flags("Paris is the capital of France.", 25), set())
@@ -193,6 +223,53 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parse_json('```json\n{"a": 1}\n```'), {"a": 1})
         with self.assertRaises(json.JSONDecodeError):
             parse_json("no json here")
+
+
+class LLMClientTest(unittest.TestCase):
+    def client(self, **overrides):
+        return LLMClient({**load_config()["llm"], **overrides})
+
+    def test_truncated_output_is_final_not_retried(self):
+        client, calls = self.client(), []
+
+        def post(payload):
+            calls.append(payload)
+            return {"choices": [{"finish_reason": "length", "message": {"content": '{"claims": ['}}]}
+
+        client._post = post
+        with self.assertRaises(LLMUnprocessable) as raised:
+            client._chat_json([], {}, "decompose", None, 0.0)
+        self.assertEqual(raised.exception.code, "output_truncated")
+        self.assertIn("4096", str(raised.exception))
+        self.assertEqual(len(calls), 1)            # asking again would only truncate again
+
+    def test_rejected_request_is_final(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Reject(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = b'{"error": "maximum context length is 16384 tokens"}'
+                self.send_response(400)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Reject)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            client = self.client(base_url=f"http://127.0.0.1:{server.server_address[1]}/v1")
+            with self.assertRaises(LLMUnprocessable) as raised:
+                client._chat_json([{"role": "user", "content": "x"}], {}, "decompose", None, 0.0)
+            self.assertEqual(raised.exception.code, "request_rejected")
+            self.assertIn("maximum context length", str(raised.exception))
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class ScriptedLLM:
@@ -436,6 +513,21 @@ class PipelineTest(unittest.TestCase):
     def test_llm_error_is_recorded(self):
         record, _ = self.run_unit(ScriptedLLM([]))
         self.assertEqual(record["status"], "error")
+
+    def test_unprocessable_unit_fails_without_counting_as_server_error(self):
+        class TooLong(ScriptedLLM):
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+                raise LLMUnprocessable("output_truncated", "output longer than 4096 tokens")
+
+        async def go():
+            pipeline, stats = self.make(TooLong([]), max_consecutive_errors=2)
+            records = [await pipeline.process_unit(self.unit()) for _ in range(4)]
+            return records, pipeline.aborted, stats
+        records, aborted, stats = asyncio.run(go())
+        self.assertEqual({r["status"] for r in records}, {"failed"})   # not "error": never retried
+        self.assertEqual(records[0]["issues"][0]["code"], "output_truncated")
+        self.assertIsNone(aborted)
+        self.assertEqual(stats["issue.output_truncated"], 4)
 
     def test_run_aborts_when_every_unit_errors(self):
         async def go():

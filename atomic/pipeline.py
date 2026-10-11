@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import checks, prompts
+from .llm import LLMUnprocessable
 from .segment import locate_spans, split_sentences, window
 
 HARD, SOFT = "hard", "soft"
@@ -223,11 +224,11 @@ class Pipeline:
                     "in any claim. Keep every number, including those in references."))
 
         for alias, group in unit.must_keep:
-            if not any(checks.contains_term(joined, a) for a in group):
+            if not any(checks.term_present(joined, a) for a in group):
                 issues.append(Issue(
                     "missing_term",
-                    f'The term "{alias}" from the target sentence must appear verbatim in at '
-                    "least one claim."))
+                    f'The term "{alias}" from the target sentence must appear in the claims with '
+                    "the same wording."))
 
         # Completeness: preceding context (to resolve references) + claims => target sentence.
         first = max(0, unit.idx - self.cfg["completeness_prev_sentences"])
@@ -396,6 +397,11 @@ class Pipeline:
             try:
                 record = await self._run_unit(unit)
                 self._errors_in_a_row = 0
+            except LLMUnprocessable as err:   # deterministic: a failure, not an error to retry
+                record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
+                          "idx": unit.idx, "text": unit.text, "status": "failed", "claims": [],
+                          "rounds": 0, "issues": [{"code": err.code, "message": str(err)}]}
+                self._count(f"issue.{err.code}")
             except Exception as err:  # keep the run alive; errored units are retried on resume
                 record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
                           "idx": unit.idx, "text": unit.text, "status": "error", "claims": [],
