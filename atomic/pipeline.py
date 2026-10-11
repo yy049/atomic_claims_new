@@ -86,8 +86,12 @@ class Pipeline:
     async def entails(self, premise, hypothesis, allow_judge=True):
         return (await self.entails_detail(premise, hypothesis, allow_judge))[0]
 
-    async def entails_detail(self, premise, hypothesis, allow_judge=True):
-        """(verdict, {"nli": {model: vote}, "judge": vote or absent})."""
+    async def entails_detail(self, premise, hypothesis, allow_judge=True, arbiter=None):
+        """(verdict, {"nli": {model: vote}, "judge": vote or absent}).
+
+        `arbiter` = (name, messages, schema, key) replaces the generic entailment
+        judge when the NLI models disagree.
+        """
         votes = await self.nli.entail(premise, hypothesis)
         detail = {"nli": dict(zip(self.nli.names, votes))}
         if votes:
@@ -101,12 +105,15 @@ class Pipeline:
             return False, detail
         self._count("nli_arbitrated")
 
-        async def call():
-            out = await self.llm.chat_json(prompts.entail_messages(premise, hypothesis),
-                                           prompts.ENTAIL_SCHEMA, "entail_judge", max_tokens=32)
-            return bool(out.get("entailed"))
+        name, messages, schema, key = arbiter or (
+            "entail_judge", prompts.entail_messages(premise, hypothesis),
+            prompts.ENTAIL_SCHEMA, "entailed")
 
-        detail["judge"] = await self._cached_judge("entail", f"{premise}\x00{hypothesis}", call)
+        async def call():
+            out = await self.llm.chat_json(messages, schema, name, max_tokens=32)
+            return bool(out.get(key))
+
+        detail["judge"] = await self._cached_judge(name, f"{premise}\x00{hypothesis}", call)
         return detail["judge"], detail
 
     async def _form_issues(self, claims):
@@ -181,7 +188,9 @@ class Pipeline:
         prefix = " ".join([unit.question] + unit.sentences[first:unit.idx])
         results = await asyncio.gather(
             asyncio.gather(*(self.entails_detail(source, text) for text in texts)),
-            self.entails_detail(f"{prefix} {joined}", unit.text),
+            self.entails_detail(f"{prefix} {joined}", unit.text, arbiter=(
+                "coverage_judge", prompts.coverage_messages(prefix, unit.text, texts),
+                prompts.COVERAGE_SCHEMA, "covered")),
             self._form_issues(texts),
         )
         supported, (complete, complete_detail), form_issues = results
@@ -300,9 +309,12 @@ class Pipeline:
                 break
             for issue in issues:
                 self._count(f"issue.{issue.code}")
-            if all(issue.severity == SOFT for issue in issues):
+            soft_only = all(issue.severity == SOFT for issue in issues)
+            if soft_only:
                 fallback = (claims, issues)
-            if round_no == max_rounds:
+            # Form problems get fewer attempts: the judge is fuzzy and each round costs a call.
+            if round_no == max_rounds or (
+                    soft_only and round_no >= self.cfg["max_form_repair_rounds"]):
                 status = "warning" if fallback else "failed"
                 kept_claims, kept_issues = fallback or (claims, issues)
                 record.update(
@@ -335,7 +347,7 @@ class Pipeline:
 
     # ---------------------------------------------------------- per sample
 
-    async def _dedup(self, claims):
+    async def _dedup(self, claims, use_nli=True):
         """Merge claims that say the same thing (same text, or mutual NLI entailment)."""
         kept = []
         for claim in claims:
@@ -345,7 +357,7 @@ class Pipeline:
                 if norm == checks.normalize(other["text"]):
                     duplicate = other
                     break
-                if (self.cfg["dedup"] and self.nli.names
+                if (use_nli and self.cfg["dedup"] and self.nli.names
                         and not set(claim["sources"]) & set(other["sources"])
                         and checks.jaccard(claim["text"], other["text"]) >= self.cfg["dedup_jaccard"]):
                     forward, backward = await asyncio.gather(
@@ -379,7 +391,8 @@ class Pipeline:
             {"text": c["text"], "type": c["type"], "sources": [r["idx"]]}
             for r in records if r["status"] in ("passed", "warning") for c in r["claims"]
         ]
-        claims = await self._dedup(claims)
+        # QAMPARI claims differ only in the answer entity: NLI merging is costly and unsafe there.
+        claims = await self._dedup(claims, use_nli=sample.dataset != "qampari")
 
         by_status = {}
         for record in records:

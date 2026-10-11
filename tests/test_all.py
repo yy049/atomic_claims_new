@@ -7,7 +7,7 @@ import unittest
 
 from atomic import checks, run
 from atomic.config import load_config
-from atomic.data import _split_of, clean_reddit, iter_samples
+from atomic.data import _clean_wiki, _split_of, clean_reddit, iter_samples
 from atomic.llm import LLMError, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.pipeline import Pipeline, Unit
@@ -105,6 +105,9 @@ class DataTest(unittest.TestCase):
         samples = list(iter_samples("qampari", os.path.join(FIXTURES, "qampari.jsonl.gz")))
         self.assertEqual(samples[0].answers[1], {"text": "Tenet", "aliases": ["TENET"]})
         self.assertEqual(samples[1].answers[0], {"text": "London", "aliases": ["City of London"]})
+        self.assertEqual(_clean_wiki("[[Hornets Nest (1923 film)|Hornets Nest]]"), "Hornets Nest")
+        self.assertEqual(_clean_wiki("[[Asimovs Science Fiction]]"), "Asimovs Science Fiction")
+        self.assertEqual(_clean_wiki("Notepad++"), "Notepad++")
 
 
 class ParseTest(unittest.TestCase):
@@ -135,6 +138,8 @@ class ScriptedLLM:
             return {"entailed": self.entail_judge}
         if name == "non_content_judge":
             return {"has_information": self.has_information}
+        if name == "coverage_judge":
+            return {"covered": True}
         return {"correct": True}
 
 
@@ -217,6 +222,44 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(record["status"], "warning")
         self.assertEqual([i["code"] for i in record["issues"]], ["not_atomic"])
         self.assertEqual(len(record["claims"]), 1)
+
+    def test_form_only_issues_stop_after_one_repair(self):
+        whole = claims(self.SENTENCE)
+        llm = ScriptedLLM([whole] * 4, not_atomic={self.SENTENCE})
+        record, _ = self.run_unit(llm)  # defaults: 3 repair rounds, 1 for form-only issues
+        self.assertEqual((record["status"], record["rounds"]), ("warning", 1))
+        self.assertEqual(len([n for n, _ in llm.calls if n == "decompose"]), 2)
+
+    def test_completeness_disagreement_uses_coverage_judge(self):
+        class Never(MockNLI):
+            def predict(self, pairs):
+                return [False] * len(pairs)
+
+        async def go():
+            from atomic.nli import _Batcher
+            llm = ScriptedLLM([self.GOOD])
+            pipeline, _ = self.make(llm)
+            pipeline.nli._batchers.append(_Batcher(Never({"name": "never"}), 0.01))
+            pipeline.nli.names.append("never")
+            record = await pipeline.process_unit(self.unit())
+            return record, [name for name, _ in llm.calls]
+
+        record, calls = asyncio.run(go())
+        self.assertEqual(record["status"], "passed")
+        self.assertEqual(calls.count("coverage_judge"), 1)
+        self.assertEqual(calls.count("entail_judge"), 2)  # one per claim (faithfulness)
+
+    def test_qampari_dedup_is_text_only(self):
+        async def go(use_nli):
+            pipeline, stats = self.make(ScriptedLLM([]))
+            await pipeline._dedup([
+                {"text": "Leonard Cohen wrote Hallelujah.", "type": "factual", "sources": [0]},
+                {"text": "Hallelujah was wrote by Leonard Cohen.", "type": "factual", "sources": [1]},
+                {"text": "leonard cohen wrote hallelujah", "type": "factual", "sources": [2]},
+            ], use_nli=use_nli)
+            return stats.get("nli_pairs", 0), stats["claims_deduplicated"]
+        self.assertEqual(asyncio.run(go(False)), (0, 1))
+        self.assertEqual(asyncio.run(go(True))[1], 2)
 
     def test_non_content(self):
         empty = {"sentence_type": "non_content", "claims": []}

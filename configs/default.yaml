@@ -66,6 +66,7 @@ pipeline:
   sample_concurrency: 64          # 同时处理的样本数
   unit_concurrency: 128           # 同时处理的句子（单元）数
   max_repair_rounds: 3
+  max_form_repair_rounds: 1       # 只剩原子性/独立性问题时最多再修几轮，之后记为 warning
   llm_context_chars: 6000         # 给 LLM 的上下文窗口（字符）
   nli_premise_chars: 1600         # 给 NLI 的前提窗口（字符），约 400 token
   completeness_prev_sentences: 2  # 完整性校验时附带的前文句数（用于消解代词）

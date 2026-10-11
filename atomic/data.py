@@ -227,6 +227,14 @@ def _eli5(rec, cfg):
         yield Sample(f"{sid}#a{k}", "eli5", question, answer=clean_reddit(text))
 
 
+_WIKI_LINK = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
+
+
+def _clean_wiki(text):
+    """[[Target|Label]] -> Label, [[Target]] -> Target."""
+    return _WIKI_LINK.sub(r"\1", text).strip()
+
+
 def _qampari(rec, cfg):
     question = _first(rec, "question_text", "question")
     if not question:
@@ -243,11 +251,15 @@ def _qampari(rec, cfg):
             text, aliases = _first(item, "answer_text", "text", "answer"), item.get("aliases") or []
         else:
             continue
-        if not isinstance(text, str) or not text.strip() or text.lower() in seen:
+        if not isinstance(text, str):
+            continue
+        text = _clean_wiki(text)
+        if not text or text.lower() in seen:
             continue
         seen.add(text.lower())
-        aliases = [a for a in aliases if isinstance(a, str) and a.strip() and a != text]
-        answers.append({"text": text.strip(), "aliases": aliases})
+        aliases = [_clean_wiki(a) for a in aliases if isinstance(a, str)]
+        aliases = [a for a in dict.fromkeys(aliases) if a and a != text]
+        answers.append({"text": text, "aliases": aliases})
     if answers:
         yield Sample(sid, "qampari", question, answers=answers)
 

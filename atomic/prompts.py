@@ -273,7 +273,7 @@ A condition, cause, comparison or contrast that must stay together counts as ONE
 "self_contained" is true if a reader who sees only this claim can tell which entity every expression refers to.
 It is false when the claim has an unresolved pronoun or a bare definite reference that needs earlier text to identify: "He won in 2019", "The film was written by Patricia Knop" (which film?), "The group finds Andrew" (which group?), "Ethan uses these weapons" (which weapons?).
 It is true when the description itself identifies the entity, even if it starts with "the": "The plane crash in season 8 of Grey's Anatomy killed Lexie Grey", "The group that created Eveline is called The Connections", "The first iPhone was launched on June 29, 2007", "The song 'Hallelujah' was written by Leonard Cohen".
-Do not require extra background: a person or work referred to by name is self-contained even if the reader may not know who or what it is. Pronouns that refer to something named inside the same claim, and dummy "it" ("it is raining"), are fine.
+Do not require extra background: a person or work referred to by name is self-contained even if the reader may not know who or what it is. The fixed expressions "the author of the answer" and "the person asking the question" are always self-contained. Pronouns that refer to something named inside the same claim, and dummy "it" ("it is raining"), are fine.
 
 Return only JSON: {"atomic": true | false, "self_contained": true | false}"""
 
@@ -282,6 +282,25 @@ def form_messages(claim):
     return [
         {"role": "system", "content": FORM_SYSTEM},
         {"role": "user", "content": f"Claim: {claim}"},
+    ]
+
+
+COVERAGE_SCHEMA = _bool_schema("covered")
+COVERAGE_SYSTEM = """You check whether a list of claims covers ONE sentence of an answer.
+
+"covered" is true if every piece of information the sentence gives (facts, numbers, names, qualifiers, conditions, causes, hedges, attribution) is stated by the claims taken together.
+The claims are rewritten to stand alone, so they legitimately differ in wording: pronouns and vague references are replaced by what they refer to in the context, a generic "you" becomes "a person" or a role such as "a customer", and "I" becomes "the author of the answer" or a role. Such replacements do not make the sentence uncovered.
+"covered" is false if some information in the sentence appears in no claim, or is changed.
+
+Return only JSON: {"covered": true | false}"""
+
+
+def coverage_messages(context, sentence, claims):
+    listing = "\n".join(f"- {c}" for c in claims)
+    return [
+        {"role": "system", "content": COVERAGE_SYSTEM},
+        {"role": "user", "content": f"Context before the sentence:\n{context}\n\n"
+                                    f"Sentence:\n{sentence}\n\nClaims:\n{listing}"},
     ]
 
 
@@ -297,8 +316,20 @@ def non_content_messages(question, sentence):
     ]
 
 
-QA_JUDGE_SYSTEM = """You check whether a list of claims is a faithful declarative rewrite of a question-answer pair.
-"correct" is true only if the claims together say exactly that the answer is a correct answer to the question: no condition of the question is missing and no new fact is added.
+QA_JUDGE_SYSTEM = """You check whether claims are a faithful declarative rewrite of a question and ONE of its answers.
+
+The question usually has many correct answers; you are shown one of them. Take it as given that this answer is correct: do NOT use your own knowledge to decide whether it is factually true, and do not expect the claims to mention the other answers.
+
+"correct" is true if the claims, read together, state that the given answer satisfies the question: every condition in the question is expressed, and nothing beyond the question and the answer is added. Rewording, active/passive voice, singular/plural and word order do not matter.
+"correct" is false only if a condition of the question is missing or changed, the claims are about a different entity than the answer, or the claims add a fact that is in neither the question nor the answer.
+
+Examples:
+Question: Who are the members of the group IRis? / Answer: Miyu Kubota / Claims: "Miyu Kubota is a member of the group IRis." -> true
+Question: What does Baojun manufacture? / Answer: Baojun RS-3 / Claims: "Baojun manufactures the Baojun RS-3." -> true
+Question: Where did administrators of the UN Development Programme attend school? / Answer: Marlborough College / Claims: "An administrator of the UN Development Programme attended Marlborough College." -> true
+Question: What film was directed by B. R. Panthulu with music scored by T. G. Lingappa? / Answer: Gange Gowri / Claims: "B. R. Panthulu directed the film Gange Gowri." -> false (the music condition is missing)
+Question: Which movies did Christopher Nolan direct? / Answer: Inception / Claims: "Christopher Nolan directed the 2010 movie Inception." -> false (2010 is added)
+
 Return only JSON: {"correct": true | false}"""
 
 
