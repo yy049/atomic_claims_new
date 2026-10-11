@@ -270,7 +270,10 @@ FORM_SYSTEM = """You check the form of a single claim that will be verified in i
 "atomic" is true if the claim states exactly one fact. It is false if the claim can be split into two or more independent claims without changing the meaning (e.g. "X was born in 1950 and died in 2000", "X is a Canadian singer").
 A condition, cause, comparison or contrast that must stay together counts as ONE fact (e.g. "If water is heated to 100 C at sea level, it boils", "X is taller than Y", "Both A and B are needed to make C").
 
-"self_contained" is true if a reader who sees only this claim knows what every expression refers to. It is false if the claim contains an unresolved pronoun or vague reference ("he", "they", "the film", "this process", "the former"). Pronouns that refer to something named inside the same claim, and dummy "it" ("it is raining"), are fine.
+"self_contained" is true if a reader who sees only this claim can tell which entity every expression refers to.
+It is false when the claim has an unresolved pronoun or a bare definite reference that needs earlier text to identify: "He won in 2019", "The film was written by Patricia Knop" (which film?), "The group finds Andrew" (which group?), "Ethan uses these weapons" (which weapons?).
+It is true when the description itself identifies the entity, even if it starts with "the": "The plane crash in season 8 of Grey's Anatomy killed Lexie Grey", "The group that created Eveline is called The Connections", "The first iPhone was launched on June 29, 2007", "The song 'Hallelujah' was written by Leonard Cohen".
+Do not require extra background: a person or work referred to by name is self-contained even if the reader may not know who or what it is. Pronouns that refer to something named inside the same claim, and dummy "it" ("it is raining"), are fine.
 
 Return only JSON: {"atomic": true | false, "self_contained": true | false}"""
 
