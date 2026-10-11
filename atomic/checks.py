@@ -2,7 +2,6 @@
 import re
 
 _ARTICLES = re.compile(r"\b(?:a|an|the)\b")
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _PRONOUN = re.compile(
     r"\b(?:he|she|they|him|them|his|her|hers|their|theirs|it|its|this|these|those"
     r"|the former|the latter)\b",
@@ -38,12 +37,19 @@ def contains_term(text, term):
 # legitimately re-spell a number are normalised here, deterministically:
 #   "1839-42" = "1839 to 1842"      "5 counties" = "five counties"
 #   "1/4 of"  = "a quarter of"      "12/19/1998" = "December 19, 1998"
-# List markers ("1: ...", "2) ...") and footnote marks ("libel.^1") are not numbers.
+#   "the 60s" = "the 1960s"         "10k years"  = "10,000 years"
+# Not numbers at all: list markers ("1: ...", "2.) ..."), footnote marks ("libel.^1")
+# and digits inside names ("ELI5", "H2O", "CO2", "B12").
 
-_YEAR_RANGE = re.compile(r"(?<![\d.,/-])(\d{4})\s?[-\u2013\u2014]\s?(\d{2})(?![.,]?\d|\s?[-\u2013\u2014/]\s?\d)")
-_FRACTION = re.compile(r"(?<![\d/.,])(\d{1,2})/(\d{1,2})(?![\d/]|[.,]\d)")
-_LIST_MARKER = re.compile(r"^\s*\(?\d{1,2}[.):]\s+(?=\S)")
+_LIST_MARKER = re.compile(r"^\s*\(?\d{1,2}[.):]+\s+(?=\S)")
 _FOOTNOTE = re.compile(r"\^\d+")
+_IN_NAME = re.compile(r"(?<=[^\W\d_])\d[\d.,]*")
+_THOUSANDS_K = re.compile(r"(?<!\w)(?<!\d[.,])(\d+(?:\.\d+)?)[kK]\b")
+_ROUND_PLURAL = re.compile(r"(?<!\w)(?<!\d[.,])(\d*0)'?s\b")          # 60s, 1960's, 1000s
+_YEAR_RANGE = re.compile(
+    r"(?<![\d.,/-])(\d{4})[-\u2013\u2014](\d{2})(?![\w^]|[.,]\d|[-\u2013\u2014/]\d)")
+_FRACTION = re.compile(r"(?<![\d/.,])(\d{1,2})/(\d{1,2})(?![\d/]|[.,]\d)")
+_PLAIN_NUMBER = re.compile(r"(?<![\w.])\.\d+|\d+(?:,\d{3})*(?:\.\d+)?")
 
 _UNITS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
@@ -53,6 +59,8 @@ _TENS = {w: 10 * i for i, w in enumerate(
 _SCALES = {"hundred": 100, "thousand": 1000, "million": 10 ** 6, "billion": 10 ** 9}
 _ORDINALS = {w: i for i, w in enumerate(
     "first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1)}
+_DECADE_WORDS = {w[:-1] + "ies": f"{v}s" for w, v in _TENS.items()}       # thirties -> 30s
+_PLURAL_SCALES = {w + "s": f"{v}s" for w, v in _SCALES.items()}           # thousands -> 1000s
 _FRACTION_WORDS = (
     (re.compile(r"\bthree[- ]quarters?\b"), "3/4"), (re.compile(r"\btwo[- ]thirds?\b"), "2/3"),
     (re.compile(r"\bquarters?\b"), "1/4"), (re.compile(r"\bhal(?:f|ves)\b"), "1/2"),
@@ -68,10 +76,28 @@ _MONTH_DATE = re.compile(
     rf"\b({_MONTH})\b\.?,?\s+\d|\d(?:st|nd|rd|th)?,?\s+(?:of\s+)?({_MONTH})\b")
 
 
+def _decade_forms(token):
+    """Other spellings of a decade: "1960s" -> {"60s"}, "60s" -> {"1960s", "2060s"}."""
+    base = token[:-1]
+    if len(base) == 4:
+        return {base[2:] + "s"}
+    if len(base) == 2:
+        return {"19" + token, "20" + token}
+    return set()
+
+
 def numbers(text):
     """Numbers written in digits, in canonical form."""
-    text = _FOOTNOTE.sub(" ", _LIST_MARKER.sub("", text))
+    text = _IN_NAME.sub(" ", _FOOTNOTE.sub(" ", _LIST_MARKER.sub("", text)))
     found = set()
+
+    def thousands(match):
+        found.add(f"{float(match.group(1)) * 1000:g}")
+        return " "
+
+    def round_plural(match):
+        found.add(match.group(1) + "s")
+        return " "
 
     def year_range(match):
         first, short = match.group(1), match.group(2)
@@ -84,19 +110,29 @@ def numbers(text):
         found.add(f"{int(match.group(1))}/{int(match.group(2))}")
         return " "
 
-    text = _FRACTION.sub(fraction, _YEAR_RANGE.sub(year_range, text))
-    found.update(m.group().replace(",", "") for m in _NUMBER.finditer(text))
+    for pattern, handler in ((_THOUSANDS_K, thousands), (_ROUND_PLURAL, round_plural),
+                             (_YEAR_RANGE, year_range), (_FRACTION, fraction)):
+        text = pattern.sub(handler, text)
+    for match in _PLAIN_NUMBER.finditer(text):
+        token = match.group().replace(",", "")
+        found.add("0" + token if token.startswith(".") else token)
     return found
 
 
 def spelled_numbers(text):
-    """Numbers written in words, as the tokens numbers() would give for their digit form.
+    """Numbers the text states in another spelling than numbers() reports: in words
+    ("five", "thirties", "a quarter", "December 19"), as the other form of a decade,
+    or inside a name ("TF37").
 
     Deliberately generous ("one of them" yields 1): it is only used to decide that a
     number is present, never to demand one.
     """
+    found = {match.group().rstrip(".,").replace(",", "") for match in _IN_NAME.finditer(text)}
+    for token in numbers(text):       # "TF37" backs up "Task Force 37", "the 60s" "the 1960s"
+        if token.endswith("s"):
+            found |= _decade_forms(token)
     text = text.lower()
-    found = {value for pattern, value in _FRACTION_WORDS if pattern.search(text)}
+    found |= {value for pattern, value in _FRACTION_WORDS if pattern.search(text)}
     for match in _MONTH_DATE.finditer(text):
         found.add(str(_MONTHS[match.group(1) or match.group(2)]))
     words = re.findall(r"[a-z]+", text)
@@ -105,6 +141,10 @@ def spelled_numbers(text):
         word, step = words[i], 1
         if word in _ORDINALS:
             found.add(str(_ORDINALS[word]))
+        if word in _DECADE_WORDS:
+            found |= {_DECADE_WORDS[word]} | _decade_forms(_DECADE_WORDS[word])
+        if word in _PLURAL_SCALES:
+            found.add(_PLURAL_SCALES[word])
         value = _TENS.get(word, _UNITS.get(word))
         if value is not None:
             if word in _TENS and i + 1 < len(words) and 0 < _UNITS.get(words[i + 1], 0) < 10:

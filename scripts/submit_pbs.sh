@@ -6,7 +6,9 @@
 # The job runs with the conda environment that has vllm: the activated one, else
 # ~/.conda/envs/$CONDA_ENV (default data-labeling), else ENV_BIN=/path/to/env/bin.
 # Settings are taken from environment variables:
-#   QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB WALLTIME=200:00:00
+#   QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB WALLTIME=200:00:00   (PPN and MEM are per shard)
+#   SHARDS=2      run two vLLM + NLI pairs in this one job (see run_job.sh)
+#   AFTER=<id>    start only after that job has ended
 #   VLLM_GPUS / NLI_GPUS / NLI_GPU_COUNT / GPU_UTIL / PORT / MODEL are passed on to run_job.sh
 # Job output: logs/job-<dataset>-<timestamp>.out     Monitor: qstat -u $USER
 #
@@ -19,8 +21,9 @@ DATASET=${1:?usage: submit_pbs.sh <asqa|eli5|qampari> [atomic.run args]}
 
 QUEUE=${QUEUE:-gllgdx}
 NODE=${NODE:-C3-H200}
-PPN=${PPN:-8}
-MEM=${MEM:-64GB}
+SHARDS=${SHARDS:-1}
+PPN=${PPN:-$((8 * SHARDS))}           # per shard: vLLM (2-3 busy cores) + pipeline + NLI
+MEM=${MEM:-$((64 * SHARDS))GB}
 WALLTIME=${WALLTIME:-200:00:00}
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -48,7 +51,7 @@ OUT="$REPO/logs/job-$DATASET-$STAMP.out"
 {
     echo '#!/bin/bash'
     printf 'export PATH=%q:"$PATH"\n' "$ENV_BIN"
-    for name in VLLM_GPUS NLI_GPUS NLI_GPU NLI_GPU_COUNT GPU_UTIL PORT MODEL; do
+    for name in SHARDS VLLM_GPUS NLI_GPUS NLI_GPU NLI_GPU_COUNT GPU_UTIL PORT MODEL; do
         if [ -n "${!name:-}" ]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
     done
     printf 'ENV_BIN=%q\nREPO=%q\n' "$ENV_BIN" "$REPO"
@@ -62,8 +65,11 @@ JOB
     echo
 } > "$JOB"
 
+# AFTER=<job id>: start only when that job has ended, to queue runs that need the same GPUs
+DEPEND=()
+if [ -n "${AFTER:-}" ]; then DEPEND=(-W "depend=afterany:$AFTER"); fi
 qsub -N "atomic-$DATASET" -q "$QUEUE" \
     -l "nodes=$NODE:ppn=$PPN" -l "mem=$MEM" -l "walltime=$WALLTIME" \
-    -j oe -o "$OUT" "$JOB"
+    ${DEPEND[@]+"${DEPEND[@]}"} -j oe -o "$OUT" "$JOB"
 echo "job script: $JOB"
 echo "job output: $OUT    (tail -f it once the job starts; check with: qstat -u \$USER)"

@@ -103,6 +103,8 @@ class Pipeline:
         self.llm, self.nli, self.stats = llm, nli, stats
         self._unit_slots = asyncio.Semaphore(self.cfg["unit_concurrency"])
         self._judge_cache = {}
+        self._errors_in_a_row = 0
+        self.aborted = None      # set to a message once the run should stop
 
     def _count(self, name, n=1):
         self.stats[name] = self.stats.get(name, 0) + n
@@ -393,10 +395,18 @@ class Pipeline:
         async with self._unit_slots:
             try:
                 record = await self._run_unit(unit)
+                self._errors_in_a_row = 0
             except Exception as err:  # keep the run alive; errored units are retried on resume
                 record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
                           "idx": unit.idx, "text": unit.text, "status": "error", "claims": [],
                           "rounds": 0, "issues": [{"code": "error", "message": repr(err)}]}
+                # A dead model server fails every unit: stop instead of marking the whole
+                # dataset as errors.
+                self._errors_in_a_row += 1
+                limit = self.cfg.get("max_consecutive_errors") or 0
+                if limit and self._errors_in_a_row >= limit and not self.aborted:
+                    self.aborted = f"{limit} units failed in a row, last error: {err!r}"
+                    self.llm.aborted = True
         self._count(f"unit.{record['status']}")
         return record
 

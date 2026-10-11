@@ -48,6 +48,10 @@ class SegmentTest(unittest.TestCase):
         self.assertEqual(split_sentences("Wow! It works. (Really! Yes.) Done.", ".!?"),
                          ["Wow!", "It works.", "(Really! Yes.)", "Done."])
 
+    def test_list_markers_are_not_sentences(self):
+        text = "1.) First thing. Then more.\n3.)\n(2) Second thing.\n(4)\n5:\n42."
+        self.assertEqual(split_sentences(text), ["First thing.", "Then more.", "Second thing.", "42."])
+
     def test_spans_point_back_into_the_original_text(self):
         text = "First  point here.\n\n* second\tpoint\n1. Third one. Fourth one!"
         sentences = split_sentences(text)
@@ -85,6 +89,15 @@ class ChecksTest(unittest.TestCase):
             ("1: This is one of those rare situations.", "This is one of those rare situations."),
             ("go after me for libel.^1 However", "no damages"),
             ("costs 3 million dollars", "costs three million dollars"),
+            ("In the late 60's homework declined, as in the 70s.", "the late 1960s ... the 1970s"),
+            ("He kept notes during the thirties.", "notes throughout the 1930s"),
+            ("less than 10k years ago", "less than 10,000 years ago"),
+            ("records 1000's of samples per second", "records thousands of samples per second"),
+            ("they take .25 of every transaction", "takes 0.25 of every transaction"),
+            ("ELI5: H2O absorbs CO2, see WW2 and vitamin B12", "water absorbs carbon dioxide"),
+            ("the vector (E/c,p,0,0)", "its last two components are 0"),
+            ("7^th November, 1917 - 25^th October old style", "7th November 1917 or 25th October"),
+            ("2.) Colder water holds more oxygen.", "Colder water holds more oxygen."),
         ]
         for sentence, claims_text in same:
             self.assertEqual(checks.missing_numbers(sentence, claims_text), [], sentence)
@@ -94,12 +107,21 @@ class ChecksTest(unittest.TestCase):
             ("It may take 5 days.", "It may take a while.", ["5"]),        # "may" is not a month
             ("The war lasted from 1914-18.", "The war ended in 1917.", ["1914", "1918"]),
             ("it's 4.8/3=1.6 litres.", "the lungs hold 1.6 litres", ["3", "4.8"]),
+            ("born in the 1960s", "born in the 1860s", ["1960s"]),          # wrong century
+            ("popular in the 60s", "popular in 1960", ["60s"]),              # decade vs year
+            ("costs 10k", "costs 1,000", ["10000"]),
+            ("There are 3 B12 shots", "There are B12 shots", ["3"]),
+            ("He scored 0,5 and 12", "He scored 12", ["0", "5"]),
         ]
         for sentence, claims_text, missing in dropped:
             self.assertEqual(checks.missing_numbers(sentence, claims_text), missing, sentence)
         self.assertEqual(checks.unsupported_numbers("not born until 2030", "born in 1930 ... another 30 years"),
                          ["2030"])
         self.assertEqual(checks.unsupported_numbers("averages 4 pixels", "takes four pixels"), [])
+        self.assertEqual(checks.unsupported_numbers("operated as Task Force 37", "operating as TF37"), [])
+        self.assertEqual(checks.unsupported_numbers("in the 1960s", "in the late 60's"), [])
+        self.assertEqual(checks.unsupported_numbers("in the 1860s", "in the late 60's"), ["1860s"])
+        self.assertEqual(checks.unsupported_numbers("a 1940s paper", "helpful.1940s Manchukuo industry"), [])
         self.assertEqual(checks.numbers("In 2019-12, on 2019-12-25, pages 100-120, open 24/7, 3,000 people"),
                          {"2019", "12", "25", "100", "120", "24/7", "3000"})
 
@@ -134,8 +156,19 @@ class DataTest(unittest.TestCase):
         text = "See [this page](_URL_0_) or _URL_1_ about *Penny Dreadful* and **bold text**. 2 * 3 = 6."
         self.assertEqual(clean_reddit(text),
                          "See this page or  about Penny Dreadful and bold text. 2 * 3 = 6.")
-        path = os.path.join(FIXTURES, "eli5.jsonl")
-        self.assertEqual(len(list(iter_samples("eli5", path, {"subreddits": ["explainlikeimfive"]}))), 0)
+        cfg = {"subreddits": ["explainlikeimfive"]}
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "eli5.jsonl")
+            with open(path, "w") as f:
+                for q_id, subreddit in (("a", "ExplainLikeImFive"), ("b", "AskHistorians"), ("c", None)):
+                    record = {"q_id": q_id, "title": "Why?", "answers": {"text": ["Because."], "score": [1]}}
+                    if subreddit:
+                        record["subreddit"] = subreddit
+                    f.write(json.dumps(record) + "\n")
+            kept = [s.id for s in iter_samples("eli5", path, cfg)]
+        # other subreddits are dropped; a release without the field cannot be filtered and is kept
+        self.assertEqual(kept, ["a#a0", "c#a0"])
+        self.assertEqual(load_config()["datasets"]["eli5"]["subreddits"], ["explainlikeimfive"])
 
     def test_eli5_formats(self):
         samples = list(iter_samples("eli5", os.path.join(FIXTURES, "eli5.jsonl"), {"answers": "top1"}))
@@ -404,6 +437,23 @@ class PipelineTest(unittest.TestCase):
         record, _ = self.run_unit(ScriptedLLM([]))
         self.assertEqual(record["status"], "error")
 
+    def test_run_aborts_when_every_unit_errors(self):
+        async def go():
+            llm = ScriptedLLM([self.GOOD])          # one good answer, then the "server" is gone
+            pipeline, _ = self.make(llm, max_consecutive_errors=3)
+            statuses = []
+            for i in range(5):
+                unit = Unit(f"s::{i}", "s", "asqa", i, self.SENTENCE, self.QUESTION,
+                            sentences=[self.SENTENCE])
+                statuses.append((await pipeline.process_unit(unit))["status"])
+                if i == 2:
+                    self.assertIsNone(pipeline.aborted)   # only 2 errors in a row so far
+            return statuses, pipeline.aborted, llm
+        statuses, aborted, llm = asyncio.run(go())
+        self.assertEqual(statuses, ["passed"] + ["error"] * 4)
+        self.assertIn("3 units failed in a row", aborted)
+        self.assertTrue(llm.aborted)
+
     def test_arbitration_on_disagreement(self):
         class Never(MockNLI):
             def predict(self, pairs):
@@ -580,13 +630,41 @@ class EndToEndMockTest(unittest.TestCase):
 
     def test_sharding_partitions_samples(self):
         with tempfile.TemporaryDirectory() as out:
+            data = ("--dataset", "asqa", "--data", os.path.join(FIXTURES, "asqa.json"))
+            self.assertEqual(self.run_cli(out, *data, "--merge-shards", "2"), 1)   # nothing to merge yet
             ids = []
             for shard in ("0/2", "1/2"):
-                self.run_cli(out, "--dataset", "asqa", "--shard", shard,
-                             "--data", os.path.join(FIXTURES, "asqa.json"))
+                self.run_cli(out, *data, "--shard", shard)
                 name = f"claims.shard{shard[0]}of2.jsonl"
                 ids += [s["id"] for s in self.read(os.path.join(out, "asqa", name))]
             self.assertEqual(sorted(ids), ["q1#a0", "q1#a1", "q2#a0", "q3#a0"])
+
+            self.assertEqual(self.run_cli(out, *data, "--merge-shards", "2"), 0)
+            merged = self.read(os.path.join(out, "asqa", "claims.jsonl"))
+            self.assertEqual(sorted(s["id"] for s in merged), sorted(ids))
+            with open(os.path.join(out, "asqa", "stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual((stats["samples"], stats["shards"]), (4, 2))
+            self.assertEqual(stats["unit.passed"], sum(s["coverage"]["passed"] for s in merged))
+            self.assertGreater(stats["rate.units_per_second"], 0)
+
+    def test_dead_server_aborts_the_run_and_keeps_the_checkpoint(self):
+        import socket
+        with socket.socket() as probe:               # a port nothing listens on
+            probe.bind(("127.0.0.1", 0))
+            dead = f"http://127.0.0.1:{probe.getsockname()[1]}/v1"
+        with tempfile.TemporaryDirectory() as out:
+            argv = ["--dataset", "asqa", "--data", os.path.join(FIXTURES, "asqa.json"),
+                    "--output-dir", out, "--set", f"llm.base_url={dead}", "--set", "nli.backend=mock",
+                    "--set", "llm.http_retries=0", "--set", "pipeline.max_consecutive_errors=2"]
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                code = asyncio.run(run.run(run.parse_args(argv)))
+            self.assertEqual(code, 2)
+            self.assertIn("ABORTED", err.getvalue())
+            files = sorted(os.listdir(os.path.join(out, "asqa")))
+            self.assertEqual(files, ["units.jsonl"])        # no half-written claims file is published
+            self.assertTrue(all(u["status"] == "error"
+                                for u in self.read(os.path.join(out, "asqa", "units.jsonl"))))
 
 
 class DatasetStatsTest(unittest.TestCase):

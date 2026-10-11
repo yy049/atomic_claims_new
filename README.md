@@ -58,9 +58,23 @@ bash scripts/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
 
 `scripts/run_job.sh` 需在装有 vllm 的环境里执行，会自动选卡和空闲端口：在显存够用的 GPU 里优先选当前空闲的（共享节点上，别人正在计算的卡会让我们的速度减半）。
 
-- `NLI_GPU_COUNT=3`：给 NLI 模型用 3 张卡。T5-xxl 是整条流水线的速度瓶颈，每张卡各加载一份并行推理；默认 1 张。
-- `VLLM_GPUS=4 NLI_GPUS=5,6`：手动指定。
-- QAMPARI 不使用 NLI 模型，不占 NLI 卡。
+- 一次运行占 2 张卡：1 张跑 Qwen，1 张跑 NLI 模型。QAMPARI 不使用 NLI 模型，只占 1 张。
+- `VLLM_GPUS=4 NLI_GPUS=5`：手动指定。
+- 实测 Qwen 和 T5 的处理能力大致相当，单独给哪一边加卡或加并发都不会更快；要提速就用下面的分片。
+
+### 全量运行
+
+`SHARDS=N` 把数据按样本 id 分成 N 片，每片各起一套 Qwen + NLI，互不影响：
+
+```bash
+SHARDS=2 bash scripts/submit_pbs.sh asqa --output-dir outputs_full      # 2 ×（1 + 1）= 4 张卡
+SHARDS=2 AFTER=<上一个作业号> bash scripts/submit_pbs.sh eli5 --output-dir outputs_full   # 排在它后面
+```
+
+- 每片的日志在 `logs/shard-<数据集>-<i>.log`，其中每 50 个样本打印一行进度（已处理句子数和速度）。
+- 全部分片完成后自动合并出 `claims.jsonl`、`failed.jsonl`、`stats.json`；各分片自己的文件（`*.shard0of2.*`）保留。
+- 中断后重新提交同一条命令即可续跑，分片数不要改。
+- 连续 100 个句子请求出错（例如 vLLM 挂了）时该分片会自动中止，已完成的部分不受影响。
 
 调试时可以让 vLLM 常驻，只加载一次模型，后续每次运行直接复用：
 

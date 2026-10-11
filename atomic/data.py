@@ -207,7 +207,8 @@ def _eli5(rec, cfg):
     if not question:
         return
     subreddits = cfg.get("subreddits")
-    if subreddits and str(rec.get("subreddit", "")).lower() not in {s.lower() for s in subreddits}:
+    if (subreddits and rec.get("subreddit")
+            and str(rec["subreddit"]).lower() not in {s.lower() for s in subreddits}):
         return
     sid = _make_id(rec, question, "q_id", "question_id", "id")
     candidates = []  # (score, text)

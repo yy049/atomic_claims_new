@@ -26,7 +26,8 @@ def _boundary(terminators):
 
 
 _DOTTED = re.compile(r"(?:[a-z]\.)+[a-z]?")
-_BULLET = re.compile(r"^\s*(?:[-*•]+|\d+[.)])\s+")
+_BULLET = re.compile(r"^\s*(?:[-*•]+|\(?\d+[.)]+)\s+")
+_BARE_MARKER = re.compile(r"\(\d{1,2}[.):]*|\d{1,2}\.?[):]+")   # "(3)", "3.)", "3:" but not "42."
 
 
 def _is_false_boundary(before, punct, after):
@@ -80,7 +81,7 @@ def split_sentences(text, terminators=".!?"):
             continue
         for sentence in _split_paragraph(line, terminators):
             sentence = sentence.strip()
-            if any(ch.isalnum() for ch in sentence):
+            if any(ch.isalnum() for ch in sentence) and not _BARE_MARKER.fullmatch(sentence):
                 sentences.append(sentence)
     return sentences
 

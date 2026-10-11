@@ -11,9 +11,14 @@
 # Run it inside the environment that has vllm / torch / transformers.
 # GPUs are picked automatically: among those with enough free memory, the idle
 # ones first (on a shared node a GPU someone else is computing on halves our speed).
-#   NLI_GPU_COUNT=3   use 3 GPUs for the NLI models (T5 is the bottleneck; default 1)
-#   VLLM_GPUS=4 NLI_GPUS=5,6 GPU_UTIL=0.80   choose everything by hand
-# QAMPARI needs no NLI GPU. Long runs: bash scripts/submit_pbs.sh asqa ...
+#   VLLM_GPUS=4 NLI_GPUS=5 GPU_UTIL=0.80   choose everything by hand
+#   NLI_GPU_COUNT=2   more GPUs for the NLI models (rarely useful: vLLM is the other limit)
+# QAMPARI needs no NLI GPU.
+#
+# Full runs - split the data over several independent vLLM + NLI pairs:
+#   SHARDS=2 bash scripts/run_job.sh eli5 --output-dir outputs_full   # 2 x (1 + 1) = 4 GPUs
+# Each shard logs to logs/shard-<dataset>-<i>.log and resumes on its own; when all
+# are done their outputs are merged. Long runs: bash scripts/submit_pbs.sh ...
 # vLLM log: logs/vllm-<port>.log
 
 set -euo pipefail
@@ -28,8 +33,9 @@ NLI_MIN_FREE_MIB=${NLI_MIN_FREE_MIB:-32000}     # T5-xxl bf16 (~23 GB) + DeBERTa
 HEADROOM_MIB=8000                                # left free on the vLLM GPU
 NLI_GPUS=${NLI_GPUS:-${NLI_GPU:-}}               # NLI_GPU: older name for a single GPU
 NLI_GPU_COUNT=${NLI_GPU_COUNT:-1}
+SHARDS=${SHARDS:-1}
 if [ "$DATASET" = qampari ]; then NLI_GPU_COUNT=0; NLI_GPUS=""; fi
-if [ -n "$NLI_GPUS" ]; then NLI_GPU_COUNT=$(awk -F, '{print NF}' <<< "$NLI_GPUS"); fi
+if [ -n "$NLI_GPUS" ] && [ "$SHARDS" -eq 1 ]; then NLI_GPU_COUNT=$(awk -F, '{print NF}' <<< "$NLI_GPUS"); fi
 
 cd "$(dirname "$0")/.."
 mkdir -p logs
@@ -38,15 +44,19 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export CUDA_DEVICE_ORDER=PCI_BUS_ID              # make CUDA indices match nvidia-smi
 
 command -v vllm > /dev/null || { echo "ERROR: 'vllm' not on PATH - activate the environment first"; exit 1; }
-if [ -z "${PORT:-}" ]; then   # first port from 8000 that nothing is listening on
-    PORT=$(python -c '
-import socket
-for port in range(8000, 8100):
+free_ports() {  # free_ports <count>: ports from 8000 that nothing is listening on
+    python -c '
+import socket, sys
+found = []
+for port in range(8000, 8200):
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", port)) != 0:
-            print(port)
-            break')
-fi
+            found.append(str(port))
+    if len(found) == int(sys.argv[1]):
+        break
+print(" ".join(found))' "$1"
+}
+if [ -z "${PORT:-}" ]; then PORT=$(free_ports 1); fi
 VLLM_LOG="logs/vllm-$PORT.log"
 PID_FILE="logs/vllm-$PORT.pid"
 GPU_FILE="logs/vllm-$PORT.gpus"
@@ -79,8 +89,63 @@ pick_gpus() {  # pick_gpus <count> <min_free_mib> <exclude,list>: idle first, th
         !($1 in skip) && $2 >= min {print $1, $2, int($4 / 10)}' <<< "$GPU_TABLE" \
         | sort -k3,3n -k2,2nr | head -n "$1" | awk '{print $1}' | paste -sd, -
 }
-echo "GPUs (free / total MiB, utilisation):"
+echo "GPUs (free / total MiB, utilisation), $(nproc) CPU cores available:"
 awk '{printf "  gpu %s: %6d / %d, %3d%%\n", $1, $2, $3, $4}' <<< "$GPU_TABLE"
+
+if [ "$SHARDS" -gt 1 ]; then
+    # One vLLM (+ NLI GPUs) per shard. GPUs and ports are fixed here, so that shards
+    # starting together cannot pick the same ones. With SHARDS, VLLM_GPUS / NLI_GPUS
+    # list the GPUs of all shards in order.
+    count() { awk -F, '{print NF}' <<< "$1"; }
+    VLLM_LIST=${VLLM_GPUS:-$(pick_gpus "$SHARDS" "$VLLM_MIN_FREE_MIB" "")}
+    if [ "$(count "$VLLM_LIST")" -ne "$SHARDS" ]; then
+        echo "ERROR: $SHARDS shards need $SHARDS GPUs with $VLLM_MIN_FREE_MIB MiB free for vLLM," \
+             "got ${VLLM_LIST:-none}. Lower SHARDS."
+        exit 1
+    fi
+    NLI_LIST=""
+    if [ "$NLI_GPU_COUNT" -gt 0 ]; then
+        NLI_LIST=${NLI_GPUS:-$(pick_gpus $((SHARDS * NLI_GPU_COUNT)) "$NLI_MIN_FREE_MIB" "$VLLM_LIST")}
+        if [ "$(count "$NLI_LIST")" -ne $((SHARDS * NLI_GPU_COUNT)) ]; then
+            echo "ERROR: $SHARDS shards need $((SHARDS * NLI_GPU_COUNT)) GPUs with $NLI_MIN_FREE_MIB MiB" \
+                 "free for the NLI models, got ${NLI_LIST:-none}. Lower SHARDS."
+            exit 1
+        fi
+    fi
+    read -r -a PORTS <<< "$(free_ports "$SHARDS")"
+    pids=()
+    trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
+    for ((i = 0; i < SHARDS; i++)); do
+        vllm_gpu=$(cut -d, -f$((i + 1)) <<< "$VLLM_LIST")
+        nli_gpus=""
+        if [ "$NLI_GPU_COUNT" -gt 0 ]; then
+            nli_gpus=$(cut -d, -f$((i * NLI_GPU_COUNT + 1))-$(((i + 1) * NLI_GPU_COUNT)) <<< "$NLI_LIST")
+        fi
+        log="logs/shard-$DATASET-$i.log"
+        echo "shard $i/$SHARDS: vllm_gpu=$vllm_gpu nli_gpus=${nli_gpus:-none} port=${PORTS[$i]} log=$log"
+        SHARDS=1 KEEP_VLLM=0 VLLM_GPUS=$vllm_gpu NLI_GPUS=$nli_gpus NLI_GPU= PORT=${PORTS[$i]} \
+            bash "$0" "$DATASET" "$@" --shard "$i/$SHARDS" > "$log" 2>&1 &
+        pids+=($!)
+    done
+    failed=0
+    for ((i = 0; i < SHARDS; i++)); do
+        status=0
+        wait "${pids[$i]}" || status=$?
+        if [ "$status" -eq 0 ]; then
+            echo "[$(date +%H:%M:%S)] shard $i finished"
+        else
+            echo "[$(date +%H:%M:%S)] shard $i FAILED (exit $status), see logs/shard-$DATASET-$i.log"
+            failed=1
+        fi
+    done
+    trap - EXIT
+    if [ "$failed" -ne 0 ]; then
+        echo "Not merging. Finished work is checkpointed: run the same command again to resume."
+        exit 1
+    fi
+    python -m atomic.run --dataset "$DATASET" "$@" --merge-shards "$SHARDS"
+    exit
+fi
 
 if [ "$REUSE" -eq 1 ]; then
     VLLM_GPUS=$(cat "$GPU_FILE" 2> /dev/null || true)   # only to keep the NLI models off them
@@ -133,8 +198,11 @@ else
     echo "host=$(hostname) vllm_gpus=$VLLM_GPUS (tp=$TP_SIZE, util=$GPU_UTIL)" \
          "nli_gpus=${NLI_GPUS:-none} port=$PORT log=$VLLM_LOG"
 
-    # setsid: the server must not die with this script when KEEP_VLLM=1
-    CUDA_VISIBLE_DEVICES=$VLLM_GPUS setsid vllm serve "$MODEL" \
+    # KEEP_VLLM=1: own session, so the server survives this script. Otherwise it stays
+    # in this job's session, where the scheduler can clean it up if the job is killed.
+    detach=""
+    if [ "$KEEP_VLLM" -eq 1 ]; then detach=setsid; fi
+    CUDA_VISIBLE_DEVICES=$VLLM_GPUS $detach vllm serve "$MODEL" \
         --served-model-name "$SERVED_NAME" \
         --port "$PORT" \
         --tensor-parallel-size "$TP_SIZE" \
@@ -146,7 +214,12 @@ else
     echo "$VLLM_PID" > "$PID_FILE"
     echo "$VLLM_GPUS" > "$GPU_FILE"
     stop_vllm() {
-        kill -TERM -- "-$VLLM_PID" 2>/dev/null || kill "$VLLM_PID" 2>/dev/null || true
+        kill "$VLLM_PID" 2>/dev/null || true
+        for _ in $(seq 30); do                      # give it time to release the GPU
+            kill -0 "$VLLM_PID" 2>/dev/null || break
+            sleep 1
+        done
+        kill -9 "$VLLM_PID" 2>/dev/null || true
         rm -f "$PID_FILE" "$GPU_FILE"
     }
     if [ "$KEEP_VLLM" -eq 1 ]; then

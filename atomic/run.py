@@ -29,6 +29,8 @@ def parse_args(argv=None):
     parser.add_argument("--output-dir", help="overrides paths.output_dir")
     parser.add_argument("--limit", type=int, help="only process the first N samples")
     parser.add_argument("--shard", default="0/1", help="I/N: process shard I of N (by sample id)")
+    parser.add_argument("--merge-shards", type=int, metavar="N",
+                        help="only merge the outputs of a finished N-shard run, then exit")
     parser.add_argument("--retry-failed", action="store_true",
                         help="re-run units recorded as failed / warning")
     parser.add_argument("--mock", action="store_true",
@@ -85,6 +87,54 @@ def derived_rates(stats, seconds):
     return rates
 
 
+NO_SAMPLES = ("No samples were loaded. Run scripts/inspect_dataset.py on the dataset path and "
+              "check datasets.<name>.files / split / subreddits in the config.")
+_DERIVED = ("rate.", "latency.", "nli_mean_batch.", "nli_busy_share.", "nli_pairs_per_second.")
+
+
+def merge_shards(out_dir, total):
+    """Concatenate the claims / failed files of an N-shard run and add up its statistics."""
+    def shard(name, i):
+        stem, ext = os.path.splitext(name)
+        return os.path.join(out_dir, f"{stem}.shard{i}of{total}{ext}")
+
+    missing = [shard(name, i) for name in ("claims.jsonl", "stats.json") for i in range(total)
+               if not os.path.exists(shard(name, i))]
+    if missing:
+        print("cannot merge, these shard outputs are missing (did every shard finish?):\n  "
+              + "\n  ".join(missing), file=sys.stderr)
+        return 1
+    lines = {}
+    for name in ("claims.jsonl", "failed.jsonl"):
+        lines[name] = 0
+        with open(os.path.join(out_dir, name + ".tmp"), "w", encoding="utf-8") as out:
+            for i in range(total):
+                if os.path.exists(shard(name, i)):
+                    with open(shard(name, i), encoding="utf-8") as f:
+                        for line in f:
+                            out.write(line)
+                            lines[name] += 1
+        os.replace(os.path.join(out_dir, name + ".tmp"), os.path.join(out_dir, name))
+    stats, seconds = {}, 0.0
+    for i in range(total):
+        with open(shard("stats.json", i), encoding="utf-8") as f:
+            part = json.load(f)
+        seconds = max(seconds, part.get("seconds", 0))
+        for key, value in part.items():
+            if key != "seconds" and not key.startswith(_DERIVED) and isinstance(value, (int, float)):
+                stats[key] = stats.get(key, 0) + value
+    stats.update(seconds=seconds, shards=total)
+    stats.update(derived_rates(stats, seconds))
+    with open(os.path.join(out_dir, "stats.json"), "w", encoding="utf-8") as f:
+        json.dump(dict(sorted(stats.items())), f, indent=2)
+    print(f"merged {total} shards -> {os.path.join(out_dir, 'claims.jsonl')} "
+          f"({lines['claims.jsonl']} samples, {lines['failed.jsonl']} failed units)")
+    if not lines["claims.jsonl"]:
+        print(NO_SAMPLES, file=sys.stderr)
+        return 1
+    return 0
+
+
 def in_shard(sample_id, index, total):
     return total == 1 or zlib.crc32(sample_id.encode("utf-8")) % total == index
 
@@ -106,6 +156,8 @@ async def run(args):
     suffix = f".shard{shard_index}of{shard_total}" if shard_total > 1 else ""
     out_dir = os.path.join(args.output_dir or cfg["paths"]["output_dir"], args.dataset)
     os.makedirs(out_dir, exist_ok=True)
+    if args.merge_shards:
+        return merge_shards(out_dir, args.merge_shards)
     units_path = os.path.join(out_dir, f"units{suffix}.jsonl")
     claims_path = os.path.join(out_dir, f"claims{suffix}.jsonl")
     failed_path = os.path.join(out_dir, f"failed{suffix}.jsonl")
@@ -113,7 +165,8 @@ async def run(args):
 
     stats = {}
     cached = load_checkpoint(units_path, args.retry_failed)
-    print(f"dataset={args.dataset} data={data_path} out={out_dir} resumed_units={len(cached)}")
+    print(f"dataset={args.dataset} data={data_path} out={out_dir} shard={args.shard} "
+          f"resumed_units={len(cached)} cpus={len(os.sched_getaffinity(0))}", flush=True)
     nli = NLIService(cfg["nli"], stats)
     llm = LLMClient(cfg["llm"], stats)
     pipeline = Pipeline(cfg, llm, nli, stats)
@@ -144,10 +197,10 @@ async def run(args):
             finally:
                 done += 1
                 if done % cfg["pipeline"]["progress_every"] == 0:
-                    rate = done / (time.time() - started)
                     units = {k[5:]: v for k, v in stats.items() if k.startswith("unit.")}
-                    print(f"[{time.strftime('%H:%M:%S')}] samples={done} "
-                          f"({rate:.2f}/s) units={units}", flush=True)
+                    fresh = sum(v for k, v in units.items() if k != "cached")
+                    print(f"[{time.strftime('%H:%M:%S')}] samples={done} units={sum(units.values())} "
+                          f"({fresh / (time.time() - started):.1f} new/s) {units}", flush=True)
                 slots.release()
 
         seen = 0
@@ -155,7 +208,7 @@ async def run(args):
         for sample in iter_samples(args.dataset, data_path, dataset_cfg):
             if not in_shard(sample.id, shard_index, shard_total):
                 continue
-            if args.limit is not None and seen >= args.limit:
+            if pipeline.aborted or (args.limit is not None and seen >= args.limit):
                 break
             seen += 1
             await slots.acquire()
@@ -164,6 +217,15 @@ async def run(args):
             task.add_done_callback(tasks.discard)
         await asyncio.gather(*tasks)
 
+    if pipeline.aborted:
+        # Finished units are in the checkpoint; the partial claims file is not published.
+        os.remove(claims_path + ".tmp")
+        os.remove(failed_path + ".tmp")
+        llm.close()
+        nli.close()
+        print(f"ABORTED: {pipeline.aborted}\nIs the model server still running? Progress is saved "
+              "in the checkpoint; run the same command again to resume.", file=sys.stderr)
+        return 2
     os.replace(claims_path + ".tmp", claims_path)
     os.replace(failed_path + ".tmp", failed_path)
     elapsed = time.time() - started
@@ -180,9 +242,8 @@ async def run(args):
     if mock_server:
         mock_server.shutdown()
         mock_server.server_close()
-    if seen == 0:
-        print("No samples were loaded. Run scripts/inspect_dataset.py on the dataset path and "
-              "check datasets.<name>.files / split in the config.", file=sys.stderr)
+    if seen == 0 and shard_total == 1:   # an empty shard is not an error; the merge checks the total
+        print(NO_SAMPLES, file=sys.stderr)
         return 1
     return 0
 

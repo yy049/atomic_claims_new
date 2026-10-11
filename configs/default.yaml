@@ -18,7 +18,7 @@ datasets:
     files: "*"
     split: null
     answers: top1       # top1（得分最高的回答）| all
-    subreddits: null    # 只保留这些子版块，如 [explainlikeimfive]；null=不过滤
+    subreddits: [explainlikeimfive]   # 只保留这些子版块；null=不过滤（数据里还有 askscience、AskHistorians）
     sentence_terminators: ".!?"
     allow_non_content: true      # 寒暄/致谢可标成无信息句，但需另一次 LLM 判断确认
   qampari:
@@ -70,6 +70,7 @@ pipeline:
   unit_concurrency: 128           # 同时处理的句子（单元）数
   max_repair_rounds: 3
   max_form_repair_rounds: 1       # 只剩原子性/独立性问题时最多再修几轮，之后记为 warning
+  max_consecutive_errors: 100     # 连续这么多个单元请求出错（如 vLLM 挂了）就中止运行；0=不中止
   llm_context_chars: 6000         # 给 LLM 的上下文窗口（字符）
   nli_premise_chars: 1600         # 给 NLI 的前提窗口（字符），约 400 token
   completeness_prev_sentences: 2  # 完整性校验时附带的前文句数（用于消解代词）

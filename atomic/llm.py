@@ -37,6 +37,7 @@ class LLMClient:
         self.stats = stats if stats is not None else {}
         self._pool = ThreadPoolExecutor(max_workers=cfg["concurrency"], thread_name_prefix="llm")
         self._lock = threading.Lock()   # stats are updated from the worker threads
+        self.aborted = False            # set by the pipeline: fail pending requests at once
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def close(self):
@@ -69,6 +70,8 @@ class LLMClient:
         }
         retries = self.cfg["http_retries"]
         for attempt in range(retries + 1):
+            if self.aborted:
+                raise LLMError("run aborted")
             request = urllib.request.Request(self.url, data=body, headers=headers)
             try:
                 with self._opener.open(request, timeout=self.cfg["timeout"]) as response:
