@@ -58,6 +58,14 @@ bash scripts/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
 
 `scripts/run_job.sh` 会自动挑选空闲显存最多的两张 GPU（一张跑 Qwen，一张跑 NLI）和一个空闲端口，需在装有 vllm 的环境里执行；也可用 `VLLM_GPUS=4 NLI_GPU=5` 手动指定。
 
+调试时可以让 vLLM 常驻，只加载一次模型，后续每次运行直接复用：
+
+```bash
+KEEP_VLLM=1 bash scripts/run_job.sh asqa --limit 200   # 跑完不关 vLLM，并打印所用端口
+PORT=8000   bash scripts/run_job.sh eli5 --limit 200   # 复用该端口上的 vLLM
+bash scripts/stop_vllm.sh                              # 调试结束后关闭
+```
+
 长任务用 PBS 批处理提交（退出登录后继续运行），参数与 `run_job.sh` 相同：
 
 ```bash
