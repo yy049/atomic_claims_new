@@ -12,6 +12,6 @@ for pid_file in logs/vllm-${1:-*}.pid; do
     else
         echo "vLLM pid $pid was not running ($pid_file)"
     fi
-    rm -f "$pid_file"
+    rm -f "$pid_file" "${pid_file%.pid}.gpus"
 done
 [ "$found" -eq 1 ] || echo "no vLLM pid files in logs/"

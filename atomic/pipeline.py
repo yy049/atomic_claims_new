@@ -204,36 +204,21 @@ class Pipeline:
         source = f"{unit.question} {window(unit.sentences, unit.idx, self.cfg['nli_premise_chars'])}"
 
         if self.cfg["check_numbers"]:
-            allowed = checks.numbers(f"{unit.question} {full_answer}")
-            number_issues = []
+            everything = f"{unit.question} {full_answer}"
             for n, text in enumerate(texts, 1):
-                extra = sorted(checks.numbers(text) - allowed)
+                extra = checks.unsupported_numbers(text, everything)
                 if extra:
-                    number_issues.append(Issue(
+                    issues.append(Issue(
                         "unsupported_number",
                         f"{_quote(n, text)} contains number(s) {', '.join(extra)} that do not "
                         "appear in the source. Use only numbers stated in the source.",
                         claim=n - 1))
-            missing = sorted(checks.numbers(unit.text) - checks.numbers(joined))
+            missing = checks.missing_numbers(unit.text, joined)
             if missing:
-                number_issues.append(Issue(
+                issues.append(Issue(
                     "missing_number",
                     f"The number(s) {', '.join(missing)} from the target sentence do not appear "
-                    "in any claim. Copy numbers verbatim."))
-            if number_issues and self.cfg["number_judge"]:
-                # The digit comparison cannot tell "1839-42" from "1839 to 1842": ask before failing.
-                extra = sorted(set().union(*(checks.numbers(t) for t in texts)) - allowed)
-
-                async def call():
-                    out = await self.llm.chat_json(
-                        prompts.number_messages(source, unit.text, texts, missing, extra),
-                        prompts.NUMBER_SCHEMA, "number_judge", max_tokens=32)
-                    return bool(out.get("consistent"))
-
-                self._count("numbers_arbitrated")
-                if await self._cached_judge("number", f"{unit.text}\x00{joined}", call):
-                    number_issues = []
-            issues.extend(number_issues)
+                    "in any claim. Keep every number, including those in references."))
 
         for alias, group in unit.must_keep:
             if not any(checks.contains_term(joined, a) for a in group):
@@ -277,14 +262,14 @@ class Pipeline:
             return [Issue("empty", "No claims were returned. Write at least one claim.")]
         issues = []
         names = [unit.text] + unit.aliases
-        allowed = checks.numbers(" ".join([unit.question] + names))
+        given = " ".join([unit.question] + names)
         for n, text in enumerate(texts, 1):
             if not any(checks.contains_term(text, name) for name in names):
                 issues.append(Issue(
                     "missing_answer",
                     f'{_quote(n, text)} must contain the answer "{unit.text}" verbatim.',
                     claim=n - 1))
-            extra = sorted(checks.numbers(text) - allowed) if self.cfg["check_numbers"] else []
+            extra = checks.unsupported_numbers(text, given) if self.cfg["check_numbers"] else []
             if extra:
                 issues.append(Issue(
                     "unsupported_number",

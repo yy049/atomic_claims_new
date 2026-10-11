@@ -304,26 +304,6 @@ def coverage_messages(context, sentence, claims):
     ]
 
 
-NUMBER_SCHEMA = _bool_schema("consistent")
-NUMBER_SYSTEM = """You check the numbers in a rewrite. You get a source text, one target sentence taken from it, and claims rewritten from that sentence. An automatic check found numbers written differently in the claims and in the target sentence.
-
-"consistent" is true if the claims keep every number, date and quantity of the target sentence with the same value, and use no number that the source does not support. Only the written form may differ, for example "1839-42" -> "1839 to 1842", "1/4" -> "one quarter", "12/19/1998" -> "December 19, 1998", "5%" -> "five percent", "the 90s" -> "the 1990s".
-"consistent" is false if a number of the target sentence is dropped, a value is changed, or a claim contains a number that cannot be derived from the source.
-
-Return only JSON: {"consistent": true | false}"""
-
-
-def number_messages(source, sentence, claims, missing, extra):
-    listing = "\n".join(f"- {c}" for c in claims)
-    return [
-        {"role": "system", "content": NUMBER_SYSTEM},
-        {"role": "user", "content":
-            f"Source:\n{source}\n\nTarget sentence:\n{sentence}\n\nClaims:\n{listing}\n\n"
-            f"Numbers of the target sentence not found in the claims: {', '.join(missing) or 'none'}\n"
-            f"Numbers in the claims not found in the source: {', '.join(extra) or 'none'}"},
-    ]
-
-
 NON_CONTENT_SYSTEM = """You decide whether one sentence of an answer carries any information about the topic of the question.
 "has_information" is false only for greetings, thanks, edit notes, sign-offs, pure filler ("So..", "Hope this helps!") or a bare question. It is true for anything that states, explains, lists or even fragmentarily mentions something about the topic.
 Return only JSON: {"has_information": true | false}"""

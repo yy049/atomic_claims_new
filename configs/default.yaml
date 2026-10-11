@@ -44,11 +44,14 @@ nli:
   policy: arbitrate               # arbitrate：模型一致则采纳，不一致交给 LLM 裁决
                                   # all：全部判蕴含才通过 | any | primary：只看第一个
   max_wait_ms: 20                 # 微批等待时间
+  replica_devices: null           # 标了 replicate 的模型在这些设备上各加载一份并行推理：
+                                  # null=只用模型自己的 device；all=进程可见的全部 GPU；或 [cuda:0, cuda:1]
   models:
     - name: t5_true
       type: t5_true
       path: /data/t_2014041/models/t5_xxl_true_nli_mixture
       device: cuda:0
+      replicate: true             # T5-xxl 是整条流水线的速度瓶颈，可多卡并行
       dtype: bfloat16
       batch_size: 32
       max_length: 1024
@@ -71,7 +74,6 @@ pipeline:
   nli_premise_chars: 1600         # 给 NLI 的前提窗口（字符），约 400 token
   completeness_prev_sentences: 2  # 完整性校验时附带的前文句数（用于消解代词）
   check_numbers: true             # 数字不丢失 / 不新增
-  number_judge: true              # 数字比对不一致时先让 LLM 判断是否只是写法不同（42 -> 1842）
   check_short_answers: true       # ASQA：原句里出现的 short answer 必须保留
   form_judge: flagged             # flagged（规则粗筛后再问 LLM）| all | off
   atomic_max_words: 25

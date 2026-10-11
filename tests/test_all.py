@@ -75,6 +75,34 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(checks.term_groups_in("Cohen wrote it.", [["Leonard Cohen", "Cohen"], ["Cale"]]),
                          [("Cohen", ["Leonard Cohen", "Cohen"])])
 
+    def test_numbers_are_compared_by_value_not_spelling(self):
+        same = [
+            ("the Opium Wars (1st: 1839-42; 2nd: 1856\u201360).", "the 1st from 1839 to 1842, the second from 1856 to 1860"),
+            ("like the 1/4 of the sky", "one quarter of the sky"),
+            ("CNN 12/19/1998 - House impeaches Clinton", "On December 19, 1998, the House impeached"),
+            ("controlled 5 massive counties", "controlled five massive counties"),
+            ("50% were named Catherine and 33% Anne", "Fifty percent ... Thirty-three percent"),
+            ("1: This is one of those rare situations.", "This is one of those rare situations."),
+            ("go after me for libel.^1 However", "no damages"),
+            ("costs 3 million dollars", "costs three million dollars"),
+        ]
+        for sentence, claims_text in same:
+            self.assertEqual(checks.missing_numbers(sentence, claims_text), [], sentence)
+        dropped = [
+            ("a scale, which reads 170 pounds.", "A man is standing on a scale.", ["170"]),
+            ("under-slaves [see inscr. CIL VI 5197].", "He owned sixteen under-slaves.", ["5197"]),
+            ("It may take 5 days.", "It may take a while.", ["5"]),        # "may" is not a month
+            ("The war lasted from 1914-18.", "The war ended in 1917.", ["1914", "1918"]),
+            ("it's 4.8/3=1.6 litres.", "the lungs hold 1.6 litres", ["3", "4.8"]),
+        ]
+        for sentence, claims_text, missing in dropped:
+            self.assertEqual(checks.missing_numbers(sentence, claims_text), missing, sentence)
+        self.assertEqual(checks.unsupported_numbers("not born until 2030", "born in 1930 ... another 30 years"),
+                         ["2030"])
+        self.assertEqual(checks.unsupported_numbers("averages 4 pixels", "takes four pixels"), [])
+        self.assertEqual(checks.numbers("In 2019-12, on 2019-12-25, pages 100-120, open 24/7, 3,000 people"),
+                         {"2019", "12", "25", "100", "120", "24/7", "3000"})
+
     def test_form_flags(self):
         self.assertEqual(checks.form_flags("Paris is the capital of France.", 25), set())
         self.assertEqual(checks.form_flags("He was born and raised in Paris.", 25),
@@ -314,48 +342,31 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("Christopher Nolan directed the movie [ANSWER].", judged[0])
         self.assertNotIn("Inception", judged[0])
 
-    def test_number_reformatting_is_arbitrated(self):
-        sentence = "The Opium Wars (1st: 1839-42) hurt China."
+    def test_number_reformatting_passes_without_repair(self):
+        sentence = "The Opium Wars (1st: 1839-42) hurt 5 provinces of China."
         unit = Unit("s::0", "s", "eli5", 0, sentence, "What happened?", sentences=[sentence])
-        expanded = claims("The 1st Opium War lasted from 1839 to 1842.", "The Opium Wars hurt China.")
-
-        class Judge(ScriptedLLM):
-            def __init__(self, outputs, consistent):
-                super().__init__(outputs)
-                self.consistent = consistent
-
-            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
-                if name == "number_judge":
-                    self.calls.append((name, messages))
-                    return {"consistent": self.consistent}
-                if name == "coverage_judge" or name == "entail_judge":
-                    return {"covered": True, "entailed": True}
-                return await super().chat_json(messages, schema, name, max_tokens, temperature)
 
         class Yes(MockNLI):   # isolate the number rule from the lexical mock NLI
             def predict(self, pairs):
                 return [True] * len(pairs)
 
-        def run(consistent, **overrides):
+        def run(*texts):
             async def go():
                 from atomic.nli import _Batcher
-                llm = Judge([expanded] * 4, consistent)
-                pipeline, stats = self.make(llm, **overrides)
+                pipeline, stats = self.make(ScriptedLLM([claims(*texts)] * 4))
                 pipeline.nli._batchers = [_Batcher(Yes(), 0.01)]
-                record = await pipeline.process_unit(unit)
-                return record, stats, [m[-1]["content"] for n, m in llm.calls if n == "number_judge"]
+                return await pipeline.process_unit(unit), stats
             return asyncio.run(go())
 
-        record, stats, asked = run(True)
+        record, stats = run("The 1st Opium War lasted from 1839 to 1842.",
+                            "The Opium Wars hurt five provinces of China.")
         self.assertEqual((record["status"], record["rounds"]), ("passed", 0))
-        self.assertEqual(stats["numbers_arbitrated"], 1)
-        self.assertIn("not found in the claims: 42", asked[0])
-        self.assertIn("not found in the source: 1842", asked[0])
-        record, stats, _ = run(False)
+        record, stats = run("The 1st Opium War lasted from 1839 to 1843.",
+                            "The Opium Wars hurt provinces of China.")
         self.assertEqual(record["status"], "failed")
-        self.assertEqual({i["code"] for i in record["issues"]}, {"missing_number", "unsupported_number"})
-        record, stats, asked = run(True, number_judge=False)   # rule only, no arbitration
-        self.assertEqual((record["status"], asked), ("failed", []))
+        messages = " ".join(i["message"] for i in record["issues"])
+        self.assertIn("contains number(s) 1843", messages)
+        self.assertIn("The number(s) 1842, 5 from the target sentence", messages)
 
     def test_qampari_dedup_is_text_only(self):
         async def go(use_nli):
@@ -487,6 +498,44 @@ class PipelineTest(unittest.TestCase):
             ])
         merged = asyncio.run(go())
         self.assertEqual([c["sources"] for c in merged], [[0, 1], [1]])
+
+
+class NLIReplicaTest(unittest.TestCase):
+    def test_replicas_share_one_queue_and_run_in_parallel(self):
+        import threading
+        import time
+
+        class Slow(MockNLI):
+            def __init__(self, tag, log):
+                super().__init__({"name": "slow"})
+                self.tag, self.log, self.batch_size = tag, log, 2
+
+            def predict(self, pairs):
+                self.log.append((self.tag, len(pairs), threading.current_thread().name))
+                time.sleep(0.2)
+                return [premise == hypothesis for premise, hypothesis in pairs]
+
+        async def go(replicas):
+            from atomic.nli import _Batcher
+            log, stats = [], {}
+            batcher = _Batcher([Slow(i, log) for i in range(replicas)], 0.01, stats)
+            started = time.monotonic()
+            results = await asyncio.gather(*(batcher.submit(str(i % 2), "0") for i in range(0, 48)),
+                                           *(batcher.submit(f"p{i}", f"p{i}") for i in range(22)))
+            batcher.close()
+            return results, time.monotonic() - started, log, stats
+
+        results, one, log, stats = asyncio.run(go(1))
+        self.assertEqual(results[:4], [True, False, True, False])      # each request gets its own answer
+        self.assertTrue(all(results[48:]))
+        self.assertEqual(sum(n for _, n, _ in log), 24)                # 2 + 22 distinct pairs, no repeats
+        results3, three, log3, stats3 = asyncio.run(go(3))
+        self.assertEqual(results3, results)
+        self.assertEqual({tag for tag, _, _ in log3}, {0, 1, 2})       # every replica did some work
+        self.assertEqual(len({thread for _, _, thread in log3}), 3)    # each on its own thread
+        self.assertLess(three, one * 0.6)                              # 3 batches at a time instead of 1
+        self.assertEqual((stats["nli_replicas.slow"], stats3["nli_replicas.slow"]), (1, 3))
+        self.assertEqual(stats3["nli_batch_pairs.slow"], 24)
 
 
 class EndToEndMockTest(unittest.TestCase):

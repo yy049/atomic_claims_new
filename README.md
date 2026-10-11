@@ -10,9 +10,9 @@
 3. **校验**
    - 忠实性：`问题 + 答案上下文 ⇒ 每条陈述`（NLI）
    - 完整性：`问题 + 前两句 + 全部陈述 ⇒ 原句`（NLI）
-   - 数字不丢失、不新增；ASQA 原句里出现的 short answer 必须保留
+   - 数字不丢失、不新增（按数值比较："1839-42" 与 "1839 to 1842"、"5" 与 "five"、"1/4" 与 "a quarter" 视为相同）；ASQA 原句里出现的 short answer 必须保留
    - 原子性 / 独立性：规则粗筛（过长、含连词、含代词）后交给 Qwen 判断
-   - QAMPARI：陈述必须含答案实体，再由 Qwen 判断是否与「问题 + 答案」等价
+   - QAMPARI：陈述必须含答案实体，再由 Qwen 判断是否与「问题 + 答案」等价（判断时答案实体被替换为占位符，避免模型凭自身知识否定答案）
 4. **修复**：把未通过的具体问题反馈给 Qwen 重写，最多 `max_repair_rounds` 轮。
 5. **合并**：同一样本内跨句去重（文本相同，或两个 NLI 模型都判双向蕴含）。
 
@@ -56,7 +56,11 @@ bash scripts/run_job.sh asqa
 bash scripts/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
 ```
 
-`scripts/run_job.sh` 会自动挑选空闲显存最多的两张 GPU（一张跑 Qwen，一张跑 NLI）和一个空闲端口，需在装有 vllm 的环境里执行；也可用 `VLLM_GPUS=4 NLI_GPU=5` 手动指定。
+`scripts/run_job.sh` 需在装有 vllm 的环境里执行，会自动选卡和空闲端口：在显存够用的 GPU 里优先选当前空闲的（共享节点上，别人正在计算的卡会让我们的速度减半）。
+
+- `NLI_GPU_COUNT=3`：给 NLI 模型用 3 张卡。T5-xxl 是整条流水线的速度瓶颈，每张卡各加载一份并行推理；默认 1 张。
+- `VLLM_GPUS=4 NLI_GPUS=5,6`：手动指定。
+- QAMPARI 不使用 NLI 模型，不占 NLI 卡。
 
 调试时可以让 vLLM 常驻，只加载一次模型，后续每次运行直接复用：
 
@@ -115,7 +119,7 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 其他文件：`units.jsonl` 是逐单元的断点文件（含完整的问题描述；`keep_history` 打开时还有每一轮的尝试和各模型的投票），`failed.jsonl` 是失败单元的汇总，`stats.json` 是各类计数。
 
-`stats.json` 里还有用于估算全量耗时的指标：`rate.units_per_second`（每秒处理的句子数）、`latency.<调用类型>`（各类 LLM 调用的平均耗时）、`rate.completion_tokens_per_second`（生成速度）、`nli_busy_share.<模型>`（NLI 模型的忙碌时间占比，接近 1 说明它是瓶颈）、`nli_mean_batch.<模型>`（平均批大小）。
+`stats.json` 里还有用于估算全量耗时的指标：`rate.units_per_second`（每秒处理的句子数）、`latency.<调用类型>`（各类 LLM 调用的平均耗时）、`rate.completion_tokens_per_second`（生成速度）、`nli_busy_share.<模型>`（NLI 模型的忙碌时间占比，接近 1 说明它是瓶颈）、`nli_mean_batch.<模型>`（平均批大小）、`nli_pairs_per_second.<模型>`（NLI 实际推理速度）。
 
 ## 数据集构成统计
 

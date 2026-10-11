@@ -18,12 +18,12 @@ _CACHE_SIZE = 500_000
 class T5TrueNLI:
     """google/t5_xxl_true_nli_mixture: generates "1" when the premise entails the hypothesis."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, device=None):
         import torch
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
         self.torch = torch
         self.name, self.batch_size, self.max_length = cfg["name"], cfg["batch_size"], cfg["max_length"]
-        self.device = cfg.get("device", "cuda:0") if torch.cuda.is_available() else "cpu"
+        self.device = (device or cfg.get("device", "cuda:0")) if torch.cuda.is_available() else "cpu"
         dtype = getattr(torch, cfg.get("dtype", "bfloat16")) if self.device != "cpu" else torch.float32
         self.tokenizer = AutoTokenizer.from_pretrained(cfg["path"])
         self.model = AutoModelForSeq2SeqLM.from_pretrained(cfg["path"], torch_dtype=dtype)
@@ -50,13 +50,13 @@ class T5TrueNLI:
 class ClassifierNLI:
     """Any sequence-classification NLI model (e.g. DeBERTa-v3-large MNLI variants)."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, device=None):
         import torch
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
         self.torch = torch
         self.name, self.batch_size, self.max_length = cfg["name"], cfg["batch_size"], cfg["max_length"]
         self.threshold = cfg.get("threshold", 0.5)
-        self.device = cfg.get("device", "cuda:0") if torch.cuda.is_available() else "cpu"
+        self.device = (device or cfg.get("device", "cuda:0")) if torch.cuda.is_available() else "cpu"
         dtype = getattr(torch, cfg.get("dtype", "float32")) if self.device != "cpu" else torch.float32
         self.tokenizer = AutoTokenizer.from_pretrained(cfg["path"])
         self.model = AutoModelForSequenceClassification.from_pretrained(cfg["path"], torch_dtype=dtype)
@@ -93,7 +93,7 @@ class MockNLI:
     """Lexical stand-in for local debugging: entailed iff the hypothesis's content
     words all occur in the premise. Not a real NLI model."""
 
-    def __init__(self, cfg=None):
+    def __init__(self, cfg=None, device=None):
         self.name = (cfg or {}).get("name", "mock")
         self.batch_size = 64
 
@@ -105,16 +105,22 @@ _MODEL_TYPES = {"t5_true": T5TrueNLI, "classifier": ClassifierNLI, "mock": MockN
 
 
 class _Batcher:
-    def __init__(self, model, max_wait, stats=None):
-        self.model = model
+    """Batches the requests for one NLI model. `models` may hold several replicas of it
+    (one per GPU): each replica gets its own worker, all fed from the same queue."""
+
+    def __init__(self, models, max_wait, stats=None):
+        self.models = list(models) if isinstance(models, (list, tuple)) else [models]
+        self.model = self.models[0]
         self.stats = stats if stats is not None else {}
+        self.stats[f"nli_replicas.{self.model.name}"] = len(self.models)
         self.max_wait = max_wait
-        self.max_items = model.batch_size * 4
+        self.max_items = self.model.batch_size * 4
         self.queue = asyncio.Queue()
         self.pending = {}
         self.cache = OrderedDict()
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"nli-{model.name}")
-        self.task = None
+        self.executors = [ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"nli-{m.name}-{i}")
+                          for i, m in enumerate(self.models)]
+        self.tasks = []
 
     async def submit(self, premise, hypothesis):
         key = hashlib.md5(f"{premise}\x00{hypothesis}".encode("utf-8")).digest()
@@ -125,11 +131,18 @@ class _Batcher:
             future = asyncio.get_running_loop().create_future()
             self.pending[key] = future
             self.queue.put_nowait((key, premise, hypothesis))
-            if self.task is None:
-                self.task = asyncio.create_task(self._worker())
+            if not self.tasks:
+                self.tasks = [asyncio.create_task(self._worker(model, executor))
+                              for model, executor in zip(self.models, self.executors)]
         return await asyncio.shield(future)
 
-    async def _worker(self):
+    def close(self):
+        for task in self.tasks:
+            task.cancel()
+        for executor in self.executors:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    async def _worker(self, model, executor):
         loop = asyncio.get_running_loop()
         while True:
             batch = [await self.queue.get()]
@@ -145,7 +158,7 @@ class _Batcher:
             pairs = [(premise, hypothesis) for _, premise, hypothesis in batch]
             started = time.monotonic()
             try:
-                results = await loop.run_in_executor(self.executor, self.model.predict, pairs)
+                results = await loop.run_in_executor(executor, model.predict, pairs)
             except Exception as err:  # surface the failure to every waiting unit
                 for key, _, _ in batch:
                     future = self.pending.pop(key)
@@ -165,19 +178,36 @@ class _Batcher:
                 self.cache.popitem(last=False)
 
 
+def _replica_devices(model_cfg, spec):
+    """Devices for one model: several when it is marked `replicate` and `spec` asks for it."""
+    if not model_cfg.get("replicate") or not spec:
+        return [None]                       # the model's own `device`
+    if spec == "all":
+        import torch
+        return [f"cuda:{i}" for i in range(torch.cuda.device_count())] or [None]
+    return list(spec)
+
+
 class NLIService:
     def __init__(self, cfg, stats=None):
         self.stats = stats if stats is not None else {}
         backend = cfg.get("backend", "hf")
         if backend == "none":
-            models = []
+            groups = []
         elif backend == "mock":
-            models = [MockNLI()]
+            groups = [[MockNLI()]]
         else:
-            models = [_MODEL_TYPES[m["type"]](m) for m in cfg["models"]]
-        self.names = [m.name for m in models]
-        self._batchers = [_Batcher(m, cfg.get("max_wait_ms", 20) / 1000, self.stats)
-                          for m in models]
+            groups = []
+            for model_cfg in cfg["models"]:
+                replicas = []
+                for device in _replica_devices(model_cfg, cfg.get("replica_devices")):
+                    print(f"loading NLI model {model_cfg['name']} on "
+                          f"{device or model_cfg.get('device', 'cuda:0')} ...", flush=True)
+                    replicas.append(_MODEL_TYPES[model_cfg["type"]](model_cfg, device))
+                groups.append(replicas)
+        self.names = [replicas[0].name for replicas in groups]
+        self._batchers = [_Batcher(replicas, cfg.get("max_wait_ms", 20) / 1000, self.stats)
+                          for replicas in groups]
 
     async def entail(self, premise, hypothesis):
         """Verdict of every model, in config order: [bool, ...]."""
@@ -186,6 +216,4 @@ class NLIService:
 
     def close(self):
         for batcher in self._batchers:
-            if batcher.task:
-                batcher.task.cancel()
-            batcher.executor.shutdown(wait=False, cancel_futures=True)
+            batcher.close()

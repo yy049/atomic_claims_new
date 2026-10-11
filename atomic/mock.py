@@ -37,8 +37,6 @@ def _respond(name, messages):
         return {"entailed": content_tokens(hypothesis) <= content_tokens(premise)}
     if name == "form_judge":
         return {"atomic": True, "self_contained": True}
-    if name == "number_judge":
-        return {"consistent": False}
     if name == "coverage_judge":
         return {"covered": True}
     if name == "non_content_judge":

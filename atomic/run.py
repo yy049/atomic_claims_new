@@ -74,8 +74,12 @@ def derived_rates(stats, seconds):
     for key, batches in stats.items():
         if key.startswith("nli_batches.") and batches:
             name = key.split(".", 1)[1]
+            replicas = stats.get(f"nli_replicas.{name}", 1)
             rates[f"nli_mean_batch.{name}"] = round(stats[f"nli_batch_pairs.{name}"] / batches, 1)
-            rates[f"nli_busy_share.{name}"] = round(stats[f"nli_seconds.{name}"] / seconds, 2)
+            rates[f"nli_busy_share.{name}"] = round(
+                stats[f"nli_seconds.{name}"] / (seconds * replicas), 2)
+            rates[f"nli_pairs_per_second.{name}"] = round(
+                stats[f"nli_batch_pairs.{name}"] / max(stats[f"nli_seconds.{name}"], 1e-3) * replicas, 1)
     for key in [k for k in stats if k.startswith(("llm_seconds.", "nli_seconds."))]:
         stats[key] = round(stats[key], 1)
     return rates
@@ -95,6 +99,8 @@ async def run(args):
         cfg["nli"]["backend"] = "mock"
         print(f"[mock] fake LLM server at {base_url}; outputs are for plumbing tests only")
 
+    if args.dataset == "qampari" and cfg["nli"]["backend"] == "hf":
+        cfg["nli"]["backend"] = "none"   # QAMPARI is verified without NLI: do not load the models
     data_path = args.data or cfg["paths"]["datasets"][args.dataset]
     shard_index, shard_total = (int(x) for x in args.shard.split("/"))
     suffix = f".shard{shard_index}of{shard_total}" if shard_total > 1 else ""

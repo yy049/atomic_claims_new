@@ -7,7 +7,7 @@
 # ~/.conda/envs/$CONDA_ENV (default data-labeling), else ENV_BIN=/path/to/env/bin.
 # Settings are taken from environment variables:
 #   QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB WALLTIME=200:00:00
-#   VLLM_GPUS / NLI_GPU / GPU_UTIL / PORT / MODEL are passed on to run_job.sh
+#   VLLM_GPUS / NLI_GPUS / NLI_GPU_COUNT / GPU_UTIL / PORT / MODEL are passed on to run_job.sh
 # Job output: logs/job-<dataset>-<timestamp>.out     Monitor: qstat -u $USER
 #
 # When submitting several jobs at once (shards), give each its own GPUs with
@@ -48,7 +48,7 @@ OUT="$REPO/logs/job-$DATASET-$STAMP.out"
 {
     echo '#!/bin/bash'
     printf 'export PATH=%q:"$PATH"\n' "$ENV_BIN"
-    for name in VLLM_GPUS NLI_GPU GPU_UTIL PORT MODEL; do
+    for name in VLLM_GPUS NLI_GPUS NLI_GPU NLI_GPU_COUNT GPU_UTIL PORT MODEL; do
         if [ -n "${!name:-}" ]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
     done
     printf 'ENV_BIN=%q\nREPO=%q\n' "$ENV_BIN" "$REPO"
