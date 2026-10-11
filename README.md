@@ -136,6 +136,22 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 `stats.json` 里还有用于估算全量耗时的指标：`rate.units_per_second`（每秒处理的句子数）、`latency.<调用类型>`（各类 LLM 调用的平均耗时）、`rate.completion_tokens_per_second`（生成速度）、`nli_busy_share.<模型>`（NLI 模型的忙碌时间占比，接近 1 说明它是瓶颈）、`nli_mean_batch.<模型>`（平均批大小）、`nli_pairs_per_second.<模型>`（NLI 实际推理速度）。
 
+## 导出表格供人工检查
+
+```bash
+python scripts/export_csv.py outputs_full/asqa              # 全量表 + 200 行抽样表
+python scripts/export_csv.py outputs_full/asqa --sample 300 --seed 1
+```
+
+在结果目录下生成两个 CSV（带 BOM 的 UTF-8，Excel / WPS 可直接打开）：
+
+- `asqa_sentences.csv`：一行一个句子，包含问题、简答、完整答案、原句、状态、未通过的校验项，以及拆分出的全部陈述（同一单元格内编号分行）。
+- `asqa_sample_200.csv`：从全量表里随机抽出的行，按状态分层（失败 10%、警告 20%、其余为通过），列与全量表相同，`序号` 对应全量表的行。
+
+表格末尾有五列空白标注列：忠实(不编造)、完整(不缺失)、原子性、独立性、备注。陈述后面的方括号是说明：`[未验证]` 表示所在句子校验失败，这些陈述没有进入 `claims`；`[未通过: 独立性]` 是该条陈述自己没过的软校验；`[观点]` 是类型；`[与第 N 句的陈述合并]` 表示它和另一句拆出的陈述重复而被合并。
+
+以 `=`、`+`、`-`、`@` 开头的单元格前面加了一个英文单引号，否则表格软件会把它当公式执行（ASQA 约一半的样本 ID 以 `-` 开头）。“简答”一列来自原始数据集，需要在能读到数据集的机器上运行。
+
 ## 数据集构成统计
 
 ```bash

@@ -1,7 +1,9 @@
 """Run with: python -m unittest discover -s tests -v"""
 import asyncio
 import json
+import collections
 import contextlib
+import csv
 import io
 import os
 import sys
@@ -19,6 +21,7 @@ from atomic.segment import locate_spans, split_sentences, window
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 import dataset_stats  # noqa: E402
+import export_csv  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -171,6 +174,8 @@ class DataTest(unittest.TestCase):
         self.assertEqual([s.id for s in samples], ["q1#a0", "q1#a1", "q2#a0"])
         self.assertEqual(samples[0].short_answers, [["Leonard Cohen", "Cohen"], ["John Cale"]])
         self.assertEqual(samples[0].meta, {"split": "dev"})
+        self.assertEqual(samples[0].qa_pairs[1],
+                         {"question": "Who covered Hallelujah in 1991?", "short_answers": ["John Cale"]})
         everything = list(iter_samples("asqa", FIXTURES, {"files": "asqa*"}))
         self.assertEqual(len(everything), 4)
 
@@ -796,6 +801,83 @@ class DatasetStatsTest(unittest.TestCase):
         self.assertEqual(quality["explainlikeimfive"]["failed"], 1)
         self.assertEqual(quality["explainlikeimfive"]["opinion"], 1)
         self.assertIn("first seen in 'test', repeated in 'train': 1", out.getvalue())
+
+
+class ExportCsvTest(unittest.TestCase):
+    def sample(self, sid, statuses):
+        """A sample record whose i-th sentence has the given status."""
+        units, claims = [], []
+        for idx, status in enumerate(statuses):
+            unit = {"idx": idx, "status": status, "text": f"Sentence {idx} of {sid}.", "rounds": 0}
+            if status == "failed":
+                unit.update(issues=["incomplete"],
+                            unverified_claims=[{"text": "A rejected claim.", "type": "factual"}])
+            else:
+                if status == "warning":
+                    unit["issues"] = ["not_self_contained"]
+                claims.append({"id": len(claims), "text": f"Claim of sentence {idx}.", "type": "factual",
+                               "sources": [idx],
+                               "flags": ["not_self_contained"] if status == "warning" else []})
+            units.append(unit)
+        return {"id": sid, "dataset": "asqa", "split": "dev", "question": "= Who sang it?",
+                "answer": " ".join(u["text"] for u in units), "status": "partial",
+                "claims": claims, "units": units}
+
+    def export(self, samples, *extra):
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "claims.jsonl"), "w", encoding="utf-8") as f:
+                for sample in samples:
+                    f.write(json.dumps(sample) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                full, sampled = export_csv.main([out, "--data", os.path.join(FIXTURES, "asqa.json"), *extra])
+            tables = []
+            for path in (full, sampled):
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(3), b"\xef\xbb\xbf")       # Excel needs the BOM
+                with open(path, encoding="utf-8-sig", newline="") as f:
+                    rows = list(csv.reader(f))
+                tables.append([dict(zip(rows[0], row)) for row in rows[1:]])
+            return tables
+
+    def test_one_row_per_sentence_with_its_claims(self):
+        first = self.sample("q1#a0", ["passed", "warning", "failed"])
+        first["claims"][0].update(sources=[0, 1], type="opinion")       # merged across two sentences
+        second = self.sample("-123#a0", ["passed"])
+        full, _ = self.export([second, first], "--sample", "2")
+        self.assertEqual([(r["序号"], r["样本ID"], r["句序"], r["总句数"]) for r in full],
+                         [("1", "'-123#a0", "1", "1"), ("2", "q1#a0", "1", "3"),
+                          ("3", "q1#a0", "2", "3"), ("4", "q1#a0", "3", "3")])
+        self.assertEqual(full[0]["问题"], "'= Who sang it?")             # not run as a formula
+        self.assertEqual([r["状态"] for r in full], ["通过", "通过", "警告", "失败"])
+        self.assertEqual(full[1]["拆分出的陈述"],
+                         "1. Claim of sentence 0. [观点] [与第 2 句的陈述合并]")
+        self.assertEqual(full[2]["拆分出的陈述"],
+                         "1. Claim of sentence 0. [观点] [与第 1 句的陈述合并]\n"
+                         "2. Claim of sentence 1. [未通过: 独立性]")
+        self.assertEqual((full[2]["未通过的校验项"], full[2]["陈述数"]), ("独立性", "2"))
+        self.assertEqual((full[3]["拆分出的陈述"], full[3]["未通过的校验项"]),
+                         ("1. A rejected claim. [未验证]", "不完整"))
+        # short answers come from the original dataset, by sample id
+        self.assertEqual(full[1]["简答"], "1. Who originally sang Hallelujah? → Leonard Cohen / Cohen\n"
+                                          "2. Who covered Hallelujah in 1991? → John Cale")
+        self.assertEqual(full[0]["简答"], "")
+        self.assertEqual({full[0][column] for column in export_csv.ANNOTATION}, {""})
+
+    def test_sample_is_stratified_and_reproducible(self):
+        samples = [self.sample(f"s{i:03d}#a0", ["passed"] * 8 + ["warning"] + (["failed"] if i % 4 == 0 else []))
+                   for i in range(60)]
+        full, sampled = self.export(samples, "--sample", "50", "--seed", "7")
+        counts = collections.Counter(r["状态"] for r in sampled)
+        self.assertEqual(counts, {"失败": 5, "警告": 10, "通过": 35})
+        self.assertEqual(sampled, [r for r in full if r["序号"] in {s["序号"] for s in sampled}])
+        _, again = self.export(samples, "--sample", "50", "--seed", "7")
+        _, other = self.export(samples, "--sample", "50", "--seed", "8")
+        self.assertEqual(again, sampled)
+        self.assertNotEqual(other, sampled)
+        # fewer failed rows than their share: take them all, fill up with passed ones
+        few = [self.sample(f"s{i:03d}#a0", ["passed"] * 9 + (["failed"] if i == 0 else [])) for i in range(30)]
+        _, sampled = self.export(few, "--sample", "40")
+        self.assertEqual(collections.Counter(r["状态"] for r in sampled), {"失败": 1, "通过": 39})
 
 
 if __name__ == "__main__":

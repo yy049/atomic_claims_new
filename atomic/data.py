@@ -25,6 +25,7 @@ class Sample:
     answer: str = ""                                  # asqa / eli5: gold long answer
     answers: list = field(default_factory=list)        # qampari: [{"text", "aliases"}]
     short_answers: list = field(default_factory=list)  # asqa: alias groups per qa_pair
+    qa_pairs: list = field(default_factory=list)       # asqa: [{"question", "short_answers"}]
     meta: dict = field(default_factory=dict)           # provenance copied to the output
 
 
@@ -174,11 +175,12 @@ def _asqa(rec, cfg):
     if not question:
         return
     sid = _make_id(rec, question, "sample_id", "id")
-    groups = []
+    groups, pairs = [], []
     for pair in _list_of_dicts(rec.get("qa_pairs")):
         aliases = [a for a in (pair.get("short_answers") or []) if isinstance(a, str) and a.strip()]
         if aliases:
             groups.append(aliases)
+            pairs.append({"question": pair.get("question") or "", "short_answers": aliases})
     answers = [a.get("long_answer") for a in _list_of_dicts(rec.get("annotations"))]
     answers = [a for a in answers if isinstance(a, str) and a.strip()]
     if not answers and isinstance(rec.get("answer"), str) and rec["answer"].strip():
@@ -187,7 +189,7 @@ def _asqa(rec, cfg):
         answers = answers[:1]
     for k, answer in enumerate(answers):
         yield Sample(f"{sid}#a{k}", "asqa", question, answer=answer, short_answers=groups,
-                     meta=_meta(rec))
+                     qa_pairs=pairs, meta=_meta(rec))
 
 
 _MD_LINK = re.compile(r"\[([^\]]+)\]\(\s*[^)\s]*\s*\)")
