@@ -5,14 +5,16 @@ Hard checks guard meaning (nothing invented, nothing lost). Form checks
 repair rounds is kept with status "warning" instead of being discarded.
 """
 import asyncio
+import collections
 import hashlib
 import json
 from dataclasses import dataclass, field
 
 from . import checks, prompts
-from .segment import split_sentences, window
+from .segment import locate_spans, split_sentences, window
 
 HARD, SOFT = "hard", "soft"
+UNIT_STATUSES = ("passed", "warning", "non_content", "failed", "error")
 OK_STATUSES = ("passed", "non_content", "warning")
 
 
@@ -22,6 +24,13 @@ class Issue:
     message: str
     severity: str = HARD
     detail: dict = None      # verifier votes, kept in the history for debugging
+    claim: int = None        # 0-based index of the claim the issue is about, if any
+
+    def as_record(self):
+        record = {"code": self.code, "message": self.message}
+        if self.claim is not None:
+            record["claim"] = self.claim
+        return record
 
 
 @dataclass
@@ -139,12 +148,12 @@ class Pipeline:
                 issues.append(Issue(
                     "not_atomic",
                     f"{_quote(n, text)} is not atomic: split it into separate single-fact claims "
-                    "(keep conditions, causes and comparisons intact).", SOFT))
+                    "(keep conditions, causes and comparisons intact).", SOFT, claim=n - 1))
             if not verdict.get("self_contained", True):
                 issues.append(Issue(
                     "not_self_contained",
                     f"{_quote(n, text)} is not self-contained: replace pronouns or vague "
-                    "references with the explicit entity.", SOFT))
+                    "references with the explicit entity.", SOFT, claim=n - 1))
         return issues
 
     # ------------------------------------------------------- verification
@@ -166,7 +175,8 @@ class Pipeline:
                     issues.append(Issue(
                         "unsupported_number",
                         f"{_quote(n, text)} contains number(s) {', '.join(extra)} that do not "
-                        "appear in the source. Use only numbers stated in the source."))
+                        "appear in the source. Use only numbers stated in the source.",
+                        claim=n - 1))
             missing = sorted(checks.numbers(unit.text) - checks.numbers(joined))
             if missing:
                 issues.append(Issue(
@@ -202,7 +212,7 @@ class Pipeline:
                     "changes information, correct or remove it. If the information is in the "
                     "target sentence, the claim is probably too vague: keep it and name every "
                     "entity explicitly (which game, which film, which person).",
-                    detail={"claim": text, **detail}))
+                    detail={"claim_text": text, **detail}, claim=n - 1))
         if not complete:
             issues.append(Issue(
                 "incomplete",
@@ -223,13 +233,14 @@ class Pipeline:
             if not any(checks.contains_term(text, name) for name in names):
                 issues.append(Issue(
                     "missing_answer",
-                    f'{_quote(n, text)} must contain the answer "{unit.text}" verbatim.'))
+                    f'{_quote(n, text)} must contain the answer "{unit.text}" verbatim.',
+                    claim=n - 1))
             extra = sorted(checks.numbers(text) - allowed) if self.cfg["check_numbers"] else []
             if extra:
                 issues.append(Issue(
                     "unsupported_number",
                     f"{_quote(n, text)} contains number(s) {', '.join(extra)} that are not in "
-                    "the question or the answer."))
+                    "the question or the answer.", claim=n - 1))
 
         async def qa_judge():
             out = await self.llm.chat_json(
@@ -319,7 +330,7 @@ class Pipeline:
                 kept_claims, kept_issues = fallback or (claims, issues)
                 record.update(
                     status=status, claims=kept_claims, rounds=round_no,
-                    issues=[{"code": i.code, "message": i.message} for i in kept_issues])
+                    issues=[issue.as_record() for issue in kept_issues])
                 break
             self._count("repair_rounds")
             # Keep every earlier attempt in the conversation, so the model does not
@@ -368,13 +379,20 @@ class Pipeline:
                         break
             if duplicate:
                 duplicate["sources"] = sorted(set(duplicate["sources"]) | set(claim["sources"]))
+                if duplicate.get("flags") and not claim.get("flags"):  # keep the cleaner wording
+                    duplicate.update(text=claim["text"], type=claim["type"], flags=[])
                 self._count("claims_deduplicated")
             else:
                 kept.append(claim)
         return kept
 
     async def process_sample(self, sample, cached, on_unit_done):
-        """Run every unit of a sample (reusing `cached` records) and merge the result."""
+        """Run every unit of a sample (reusing `cached` records) and merge the result.
+
+        The sample record keeps verified and unverified material apart: `claims`
+        only holds claims whose unit passed every hard check, while a failed unit
+        keeps its last attempt under units[i]["unverified_claims"].
+        """
         units = build_units(sample, self.cfg, self.dataset_cfg.get(sample.dataset))
 
         async def one(unit):
@@ -387,30 +405,54 @@ class Pipeline:
             return record
 
         records = await asyncio.gather(*(one(unit) for unit in units))
-        claims = [
-            {"text": c["text"], "type": c["type"], "sources": [r["idx"]]}
-            for r in records if r["status"] in ("passed", "warning") for c in r["claims"]
-        ]
+        claims = []
+        for record in records:
+            if record["status"] not in ("passed", "warning"):
+                continue
+            flags = collections.defaultdict(set)   # claim index -> soft issue codes
+            for issue in record.get("issues") or []:
+                if issue.get("claim") is not None:
+                    flags[issue["claim"]].add(issue["code"])
+            for i, claim in enumerate(record["claims"]):
+                claims.append({"text": claim["text"], "type": claim["type"],
+                               "sources": [record["idx"]], "flags": sorted(flags[i])})
         # QAMPARI claims differ only in the answer entity: NLI merging is costly and unsafe there.
         claims = await self._dedup(claims, use_nli=sample.dataset != "qampari")
+        claims = [{"id": n, **claim} for n, claim in enumerate(claims)]
 
-        by_status = {}
-        for record in records:
-            by_status.setdefault(record["status"], []).append(record["idx"])
-        if by_status.get("failed") or by_status.get("error"):
+        counts = collections.Counter(record["status"] for record in records)
+        unresolved = counts["failed"] + counts["error"]
+        if unresolved:
             status = "partial"
-        elif by_status.get("warning"):
+        elif counts["warning"]:
             status = "complete_with_warnings"
         else:
             status = "complete"
-        result = {"id": sample.id, "dataset": sample.dataset, "question": sample.question,
-                  "status": status, "claims": claims, "num_units": len(units)}
+        coverage = {"units": len(units), **{name: counts[name] for name in UNIT_STATUSES},
+                    "ratio": round(1 - unresolved / len(units), 4) if units else 1.0}
+
+        spans = ([None] * len(units) if sample.dataset == "qampari"
+                 else locate_spans(sample.answer, [unit.text for unit in units]))
+        unit_view = []
+        for record, span in zip(records, spans):
+            entry = {"idx": record["idx"], "status": record["status"], "text": record["text"]}
+            if span is not None:
+                entry["span"] = list(span)
+            entry["rounds"] = record.get("rounds", 0)
+            codes = sorted({issue["code"] for issue in record.get("issues") or []})
+            if codes:
+                entry["issues"] = codes
+            if record["status"] == "failed" and record.get("claims"):
+                entry["unverified_claims"] = record["claims"]
+            unit_view.append(entry)
+
+        result = {"id": sample.id, "dataset": sample.dataset, **sample.meta,
+                  "question": sample.question}
         if sample.dataset == "qampari":
             result["answers"] = [a["text"] for a in sample.answers]
         else:
             result["answer"] = sample.answer
-        for name in ("failed", "error", "warning", "non_content"):
-            if by_status.get(name):
-                result[f"{name}_units"] = by_status[name]
+        result.update(status=status, coverage=coverage, num_claims=len(claims),
+                      claims=claims, units=unit_view)
         self._count(f"sample.{status}")
         return result, records

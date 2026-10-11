@@ -25,6 +25,7 @@ class Sample:
     answer: str = ""                                  # asqa / eli5: gold long answer
     answers: list = field(default_factory=list)        # qampari: [{"text", "aliases"}]
     short_answers: list = field(default_factory=list)  # asqa: alias groups per qa_pair
+    meta: dict = field(default_factory=dict)           # provenance copied to the output
 
 
 # ---------------------------------------------------------------- raw records
@@ -147,6 +148,8 @@ def iter_records(path, pattern="*", split=None):
         if split and file_split and file_split != split:
             continue
         for rec in _read_file(file, split):
+            if file_split:
+                rec.setdefault("_split", file_split)
             if split and rec.get("_split") and rec["_split"] != split:
                 continue
             yield rec
@@ -159,6 +162,11 @@ def _make_id(rec, question, *keys):
     if value is None:
         value = hashlib.md5(question.encode("utf-8")).hexdigest()[:16]
     return str(value)
+
+
+def _meta(rec, **extra):
+    meta = {"split": rec.get("_split"), **extra}
+    return {key: value for key, value in meta.items() if value not in (None, "")}
 
 
 def _asqa(rec, cfg):
@@ -178,7 +186,8 @@ def _asqa(rec, cfg):
     if cfg.get("annotations", "all") == "first":
         answers = answers[:1]
     for k, answer in enumerate(answers):
-        yield Sample(f"{sid}#a{k}", "asqa", question, answer=answer, short_answers=groups)
+        yield Sample(f"{sid}#a{k}", "asqa", question, answer=answer, short_answers=groups,
+                     meta=_meta(rec))
 
 
 _MD_LINK = re.compile(r"\[([^\]]+)\]\(\s*[^)\s]*\s*\)")
@@ -224,7 +233,8 @@ def _eli5(rec, cfg):
     if cfg.get("answers", "top1") == "top1":
         candidates = [max(candidates, key=lambda c: c[0])]   # max() keeps the first on ties
     for k, (_, text) in enumerate(candidates):
-        yield Sample(f"{sid}#a{k}", "eli5", question, answer=clean_reddit(text))
+        yield Sample(f"{sid}#a{k}", "eli5", question, answer=clean_reddit(text),
+                     meta=_meta(rec, subreddit=rec.get("subreddit")))
 
 
 _WIKI_LINK = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
@@ -261,19 +271,23 @@ def _qampari(rec, cfg):
         aliases = [a for a in dict.fromkeys(aliases) if a and a != text]
         answers.append({"text": text, "aliases": aliases})
     if answers:
-        yield Sample(sid, "qampari", question, answers=answers)
+        yield Sample(sid, "qampari", question, answers=answers, meta=_meta(rec))
 
 
 _NORMALIZERS = {"asqa": _asqa, "eli5": _eli5, "qampari": _qampari}
 
 
+def samples_from_record(dataset, rec, cfg=None):
+    """The Samples one raw record yields (several when it has several gold answers)."""
+    return _NORMALIZERS[dataset](rec, cfg or {})
+
+
 def iter_samples(dataset, path, cfg=None):
-    """Yield Samples for `dataset` from a file or directory."""
+    """Yield Samples for `dataset` from a file or directory (first occurrence of an id wins)."""
     cfg = cfg or {}
-    normalizer = _NORMALIZERS[dataset]
     seen = set()
     for rec in iter_records(path, cfg.get("files") or "*", cfg.get("split")):
-        for sample in normalizer(rec, cfg):
+        for sample in samples_from_record(dataset, rec, cfg):
             if sample.id not in seen:
                 seen.add(sample.id)
                 yield sample

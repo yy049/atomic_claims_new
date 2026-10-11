@@ -85,6 +85,24 @@ def split_sentences(text, terminators=".!?"):
     return sentences
 
 
+def locate_spans(text, sentences):
+    """Character span (start, end) of every sentence in `text`; None when not found.
+
+    The sentences come from split_sentences(text): same tokens in the same order,
+    but whitespace is collapsed and list markers are dropped, hence the tolerant search.
+    """
+    spans, pos = [], 0
+    for sentence in sentences:
+        pattern = r"\s+".join(re.escape(token) for token in sentence.split())
+        match = re.compile(pattern).search(text, pos) if pattern else None
+        if match:
+            spans.append((match.start(), match.end()))
+            pos = match.end()
+        else:
+            spans.append(None)
+    return spans
+
+
 def window(sentences, idx, budget, head=1):
     """Context around sentences[idx] within a char budget.
 

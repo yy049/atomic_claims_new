@@ -1,7 +1,10 @@
 """Run with: python -m unittest discover -s tests -v"""
 import asyncio
 import json
+import contextlib
+import io
 import os
+import sys
 import tempfile
 import unittest
 
@@ -10,8 +13,12 @@ from atomic.config import load_config
 from atomic.data import _clean_wiki, _split_of, clean_reddit, iter_samples
 from atomic.llm import LLMError, parse_json
 from atomic.nli import MockNLI, NLIService
+from atomic.data import Sample
 from atomic.pipeline import Pipeline, Unit
-from atomic.segment import split_sentences, window
+from atomic.segment import locate_spans, split_sentences, window
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+import dataset_stats  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -40,6 +47,15 @@ class SegmentTest(unittest.TestCase):
                          ["It rained (a lot.", "Then it stopped."])  # never-closed bracket
         self.assertEqual(split_sentences("Wow! It works. (Really! Yes.) Done.", ".!?"),
                          ["Wow!", "It works.", "(Really! Yes.)", "Done."])
+
+    def test_spans_point_back_into_the_original_text(self):
+        text = "First  point here.\n\n* second\tpoint\n1. Third one. Fourth one!"
+        sentences = split_sentences(text)
+        self.assertEqual(sentences, ["First point here.", "second point", "Third one.", "Fourth one!"])
+        spans = locate_spans(text, sentences)
+        self.assertEqual([text[a:b] for a, b in spans],
+                         ["First  point here.", "second\tpoint", "Third one.", "Fourth one!"])
+        self.assertEqual(locate_spans("abc", ["missing"]), [None])
 
     def test_window_keeps_head_and_target(self):
         sentences = [f"Sentence number {i} is here." for i in range(50)]
@@ -74,6 +90,7 @@ class DataTest(unittest.TestCase):
         samples = list(iter_samples("asqa", os.path.join(FIXTURES, "asqa.json"), cfg))
         self.assertEqual([s.id for s in samples], ["q1#a0", "q1#a1", "q2#a0"])
         self.assertEqual(samples[0].short_answers, [["Leonard Cohen", "Cohen"], ["John Cale"]])
+        self.assertEqual(samples[0].meta, {"split": "dev"})
         everything = list(iter_samples("asqa", FIXTURES, {"files": "asqa*"}))
         self.assertEqual(len(everything), 4)
 
@@ -314,6 +331,61 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual((record["status"], record["rounds"]), ("passed", 1))
         self.assertEqual(stats["issue.missing_answer"], 1)
 
+    def test_partial_sample_is_marked_explicitly(self):
+        answer = ("Leonard Cohen wrote Hallelujah in 1984.  He was Canadian. "
+                  "John Cale covered Hallelujah in 1991.")
+        sample = Sample("s#a0", "eli5", self.QUESTION, answer=answer,
+                        meta={"split": "test", "subreddit": "explainlikeimfive"})
+        outputs = [
+            claims("Leonard Cohen wrote Hallelujah in 1984."),      # unit 0: passes
+            claims("He was Canadian."), claims("He was Canadian."),  # unit 1: form warning
+            claims("John Cale covered Hallelujah."),                 # unit 2: drops 1991 -> fails
+        ]
+
+        class InOrder(ScriptedLLM):
+            """Scripted per target sentence, because units run concurrently."""
+            def __init__(self):
+                super().__init__([])
+                self.by_sentence = {"wrote": outputs[:1], "Canadian": outputs[1:3],
+                                    "covered": [outputs[3]] * 4}
+
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+                if name == "decompose":
+                    task = [m["content"] for m in messages if m["role"] == "user"
+                            and "Target sentence:" in m["content"]][-1]  # after the few-shot turns
+                    for word, queue in self.by_sentence.items():
+                        if word in task.split("Target sentence:")[1]:
+                            return queue.pop(0)
+                if name == "form_judge":
+                    claim = messages[-1]["content"][len("Claim: "):]
+                    return {"atomic": True, "self_contained": not claim.startswith("He ")}
+                return await super().chat_json(messages, schema, name, max_tokens, temperature)
+
+        async def go():
+            pipeline, _ = self.make(InOrder())
+            return await pipeline.process_sample(sample, {}, lambda record: None)
+
+        result, records = asyncio.run(go())
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual((result["split"], result["subreddit"]), ("test", "explainlikeimfive"))
+        self.assertEqual(result["coverage"], {"units": 3, "passed": 1, "warning": 1, "non_content": 0,
+                                              "failed": 1, "error": 0, "ratio": 0.6667})
+        # verified claims only, each traceable to its sentence and carrying its own flags
+        self.assertEqual(result["num_claims"], 2)
+        self.assertEqual([(c["id"], c["sources"], c["flags"]) for c in result["claims"]],
+                         [(0, [0], []), (1, [1], ["not_self_contained"])])
+        units = result["units"]
+        self.assertEqual([u["status"] for u in units], ["passed", "warning", "failed"])
+        self.assertEqual([answer[u["span"][0]:u["span"][1]] for u in units],
+                         ["Leonard Cohen wrote Hallelujah in 1984.", "He was Canadian.",
+                          "John Cale covered Hallelujah in 1991."])
+        self.assertEqual(units[1]["issues"], ["not_self_contained"])
+        self.assertEqual(units[2]["issues"], ["incomplete", "missing_number"])
+        self.assertEqual(units[2]["unverified_claims"],
+                         [{"text": "John Cale covered Hallelujah.", "type": "factual"}])
+        self.assertNotIn("unverified_claims", units[0])
+        self.assertNotIn("John Cale covered Hallelujah.", [c["text"] for c in result["claims"]])
+
     def test_dedup_across_sentences(self):
         async def go():
             pipeline, _ = self.make(ScriptedLLM([]))
@@ -355,7 +427,9 @@ class EndToEndMockTest(unittest.TestCase):
 
             eli5 = self.read(os.path.join(out, "eli5", "claims.jsonl"))
             by_id = {s["id"]: s for s in eli5}  # lines are written in completion order
-            self.assertEqual(by_id["e1#a0"]["non_content_units"], [2])
+            self.assertEqual([u["status"] for u in by_id["e1#a0"]["units"]],
+                             ["passed", "passed", "non_content"])
+            self.assertEqual(by_id["e1#a0"]["coverage"]["non_content"], 1)
 
     def test_sharding_partitions_samples(self):
         with tempfile.TemporaryDirectory() as out:
@@ -366,6 +440,45 @@ class EndToEndMockTest(unittest.TestCase):
                 name = f"claims.shard{shard[0]}of2.jsonl"
                 ids += [s["id"] for s in self.read(os.path.join(out, "asqa", name))]
             self.assertEqual(sorted(ids), ["q1#a0", "q1#a1", "q2#a0", "q3#a0"])
+
+
+class DatasetStatsTest(unittest.TestCase):
+    def test_counts_by_split_and_subreddit(self):
+        def rec(q_id, subreddit, text):
+            return json.dumps({"q_id": q_id, "title": f"Question {q_id}?", "subreddit": subreddit,
+                               "answers": {"a_id": ["x"], "text": [text], "score": [3]}})
+
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "train"))
+            os.makedirs(os.path.join(root, "test"))
+            with open(os.path.join(root, "train", "data.jsonl"), "w") as f:
+                f.write(rec("a", "explainlikeimfive", "One fact. Another fact. A third.") + "\n")
+                f.write(rec("b", "AskHistorians", "Not to discourage answers, see this thread.") + "\n")
+                f.write(rec("c", "askscience", "Light scatters. So the sky is blue.") + "\n")
+            with open(os.path.join(root, "test", "data.jsonl"), "w") as f:
+                f.write(rec("a", "explainlikeimfive", "One fact. Another fact. A third.") + "\n")
+                f.write(rec("d", "explainlikeimfive", "Short.") + "\n")
+            units = os.path.join(root, "units.jsonl")
+            with open(units, "w") as f:
+                f.write(json.dumps({"key": "a#a0::0", "sample_id": "a#a0", "status": "passed",
+                                    "claims": [{"text": "x", "type": "opinion"}]}) + "\n")
+                f.write(json.dumps({"key": "d#a0::0", "sample_id": "d#a0", "status": "failed",
+                                    "claims": []}) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                stats, duplicates, quality = dataset_stats.main(["eli5", root, "--outputs", root])
+
+        # "test" sorts before "train": the repeated id is counted once, where first seen
+        self.assertEqual(stats[("test", "explainlikeimfive")]["samples"], 2)
+        self.assertEqual(stats[("test", "explainlikeimfive")]["units"], 4)
+        self.assertEqual(stats[("train", "explainlikeimfive")]["samples"], 0)
+        self.assertEqual(stats[("train", "explainlikeimfive")]["records"], 1)
+        self.assertEqual(stats[("train", "AskHistorians")]["non_answer"], 1)
+        self.assertEqual(stats[("train", "askscience")]["units"], 2)
+        self.assertEqual(duplicates, {("test", "train"): 1})
+        self.assertEqual(quality["explainlikeimfive"]["passed"], 1)
+        self.assertEqual(quality["explainlikeimfive"]["failed"], 1)
+        self.assertEqual(quality["explainlikeimfive"]["opinion"], 1)
+        self.assertIn("first seen in 'test', repeated in 'train': 1", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -20,15 +20,15 @@
 
 ## 单元状态
 
-| status | 含义 | 是否进入 claims.jsonl |
-|---|---|---|
-| `passed` | 全部校验通过 | 是 |
-| `warning` | 语义校验通过，仅原子性/独立性未通过 | 是（样本标记 `complete_with_warnings`） |
-| `non_content` | 寒暄、致谢等无信息句 | 无陈述，句号记录在 `non_content_units` |
-| `failed` | 忠实性/完整性等硬校验始终未通过 | 否，写入 failed.jsonl，样本标记 `partial` |
-| `error` | 请求异常 | 否，下次运行自动重跑 |
+每个句子（QAMPARI 为每个答案实体）是一个处理单元，状态如下：
 
-评测时建议只用 `status == "complete"` 的样本；ELI5 只取 `type == "factual"` 的陈述。
+| status | 含义 | 它的陈述在哪里 |
+|---|---|---|
+| `passed` | 全部校验通过 | `claims` |
+| `warning` | 语义校验通过，仅原子性/独立性未通过 | `claims`，对应陈述带 `flags` |
+| `non_content` | 寒暄、致谢等无信息句（经第二次判断确认） | 无陈述 |
+| `failed` | 忠实性/完整性等硬校验始终未通过 | 不进 `claims`；最后一次尝试保留在 `units[i].unverified_claims` |
+| `error` | 请求异常 | 无；下次运行自动重跑 |
 
 ## 本地调试（无 GPU、无需安装依赖）
 
@@ -79,11 +79,47 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 ## 输出
 
-`outputs/<dataset>/claims.jsonl`，每行一个样本：
+`outputs/<dataset>/claims.jsonl`，每行一个样本。`claims` 里只有通过硬校验的陈述；未通过的内容单独放在 `units` 里，两者不会混在一起。
 
 ```json
-{"id": "...", "dataset": "asqa", "question": "...", "answer": "...", "status": "complete",
- "claims": [{"text": "...", "type": "factual", "sources": [0]}], "num_units": 5}
+{
+  "id": "30kwoj#a0", "dataset": "eli5", "split": "test", "subreddit": "AskHistorians",
+  "question": "...", "answer": "...",
+  "status": "partial",
+  "coverage": {"units": 12, "passed": 9, "warning": 1, "non_content": 1, "failed": 1, "error": 0, "ratio": 0.9167},
+  "num_claims": 23,
+  "claims": [
+    {"id": 0, "text": "...", "type": "factual", "sources": [0], "flags": []},
+    {"id": 7, "text": "...", "type": "opinion", "sources": [4], "flags": ["not_self_contained"]}
+  ],
+  "units": [
+    {"idx": 0, "status": "passed", "text": "...", "span": [0, 85], "rounds": 0},
+    {"idx": 4, "status": "warning", "text": "...", "span": [412, 530], "rounds": 1, "issues": ["not_self_contained"]},
+    {"idx": 7, "status": "failed", "text": "...", "span": [801, 930], "rounds": 3, "issues": ["incomplete"],
+     "unverified_claims": [{"text": "...", "type": "factual"}]},
+    {"idx": 11, "status": "non_content", "text": "Hope this helps!", "span": [1490, 1506], "rounds": 0}
+  ]
+}
 ```
 
-`sources` 是该陈述来自第几句（QAMPARI 为第几个答案）。`units.jsonl` 是逐单元的断点文件，`stats.json` 是各类计数。
+样本级字段：
+
+- `status`：`complete`（所有句子都通过或确认为无信息句）、`complete_with_warnings`（另有句子仅原子性/独立性未过）、`partial`（至少一句 `failed` 或 `error`）。
+- `coverage`：各状态的句子数；`ratio` = 未失败的句子占比，即 (passed + warning + non_content) / units。
+- `num_claims`：`claims` 的条数。整段答案都是无信息句时为 0（此时 status 仍是 `complete`）。
+- `split`、`subreddit`（仅 ELI5）：样本来源，可用于事后筛选。
+
+`claims` 的每一条：`sources` 是它来自第几句（去重合并后可能多句），`flags` 是它自己未通过的软校验（`not_atomic` / `not_self_contained`），`type` 为 `factual` 或 `opinion`。
+
+`units` 的每一条对应答案里的一句，按原文顺序排列：`span` 是这句在 `answer` 字段中的字符起止位置（QAMPARI 没有），`issues` 是未通过的校验项，`rounds` 是修复轮数。
+
+其他文件：`units.jsonl` 是逐单元的断点文件（含完整的问题描述；`keep_history` 打开时还有每一轮的尝试和各模型的投票），`failed.jsonl` 是失败单元的汇总，`stats.json` 是各类计数。
+
+## 数据集构成统计
+
+```bash
+python scripts/dataset_stats.py eli5                          # 按 split × 子版块统计样本数、句子数、疑似非回答比例
+python scripts/dataset_stats.py eli5 --outputs outputs/eli5   # 另外按子版块统计一次已完成运行的各状态占比
+```
+
+只读、不需要 GPU。同时会报告在多个 split 中重复出现的样本 id。
