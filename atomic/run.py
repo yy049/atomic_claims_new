@@ -53,6 +53,34 @@ def load_checkpoint(path, retry_failed):
     return {k: r for k, r in records.items() if r["status"] in reusable}
 
 
+def derived_rates(stats, seconds):
+    """Throughput figures computed from the raw counters, for sizing a full run."""
+    seconds = max(seconds, 1e-3)
+
+    def total(prefix):
+        return sum(v for k, v in stats.items() if k.startswith(prefix + "."))
+
+    units = sum(v for k, v in stats.items()
+                if k.startswith("unit.") and k != "unit.cached")
+    rates = {
+        "rate.units_per_second": round(units / seconds, 2),
+        "rate.llm_calls_per_second": round(total("llm_calls") / seconds, 2),
+        "rate.completion_tokens_per_second": round(total("llm_completion_tokens") / seconds, 1),
+    }
+    for key, calls in stats.items():
+        if key.startswith("llm_calls.") and calls:
+            name = key.split(".", 1)[1]
+            rates[f"latency.{name}"] = round(stats.get(f"llm_seconds.{name}", 0) / calls, 2)
+    for key, batches in stats.items():
+        if key.startswith("nli_batches.") and batches:
+            name = key.split(".", 1)[1]
+            rates[f"nli_mean_batch.{name}"] = round(stats[f"nli_batch_pairs.{name}"] / batches, 1)
+            rates[f"nli_busy_share.{name}"] = round(stats[f"nli_seconds.{name}"] / seconds, 2)
+    for key in [k for k in stats if k.startswith(("llm_seconds.", "nli_seconds."))]:
+        stats[key] = round(stats[key], 1)
+    return rates
+
+
 def in_shard(sample_id, index, total):
     return total == 1 or zlib.crc32(sample_id.encode("utf-8")) % total == index
 
@@ -132,8 +160,10 @@ async def run(args):
 
     os.replace(claims_path + ".tmp", claims_path)
     os.replace(failed_path + ".tmp", failed_path)
+    elapsed = time.time() - started
     stats["samples"] = seen
-    stats["seconds"] = round(time.time() - started, 1)
+    stats["seconds"] = round(elapsed, 1)
+    stats.update(derived_rates(stats, elapsed))
     with open(stats_path, "w", encoding="utf-8") as f:
         json.dump(dict(sorted(stats.items())), f, indent=2)
     print(json.dumps(dict(sorted(stats.items())), indent=2))

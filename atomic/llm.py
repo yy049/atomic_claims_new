@@ -7,6 +7,7 @@ login environments often export http_proxy, which breaks calls to localhost.
 import asyncio
 import json
 import random
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -35,6 +36,7 @@ class LLMClient:
         self.url = cfg["base_url"].rstrip("/") + "/chat/completions"
         self.stats = stats if stats is not None else {}
         self._pool = ThreadPoolExecutor(max_workers=cfg["concurrency"], thread_name_prefix="llm")
+        self._lock = threading.Lock()   # stats are updated from the worker threads
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def close(self):
@@ -82,12 +84,21 @@ class LLMClient:
                 raise LLMError(f"request failed after {retries + 1} attempts: {error}")
             time.sleep(min(60, 2 ** attempt) + random.random())
 
+    def _record(self, name, seconds, usage):
+        with self._lock:
+            for key, value in (("llm_seconds", seconds),
+                               ("llm_prompt_tokens", usage.get("prompt_tokens") or 0),
+                               ("llm_completion_tokens", usage.get("completion_tokens") or 0)):
+                self.stats[f"{key}.{name}"] = self.stats.get(f"{key}.{name}", 0) + value
+
     def _chat_json(self, messages, schema, name, max_tokens, temperature):
         error = None
         for attempt in range(self.cfg["parse_retries"] + 1):
             if attempt:  # a deterministic retry would fail the same way
                 temperature = max(temperature, self.cfg["retry_temperature"])
+            started = time.monotonic()
             data = self._post(self._payload(messages, schema, name, max_tokens, temperature))
+            self._record(name, time.monotonic() - started, data.get("usage") or {})
             choice = data["choices"][0]
             if choice.get("finish_reason") == "length":
                 error = "output truncated (finish_reason=length)"

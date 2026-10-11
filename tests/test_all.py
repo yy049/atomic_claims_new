@@ -14,7 +14,7 @@ from atomic.data import _clean_wiki, _split_of, clean_reddit, iter_samples
 from atomic.llm import LLMError, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
-from atomic.pipeline import Pipeline, Unit
+from atomic.pipeline import Pipeline, Unit, mask_answer
 from atomic.segment import locate_spans, split_sentences, window
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -266,6 +266,97 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(calls.count("coverage_judge"), 1)
         self.assertEqual(calls.count("entail_judge"), 2)  # one per claim (faithfulness)
 
+    def test_mask_answer(self):
+        question = "Which movies did Christopher Nolan direct?"
+        self.assertEqual(mask_answer(["Christopher Nolan directed the movie Inception."],
+                                     ["Inception"], question),
+                         ["Christopher Nolan directed the movie [ANSWER]."])
+        # alias used instead of the canonical name; longest name wins
+        self.assertEqual(mask_answer(["The ship Imperator Nikolai I is registered."],
+                                     ["Russian battleship Imperator Nikolai I", "Imperator Nikolai I"],
+                                     "What ships?"), ["The ship [ANSWER] is registered."])
+        # a one-letter name must not swallow ordinary letters or the article "a"/"e"
+        self.assertEqual(mask_answer(["E is a text editor."], ["E"], "Which software is a text editor?"),
+                         ["[ANSWER] is a text editor."])
+        self.assertEqual(mask_answer(["Notepad++ is a text editor."], ["Notepad++"], "Which?"),
+                         ["[ANSWER] is a text editor."])
+        # unsafe: the name is part of the question, or a claim lacks it
+        self.assertIsNone(mask_answer(["The Detroit Tigers won the competition that included the Detroit Tigers."],
+                                      ["Detroit Tigers"], "What team won the competition that included the Detroit Tigers?"))
+        self.assertIsNone(mask_answer(["Nolan directed a movie."], ["Inception"], question))
+
+    def test_qampari_judge_never_sees_the_entity_and_is_shared(self):
+        question = "Which movies did Christopher Nolan direct?"
+        names = ("Inception", "Tenet", "Dunkirk")
+
+        class ByAnswer(ScriptedLLM):
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+                if name == "qampari":
+                    answer = messages[-1]["content"].split("Answer: ")[1]
+                    return {"claims": [f"Christopher Nolan directed the movie {answer}."]}
+                await asyncio.sleep(0.01)   # the units reach the judge while it is still busy
+                return await super().chat_json(messages, schema, name, max_tokens, temperature)
+
+        llm = ByAnswer([])
+        sample = Sample("p", "qampari", question,
+                        answers=[{"text": name, "aliases": []} for name in names])
+
+        async def go():   # the answers of a sample are processed concurrently
+            pipeline, _ = self.make(llm)
+            return await pipeline.process_sample(sample, {}, lambda record: None)
+
+        result, records = asyncio.run(go())
+        self.assertEqual([r["status"] for r in records], ["passed"] * 3)
+        self.assertEqual(result["num_claims"], 3)
+        judged = [m[-1]["content"] for name, m in llm.calls if name == "qampari_judge"]
+        self.assertEqual(len(judged), 1)                      # same wording -> one judge call
+        self.assertIn("Answer: [ANSWER]", judged[0])
+        self.assertIn("Christopher Nolan directed the movie [ANSWER].", judged[0])
+        self.assertNotIn("Inception", judged[0])
+
+    def test_number_reformatting_is_arbitrated(self):
+        sentence = "The Opium Wars (1st: 1839-42) hurt China."
+        unit = Unit("s::0", "s", "eli5", 0, sentence, "What happened?", sentences=[sentence])
+        expanded = claims("The 1st Opium War lasted from 1839 to 1842.", "The Opium Wars hurt China.")
+
+        class Judge(ScriptedLLM):
+            def __init__(self, outputs, consistent):
+                super().__init__(outputs)
+                self.consistent = consistent
+
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+                if name == "number_judge":
+                    self.calls.append((name, messages))
+                    return {"consistent": self.consistent}
+                if name == "coverage_judge" or name == "entail_judge":
+                    return {"covered": True, "entailed": True}
+                return await super().chat_json(messages, schema, name, max_tokens, temperature)
+
+        class Yes(MockNLI):   # isolate the number rule from the lexical mock NLI
+            def predict(self, pairs):
+                return [True] * len(pairs)
+
+        def run(consistent, **overrides):
+            async def go():
+                from atomic.nli import _Batcher
+                llm = Judge([expanded] * 4, consistent)
+                pipeline, stats = self.make(llm, **overrides)
+                pipeline.nli._batchers = [_Batcher(Yes(), 0.01)]
+                record = await pipeline.process_unit(unit)
+                return record, stats, [m[-1]["content"] for n, m in llm.calls if n == "number_judge"]
+            return asyncio.run(go())
+
+        record, stats, asked = run(True)
+        self.assertEqual((record["status"], record["rounds"]), ("passed", 0))
+        self.assertEqual(stats["numbers_arbitrated"], 1)
+        self.assertIn("not found in the claims: 42", asked[0])
+        self.assertIn("not found in the source: 1842", asked[0])
+        record, stats, _ = run(False)
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual({i["code"] for i in record["issues"]}, {"missing_number", "unsupported_number"})
+        record, stats, asked = run(True, number_judge=False)   # rule only, no arbitration
+        self.assertEqual((record["status"], asked), ("failed", []))
+
     def test_qampari_dedup_is_text_only(self):
         async def go(use_nli):
             pipeline, stats = self.make(ScriptedLLM([]))
@@ -424,6 +515,13 @@ class EndToEndMockTest(unittest.TestCase):
             with open(os.path.join(out, "asqa", "stats.json"), encoding="utf-8") as f:
                 stats = json.load(f)
             self.assertEqual(stats["unit.cached"], len(before))
+            with open(os.path.join(out, "eli5", "stats.json"), encoding="utf-8") as f:
+                eli5_stats = json.load(f)
+            self.assertGreater(eli5_stats["rate.units_per_second"], 0)
+            self.assertGreater(eli5_stats["llm_completion_tokens.decompose"], 0)
+            self.assertIn("latency.decompose", eli5_stats)
+            # requests answered from the cache never reach the model
+            self.assertTrue(0 < eli5_stats["nli_batch_pairs.mock"] <= eli5_stats["nli_pairs"])
 
             eli5 = self.read(os.path.join(out, "eli5", "claims.jsonl"))
             by_id = {s["id"]: s for s in eli5}  # lines are written in completion order

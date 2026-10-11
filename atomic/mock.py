@@ -37,6 +37,8 @@ def _respond(name, messages):
         return {"entailed": content_tokens(hypothesis) <= content_tokens(premise)}
     if name == "form_judge":
         return {"atomic": True, "self_contained": True}
+    if name == "number_judge":
+        return {"consistent": False}
     if name == "coverage_judge":
         return {"covered": True}
     if name == "non_content_judge":
@@ -51,8 +53,12 @@ class _Handler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         name = payload.get("response_format", {}).get("json_schema", {}).get("name", "")
         content = json.dumps(_respond(name, payload["messages"]))
-        body = json.dumps({"choices": [{"finish_reason": "stop",
-                                        "message": {"role": "assistant", "content": content}}]})
+        prompt_chars = sum(len(m["content"]) for m in payload["messages"])
+        body = json.dumps({
+            "choices": [{"finish_reason": "stop",
+                         "message": {"role": "assistant", "content": content}}],
+            "usage": {"prompt_tokens": prompt_chars // 4, "completion_tokens": len(content) // 4},
+        })
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

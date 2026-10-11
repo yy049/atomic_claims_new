@@ -304,6 +304,26 @@ def coverage_messages(context, sentence, claims):
     ]
 
 
+NUMBER_SCHEMA = _bool_schema("consistent")
+NUMBER_SYSTEM = """You check the numbers in a rewrite. You get a source text, one target sentence taken from it, and claims rewritten from that sentence. An automatic check found numbers written differently in the claims and in the target sentence.
+
+"consistent" is true if the claims keep every number, date and quantity of the target sentence with the same value, and use no number that the source does not support. Only the written form may differ, for example "1839-42" -> "1839 to 1842", "1/4" -> "one quarter", "12/19/1998" -> "December 19, 1998", "5%" -> "five percent", "the 90s" -> "the 1990s".
+"consistent" is false if a number of the target sentence is dropped, a value is changed, or a claim contains a number that cannot be derived from the source.
+
+Return only JSON: {"consistent": true | false}"""
+
+
+def number_messages(source, sentence, claims, missing, extra):
+    listing = "\n".join(f"- {c}" for c in claims)
+    return [
+        {"role": "system", "content": NUMBER_SYSTEM},
+        {"role": "user", "content":
+            f"Source:\n{source}\n\nTarget sentence:\n{sentence}\n\nClaims:\n{listing}\n\n"
+            f"Numbers of the target sentence not found in the claims: {', '.join(missing) or 'none'}\n"
+            f"Numbers in the claims not found in the source: {', '.join(extra) or 'none'}"},
+    ]
+
+
 NON_CONTENT_SYSTEM = """You decide whether one sentence of an answer carries any information about the topic of the question.
 "has_information" is false only for greetings, thanks, edit notes, sign-offs, pure filler ("So..", "Hope this helps!") or a bare question. It is true for anything that states, explains, lists or even fragmentarily mentions something about the topic.
 Return only JSON: {"has_information": true | false}"""
@@ -316,19 +336,22 @@ def non_content_messages(question, sentence):
     ]
 
 
+ANSWER_PLACEHOLDER = "[ANSWER]"
+
 QA_JUDGE_SYSTEM = """You check whether claims are a faithful declarative rewrite of a question and ONE of its answers.
 
-The question usually has many correct answers; you are shown one of them. Take it as given that this answer is correct: do NOT use your own knowledge to decide whether it is factually true, and do not expect the claims to mention the other answers.
+The question usually has many correct answers; you are shown one of them. The answer is normally hidden behind the placeholder [ANSWER], in the answer line and in the claims: read [ANSWER] as the name of some entity you know nothing about. Take it as given that the answer is correct: do NOT use your own knowledge to decide whether the statement is true or plausible, and do not expect the claims to mention the other answers.
 
-"correct" is true if the claims, read together, state that the given answer satisfies the question: every condition in the question is expressed, and nothing beyond the question and the answer is added. Rewording, active/passive voice, singular/plural and word order do not matter.
-"correct" is false only if a condition of the question is missing or changed, the claims are about a different entity than the answer, or the claims add a fact that is in neither the question nor the answer.
+"correct" is true if the claims, read together, state that the answer satisfies the question: every condition in the question is expressed, and nothing beyond the question and the answer is added. Rewording, active/passive voice, singular/plural, word order and a category word taken from the question ("the film [ANSWER]") do not matter.
+"correct" is false only if a condition of the question is missing or changed, the claims do not say that the answer is what the question asks for, or the claims add a fact that is in neither the question nor the answer.
 
 Examples:
-Question: Who are the members of the group IRis? / Answer: Miyu Kubota / Claims: "Miyu Kubota is a member of the group IRis." -> true
-Question: What does Baojun manufacture? / Answer: Baojun RS-3 / Claims: "Baojun manufactures the Baojun RS-3." -> true
-Question: Where did administrators of the UN Development Programme attend school? / Answer: Marlborough College / Claims: "An administrator of the UN Development Programme attended Marlborough College." -> true
-Question: What film was directed by B. R. Panthulu with music scored by T. G. Lingappa? / Answer: Gange Gowri / Claims: "B. R. Panthulu directed the film Gange Gowri." -> false (the music condition is missing)
-Question: Which movies did Christopher Nolan direct? / Answer: Inception / Claims: "Christopher Nolan directed the 2010 movie Inception." -> false (2010 is added)
+Question: Who are the members of the band Queen? / Answer: [ANSWER] / Claims: "[ANSWER] is a member of the band Queen." -> true
+Question: What ships are registered to the Russian Empire? / Answer: [ANSWER] / Claims: "The ship [ANSWER] is registered to the Russian Empire." -> true
+Question: Where did the directors of films produced by Miramax attend school? / Answer: [ANSWER] / Claims: "A director of a film produced by Miramax attended [ANSWER]." -> true
+Question: What film was directed by Christopher Nolan with music scored by Hans Zimmer? / Answer: [ANSWER] / Claims: "Christopher Nolan directed the film [ANSWER]." -> false (the music condition is missing)
+Question: Which movies did Christopher Nolan direct? / Answer: [ANSWER] / Claims: "Christopher Nolan directed the 2010 movie [ANSWER]." -> false (2010 is added)
+Question: Who served as mayor of Springfield? / Answer: [ANSWER] / Claims: "Someone served as mayor of Springfield, according to [ANSWER]." -> false (it does not say that [ANSWER] was the mayor)
 
 Return only JSON: {"correct": true | false}"""
 

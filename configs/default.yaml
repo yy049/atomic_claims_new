@@ -71,6 +71,7 @@ pipeline:
   nli_premise_chars: 1600         # 给 NLI 的前提窗口（字符），约 400 token
   completeness_prev_sentences: 2  # 完整性校验时附带的前文句数（用于消解代词）
   check_numbers: true             # 数字不丢失 / 不新增
+  number_judge: true              # 数字比对不一致时先让 LLM 判断是否只是写法不同（42 -> 1842）
   check_short_answers: true       # ASQA：原句里出现的 short answer 必须保留
   form_judge: flagged             # flagged（规则粗筛后再问 LLM）| all | off
   atomic_max_words: 25

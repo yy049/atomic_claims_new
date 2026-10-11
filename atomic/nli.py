@@ -6,6 +6,7 @@ torch / transformers are imported lazily so mock runs need neither.
 """
 import asyncio
 import hashlib
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -104,8 +105,9 @@ _MODEL_TYPES = {"t5_true": T5TrueNLI, "classifier": ClassifierNLI, "mock": MockN
 
 
 class _Batcher:
-    def __init__(self, model, max_wait):
+    def __init__(self, model, max_wait, stats=None):
         self.model = model
+        self.stats = stats if stats is not None else {}
         self.max_wait = max_wait
         self.max_items = model.batch_size * 4
         self.queue = asyncio.Queue()
@@ -141,6 +143,7 @@ class _Batcher:
                 except asyncio.TimeoutError:
                     break
             pairs = [(premise, hypothesis) for _, premise, hypothesis in batch]
+            started = time.monotonic()
             try:
                 results = await loop.run_in_executor(self.executor, self.model.predict, pairs)
             except Exception as err:  # surface the failure to every waiting unit
@@ -149,6 +152,10 @@ class _Batcher:
                     if not future.done():
                         future.set_exception(err)
                 continue
+            for key, value in (("nli_seconds", time.monotonic() - started), ("nli_batches", 1),
+                               ("nli_batch_pairs", len(batch))):
+                name = f"{key}.{self.model.name}"
+                self.stats[name] = self.stats.get(name, 0) + value
             for (key, _, _), result in zip(batch, results):
                 self.cache[key] = bool(result)
                 future = self.pending.pop(key)
@@ -169,7 +176,8 @@ class NLIService:
         else:
             models = [_MODEL_TYPES[m["type"]](m) for m in cfg["models"]]
         self.names = [m.name for m in models]
-        self._batchers = [_Batcher(m, cfg.get("max_wait_ms", 20) / 1000) for m in models]
+        self._batchers = [_Batcher(m, cfg.get("max_wait_ms", 20) / 1000, self.stats)
+                          for m in models]
 
     async def entail(self, premise, hypothesis):
         """Verdict of every model, in config order: [bool, ...]."""

@@ -8,6 +8,7 @@ import asyncio
 import collections
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 
 from . import checks, prompts
@@ -65,6 +66,30 @@ def build_units(sample, cfg, dataset_cfg=None):
     return units
 
 
+def mask_answer(texts, names, question):
+    """Replace the answer entity by a placeholder in every claim, or return None.
+
+    The equivalence judge must not use what it believes about the entity, so it
+    should not see it. Masking is skipped (None) when it is unsafe: the name also
+    occurs in the question, or a claim does not contain the name literally.
+    """
+    names = sorted({name for name in names if name.strip()}, key=len, reverse=True)
+    if any(checks.contains_term(question, name) for name in names):
+        return None
+    masked = []
+    for text in texts:
+        for name in names:
+            flags = re.IGNORECASE if len(name) > 3 else 0   # "E", "Up": exact case only
+            pattern = rf"(?<!\w){re.escape(name)}(?!\w)"
+            text, count = re.subn(pattern, prompts.ANSWER_PLACEHOLDER, text, flags=flags)
+            if count:
+                break
+        if prompts.ANSWER_PLACEHOLDER not in text:
+            return None
+        masked.append(text)
+    return masked
+
+
 def _quote(n, text):
     return f'Claim {n} "{text}"'
 
@@ -85,12 +110,20 @@ class Pipeline:
     # ------------------------------------------------------------- judges
 
     async def _cached_judge(self, kind, text, call):
+        """Run `call` once per (kind, text). The cache holds the running task, so units
+        that ask the same question at the same time share one request."""
         key = (kind, hashlib.md5(text.encode("utf-8")).digest())
-        if key not in self._judge_cache:
+        task = self._judge_cache.get(key)
+        if task is None:
             if len(self._judge_cache) > 200_000:
                 self._judge_cache.clear()
-            self._judge_cache[key] = await call()
-        return self._judge_cache[key]
+            task = self._judge_cache[key] = asyncio.ensure_future(call())
+        try:
+            return await asyncio.shield(task)
+        except Exception:
+            if self._judge_cache.get(key) is task:   # do not cache a failed request
+                del self._judge_cache[key]
+            raise
 
     async def entails(self, premise, hypothesis, allow_judge=True):
         return (await self.entails_detail(premise, hypothesis, allow_judge))[0]
@@ -167,22 +200,40 @@ class Pipeline:
         full_answer = " ".join(unit.sentences)
         joined = " ".join(texts)
 
+        # Faithfulness: source => each claim.
+        source = f"{unit.question} {window(unit.sentences, unit.idx, self.cfg['nli_premise_chars'])}"
+
         if self.cfg["check_numbers"]:
             allowed = checks.numbers(f"{unit.question} {full_answer}")
+            number_issues = []
             for n, text in enumerate(texts, 1):
                 extra = sorted(checks.numbers(text) - allowed)
                 if extra:
-                    issues.append(Issue(
+                    number_issues.append(Issue(
                         "unsupported_number",
                         f"{_quote(n, text)} contains number(s) {', '.join(extra)} that do not "
                         "appear in the source. Use only numbers stated in the source.",
                         claim=n - 1))
             missing = sorted(checks.numbers(unit.text) - checks.numbers(joined))
             if missing:
-                issues.append(Issue(
+                number_issues.append(Issue(
                     "missing_number",
                     f"The number(s) {', '.join(missing)} from the target sentence do not appear "
                     "in any claim. Copy numbers verbatim."))
+            if number_issues and self.cfg["number_judge"]:
+                # The digit comparison cannot tell "1839-42" from "1839 to 1842": ask before failing.
+                extra = sorted(set().union(*(checks.numbers(t) for t in texts)) - allowed)
+
+                async def call():
+                    out = await self.llm.chat_json(
+                        prompts.number_messages(source, unit.text, texts, missing, extra),
+                        prompts.NUMBER_SCHEMA, "number_judge", max_tokens=32)
+                    return bool(out.get("consistent"))
+
+                self._count("numbers_arbitrated")
+                if await self._cached_judge("number", f"{unit.text}\x00{joined}", call):
+                    number_issues = []
+            issues.extend(number_issues)
 
         for alias, group in unit.must_keep:
             if not any(checks.contains_term(joined, a) for a in group):
@@ -191,8 +242,6 @@ class Pipeline:
                     f'The term "{alias}" from the target sentence must appear verbatim in at '
                     "least one claim."))
 
-        # Faithfulness: source => each claim.
-        source = f"{unit.question} {window(unit.sentences, unit.idx, self.cfg['nli_premise_chars'])}"
         # Completeness: preceding context (to resolve references) + claims => target sentence.
         first = max(0, unit.idx - self.cfg["completeness_prev_sentences"])
         prefix = " ".join([unit.question] + unit.sentences[first:unit.idx])
@@ -242,11 +291,21 @@ class Pipeline:
                     f"{_quote(n, text)} contains number(s) {', '.join(extra)} that are not in "
                     "the question or the answer.", claim=n - 1))
 
+        # Judge with the entity hidden: the verdict then depends on the wording only, and
+        # answers of one question that share a wording share one (cached) judge call.
+        masked = mask_answer(texts, names, unit.question)
+        shown_answer, shown_claims = unit.text, texts
+        if masked:
+            shown_answer, shown_claims = prompts.ANSWER_PLACEHOLDER, masked
+
         async def qa_judge():
-            out = await self.llm.chat_json(
-                prompts.qa_judge_messages(unit.question, unit.text, texts),
-                prompts.QA_JUDGE_SCHEMA, "qampari_judge", max_tokens=32)
-            return bool(out.get("correct"))
+            async def call():
+                out = await self.llm.chat_json(
+                    prompts.qa_judge_messages(unit.question, shown_answer, shown_claims),
+                    prompts.QA_JUDGE_SCHEMA, "qampari_judge", max_tokens=32)
+                return bool(out.get("correct"))
+            key = "\x00".join([unit.question, shown_answer, *shown_claims])
+            return await self._cached_judge("qampari_judge", key, call)
 
         correct, form_issues = await asyncio.gather(qa_judge(), self._form_issues(texts))
         if not correct:

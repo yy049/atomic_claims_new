@@ -115,6 +115,8 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 其他文件：`units.jsonl` 是逐单元的断点文件（含完整的问题描述；`keep_history` 打开时还有每一轮的尝试和各模型的投票），`failed.jsonl` 是失败单元的汇总，`stats.json` 是各类计数。
 
+`stats.json` 里还有用于估算全量耗时的指标：`rate.units_per_second`（每秒处理的句子数）、`latency.<调用类型>`（各类 LLM 调用的平均耗时）、`rate.completion_tokens_per_second`（生成速度）、`nli_busy_share.<模型>`（NLI 模型的忙碌时间占比，接近 1 说明它是瓶颈）、`nli_mean_batch.<模型>`（平均批大小）。
+
 ## 数据集构成统计
 
 ```bash
