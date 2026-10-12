@@ -972,8 +972,10 @@ class TableNLI:
 class GateLLM:
     """LLM stub for the gates: fixed ask-points, hits looked up by (question, claim)."""
 
-    def __init__(self, ask_points, hits, entail=True, contradicts=True, paraphrases=("Q2?", "Q3?")):
+    def __init__(self, ask_points, hits, entail=True, contradicts=True, same_thing=True,
+                 paraphrases=("Q2?", "Q3?")):
         self.points, self.hits, self.entail, self.contradicts = ask_points, hits, entail, contradicts
+        self.same_thing = same_thing
         self.rewordings = list(paraphrases)
         self.calls = collections.Counter()
 
@@ -981,7 +983,7 @@ class GateLLM:
         self.calls[name] += 1
         user = messages[-1]["content"]
         if name == "ask_points":
-            return {"ask_points": self.points}
+            return {"readings": ["reading A", "reading B"], "ask_points": self.points}
         if name == "paraphrase":
             return {"paraphrases": self.rewordings}
         if name == "answer_gate":
@@ -992,7 +994,8 @@ class GateLLM:
         if name == "entail_judge":
             return {"entailed": self.entail}
         if name == "conflict_judge":
-            return {"contradicts": self.contradicts, "type": "time", "evidence": "in 1921"}
+            return {"claim_about": "a year", "same_thing": self.same_thing, "document_says": "in 1921",
+                    "contradicts": self.contradicts, "type": "time"}
         if name == "match_judge":
             return {"matches": [1, 0, 7]}
         raise AssertionError(name)
@@ -1057,8 +1060,12 @@ class GatesTest(unittest.TestCase):
         result, calls, _ = self.fact({("B", "c"): (0.01, 0.02, 0.93)})
         self.assertEqual((result["status"], result["contradicting_docs"]), ("contradicted", [2]))
         self.assertEqual((result["docs"][1]["conflict_type"], calls["conflict_judge"]), ("time", 1))
+        self.assertEqual(result["docs"][1]["conflict_evidence"], "in 1921")
         result, _, _ = self.fact({("B", "c"): (0.01, 0.02, 0.93)}, contradicts=False)
         self.assertEqual(result["status"], "insufficient")           # the judge did not confirm it
+        # "contradicts" about a different thing (another film, another person) does not count
+        result, _, stats = self.fact({("B", "c"): (0.01, 0.02, 0.93)}, same_thing=False)
+        self.assertEqual((result["status"], stats.get("fact.conflict_confirmed", 0)), ("insufficient", 0))
         result, calls, _ = self.fact({("B", "c"): (0.01, 0.02, 0.3)})
         self.assertEqual((result["status"], calls["conflict_judge"]), ("insufficient", 0))
 
@@ -1095,6 +1102,8 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(record["coverage"]["behaviour"], "partial")
         # the variants reword the question and reorder (and renumber) the documents
         self.assertEqual([v["question"] for v in record["variants"]], ["Q2?", "Q3?"])
+        self.assertEqual((record["readings"], record["variants"][0]["readings"]),
+                         (["reading A", "reading B"], ["reading A", "reading B"]))
         self.assertTrue(all(sorted(v["doc_order"]) == [1, 2, 3] for v in record["variants"]))
         self.assertEqual(record["reference"], {"points": ["r1?", "r2?", "r3?"], "matches": [1, 0, 0],
                                                 "recall": 0.3333, "unmatched_ask_points": 2})
@@ -1102,6 +1111,22 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(calls["ask_points"], 3)                       # base + two variants
         self.assertEqual(calls["answer_gate"], 15)                     # 5 claims x 3 questions
         self.assertEqual(stats["label.1"], 1)
+
+    def test_runaway_decomposition_falls_back_to_the_question(self):
+        class Runaway(GateLLM):
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+                if name in ("ask_points", "paraphrase"):
+                    raise LLMUnprocessable("output_truncated", "output longer than 600 tokens")
+                return await super().chat_json(messages, schema, name, max_tokens, temperature)
+
+        async def go():
+            gates, stats = self.gates(Runaway(["unused?"], {"answers": [1]}),
+                                      {("A", "answers"): (0.99, 0.99, 0.0)})
+            return await gates.label_item(self.item("answers")), stats
+        record, stats = asyncio.run(go())
+        self.assertEqual((record["ask_points"], record["claims"][0]["label"]), (["Q?"], "1"))
+        self.assertEqual([v["question"] for v in record["variants"]], ["Q?", "Q?"])
+        self.assertEqual(stats["paraphrase.fallback"], 1)
 
     def test_no_perturbation_means_no_stability_calls(self):
         async def go():
@@ -1177,6 +1202,7 @@ class LabelCliTest(unittest.TestCase):
             self.assertEqual(stats["all"]["questions"], 1)
             self.assertGreater(stats["run"]["llm_calls.answer_gate"], 0)
 
+            self.assertEqual(os.path.getsize(os.path.join(root, "out", "errors.jsonl")), 0)
             code, text = self.run_cli(root)                       # nothing left to do
             self.assertEqual(code, 0)
             self.assertIn("已完成 1 题，待处理 0 题", text)

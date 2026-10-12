@@ -37,7 +37,7 @@ def _respond(name, messages):
     if name == "ask_points":
         question = _line(user, "Question: ")
         parts = [p.strip(" ?") + "?" for p in re.split(r" and |\? ", question) if p.strip(" ?")]
-        return {"ask_points": parts or [question]}
+        return {"readings": [], "ask_points": parts or [question]}
     if name == "answer_gate":
         question = _line(user, "Question: ")
         points = re.findall(r"^\d+\. (.*)$", user, re.MULTILINE)
@@ -49,7 +49,8 @@ def _respond(name, messages):
         question = _line(user, "Question: ")
         return {"paraphrases": [f"Tell me: {question}", f"I would like to know: {question}"]}
     if name == "conflict_judge":
-        return {"contradicts": True, "type": "number", "evidence": "a different number"}
+        return {"claim_about": "a number", "same_thing": True, "document_says": "a different number",
+                "contradicts": True, "type": "number"}
     if name == "match_judge":
         references = re.findall(r"^\d+\. ", user.split("Candidate ask-points:")[0], re.MULTILINE)
         return {"matches": [1] * len(references)}

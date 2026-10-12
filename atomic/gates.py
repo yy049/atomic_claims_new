@@ -22,6 +22,7 @@ import random
 
 from . import prompts
 from .evidence import Doc
+from .llm import LLMUnprocessable
 
 LABELS = ("1", "2", "3", "4", "insufficient")
 
@@ -84,26 +85,42 @@ class Gates:
 
     # ---------------------------------------------------------- LLM calls
 
-    async def ask_points(self, question, docs):
+    async def decompose(self, question, docs):
+        """{"points": [...], "readings": [...]}: the ask-points and the distinct referents the
+        model found in the evidence for an ambiguous expression of the question."""
         limit = self.cfg["max_ask_points"]
 
         async def call():
-            out = await self.llm.chat_json(
-                prompts.ask_points_messages(question, docs, limit),
-                prompts.ASK_POINTS_SCHEMA, "ask_points", max_tokens=400)
+            try:
+                out = await self.llm.chat_json(
+                    prompts.ask_points_messages(question, docs, limit),
+                    prompts.ASK_POINTS_SCHEMA, "ask_points", max_tokens=600)
+            except LLMUnprocessable:           # runaway output: fall back to the question itself
+                self._count("ask_points.fallback")
+                out = {}
             points = [" ".join(str(p).split()) for p in out.get("ask_points") or []]
             points = list(dict.fromkeys(p for p in points if p))[:limit]
-            return points or [question]        # never leave a question without an ask-point
+            readings = [" ".join(str(r).split()) for r in out.get("readings") or []]
+            # never leave a question without an ask-point
+            return {"points": points or [question], "readings": [r for r in readings if r]}
 
         return await self._once("ask_points", prompts.ask_points_user(question, docs), call)
+
+    async def ask_points(self, question, docs):
+        return (await self.decompose(question, docs))["points"]
 
     async def paraphrases(self, question, n):
         if n <= 0:
             return []
 
         async def call():
-            out = await self.llm.chat_json(prompts.paraphrase_messages(question, n),
-                                           prompts.PARAPHRASE_SCHEMA, "paraphrase", max_tokens=400)
+            try:
+                out = await self.llm.chat_json(prompts.paraphrase_messages(question, n),
+                                               prompts.PARAPHRASE_SCHEMA, "paraphrase",
+                                               max_tokens=600)
+            except LLMUnprocessable:           # the variants then reuse the original wording
+                self._count("paraphrase.fallback")
+                out = {}
             found = [" ".join(str(p).split()) for p in out.get("paraphrases") or []]
             return [p for p in dict.fromkeys(found) if p and p != question][:n]
 
@@ -158,12 +175,14 @@ class Gates:
             async def call():
                 return await self.llm.chat_json(prompts.conflict_messages(doc, claim),
                                                 prompts.CONFLICT_SCHEMA, "conflict_judge",
-                                                max_tokens=160)
+                                                max_tokens=300)
 
             out = await self._once("conflict", f"{premise}\x00{claim}", call)
-            if out.get("contradicts"):
+            # A contradiction needs the document to speak about the very thing the claim is about.
+            if out.get("contradicts") and out.get("same_thing", True):
+                self._count("fact.conflict_confirmed")
                 verdict.update(contradicts=True, conflict_type=out.get("type", "other"),
-                               conflict_evidence=str(out.get("evidence", "")))
+                               conflict_evidence=str(out.get("document_says", "")))
         return verdict
 
     async def fact(self, claim, docs):
@@ -196,16 +215,18 @@ class Gates:
             docs = [Doc(position, doc.title, doc.text) for position, doc in enumerate(order, 1)]
             variants.append({"question": reworded[i] if i < len(reworded) else item["question"],
                              "doc_order": [doc.idx for doc in order], "docs": docs})
-        points = await asyncio.gather(*(self.ask_points(v["question"], v["docs"]) for v in variants))
-        for variant, ask_points in zip(variants, points):
-            variant["ask_points"] = ask_points
+        found = await asyncio.gather(*(self.decompose(v["question"], v["docs"]) for v in variants))
+        for variant, decomposition in zip(variants, found):
+            variant["ask_points"] = decomposition["points"]
+            variant["readings"] = decomposition["readings"]
         return variants
 
     async def label_item(self, item):
         """item: {"id", "dataset", "question", "docs": [Doc], "claims": [{"cid", "text", ...}]}"""
         question, docs = item["question"], item["docs"]
-        ask_points, variants = await asyncio.gather(self.ask_points(question, docs),
-                                                    self._variants(item))
+        decomposition, variants = await asyncio.gather(self.decompose(question, docs),
+                                                       self._variants(item))
+        ask_points = decomposition["points"]
 
         async def one(claim):
             fact, base, *others = await asyncio.gather(
@@ -224,8 +245,10 @@ class Gates:
         record = {
             "id": item["id"], "dataset": item["dataset"], "question": question,
             "ask_points": ask_points,
+            "readings": decomposition["readings"],
             "variants": [{"question": v["question"], "doc_order": v["doc_order"],
-                          "ask_points": v["ask_points"]} for v in variants],
+                          "ask_points": v["ask_points"], "readings": v["readings"]}
+                         for v in variants],
             "claims": claims,
             "coverage": coverage(ask_points, claims),
             "docs": [{"idx": doc.idx, "title": doc.title, "text": doc.text} for doc in docs],

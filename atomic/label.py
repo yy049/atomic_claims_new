@@ -9,6 +9,7 @@ Outputs under <output-dir>/:
   selection.jsonl   the questions chosen and how many claims each brings
   labels.jsonl      one line per question: ask-points, labelled claims, coverage
                     (append-only: a rerun continues where the last one stopped)
+  errors.jsonl      questions that failed in this run, with the reason
   stats.json        label distribution, coverage and consistency figures
 """
 import argparse
@@ -248,7 +249,9 @@ async def run(args):
     started = time.time()
     finished = failed = 0
 
-    with open(labels_path, "a", encoding="utf-8") as out:
+    errors_path = os.path.join(args.output_dir, "errors.jsonl")
+    with open(labels_path, "a", encoding="utf-8") as out, \
+            open(errors_path, "w", encoding="utf-8") as errors:
         async def one(item):
             nonlocal finished, failed
             async with slots:
@@ -257,6 +260,10 @@ async def run(args):
                 except Exception as err:        # the item is retried on the next run
                     failed += 1
                     print(f"[error] {item['id']}: {err!r}", file=sys.stderr)
+                    errors.write(json.dumps({"id": item["id"], "dataset": item["dataset"],
+                                             "question": item["question"], "error": repr(err)},
+                                            ensure_ascii=False) + "\n")
+                    errors.flush()
                     return
             done[item["id"]] = record
             out.write(json.dumps(record, ensure_ascii=False) + "\n")

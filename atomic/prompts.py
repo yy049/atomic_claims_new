@@ -363,24 +363,31 @@ def repair_message(issues):
 
 ASK_POINTS_SCHEMA = {
     "type": "object",
-    "properties": {"ask_points": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
-    "required": ["ask_points"],
+    "properties": {
+        "readings": {"type": "array", "items": {"type": "string"}},
+        "ask_points": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    },
+    "required": ["readings", "ask_points"],
     "additionalProperties": False,
 }
 
 ASK_POINTS_SYSTEM = """You break a question down into ask-points: the separate things a complete answer has to tell the asker.
 
-You get the question and the search results a system retrieved for it. The search results are only there to show you what the question can refer to. Do not answer the question, and do not turn facts from the search results into ask-points.
+You get the question and the search results a system retrieved for it. Do not answer the question.
 
-Rules:
+Step 1 - "readings". Check whether an expression in the question refers to several different things in the search results: several works, editions, seasons, years, people, places or senses that share the name used in the question. List them (for example "Batman (1989 film)", "The Dark Knight (2008 film)"). Leave the list empty when the search results show only one such thing, or when the question is not about a name at all.
+The items of a requested list are NOT readings: for "which films has X acted in", the films in the search results are answers, not readings.
+
+Step 2 - "ask_points".
 1. An ask-point is one self-contained question. Someone who reads only that ask-point must understand what is being asked.
-2. A simple question with one reading has exactly one ask-point: the question itself, stated clearly.
-3. A question that asks several things ("why ... and how ...", "what is X and when did it start") has one ask-point per thing asked.
-4. If the search results show that the question has several distinct readings - different people, works, places, editions, time periods or senses behind the same words - give one ask-point per reading and name the reading explicitly. Only use readings that actually appear in the search results.
-5. A question that asks for a list ("which films ...", "who are the members of ...") is ONE ask-point, however many items the list has. Keep all of its conditions inside that ask-point.
-6. Do not add ask-points for background, definitions or details nobody asked for. Give between 1 and {max_points} ask-points.
+2. If you listed two or more readings, write one ask-point per reading and name the reading in it.
+3. If the question itself asks several things ("why ... and how ...", "what is X and when did it start", two question marks), write one ask-point per thing asked.
+4. Otherwise write exactly ONE ask-point: the question itself, stated clearly.
+5. A question that asks for a list ("which films ...", "who are the members of ...", also when phrased in the singular: "which film has X in its cast") is ONE ask-point, however many items there are. Keep all of its conditions in that ask-point. Never write one ask-point per item.
+6. Stay as open as the question. Do not narrow it to one work, year or sense on your own, do not add conditions, descriptions or aspects ("in terms of ...") that the question does not contain, and never put a fact from the search results into an ask-point. The only thing you may add is the name of a reading from step 1.
+7. Do not split a single question into its possible aspects or sub-topics. Give at most {max_points} ask-points.
 
-Return only JSON: {{"ask_points": ["...", "..."]}}"""
+Return only JSON: {{"readings": ["...", ...], "ask_points": ["...", ...]}}"""
 
 
 def format_docs(docs):
@@ -396,11 +403,12 @@ class _Doc:      # few-shot documents only need the three fields format_docs rea
         self.idx, self.title, self.text = idx, title, text
 
 
-def _ask_shot(question, docs, ask_points):
+def _ask_shot(question, docs, readings, ask_points):
     docs = [_Doc(i, title, text) for i, (title, text) in enumerate(docs, 1)]
+    answer = {"readings": readings, "ask_points": ask_points}
     return [
         {"role": "user", "content": ask_points_user(question, docs)},
-        {"role": "assistant", "content": json.dumps({"ask_points": ask_points}, ensure_ascii=False)},
+        {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
     ]
 
 
@@ -412,28 +420,48 @@ _ASK_FEWSHOT = (
          ("The Dark Knight", "The Dark Knight is a 2008 film directed by Christopher Nolan. Heath "
                              "Ledger's performance as the Joker won a posthumous Academy Award."),
          ("Gotham City", "Gotham City is the fictional home of Batman in DC Comics.")],
+        ["Batman (1989 film)", "The Dark Knight (2008 film)"],
         ["Who played the Joker in the 1989 film Batman?",
          "Who played the Joker in the 2008 film The Dark Knight?"])
+    + _ask_shot(
+        "who won the fifa world cup",
+        [("2010 FIFA World Cup", "The 2010 FIFA World Cup was held in South Africa. Spain beat "
+                                 "the Netherlands 1-0 in the final."),
+         ("2014 FIFA World Cup", "The 2014 FIFA World Cup took place in Brazil and was won by "
+                                 "Germany."),
+         ("FIFA", "FIFA is the international governing body of association football.")],
+        ["2010 FIFA World Cup", "2014 FIFA World Cup"],
+        ["Who won the 2010 FIFA World Cup?", "Who won the 2014 FIFA World Cup?"])
     + _ask_shot(
         "why do we get tired after a big meal and does coffee help",
         [("Postprandial somnolence", "Postprandial somnolence is a state of drowsiness after a "
                                      "meal. Blood flow to the digestive tract increases."),
          ("Caffeine", "Caffeine blocks adenosine receptors and temporarily wards off drowsiness.")],
+        [],
         ["Why do people get tired after eating a big meal?",
          "Does drinking coffee help against tiredness after a big meal?"])
     + _ask_shot(
-        "Which films directed by Christopher Nolan star Leonardo DiCaprio?",
-        [("Inception", "Inception is a 2010 film written and directed by Christopher Nolan, "
-                       "starring Leonardo DiCaprio as a professional thief."),
-         ("Christopher Nolan", "Nolan's films include Memento, The Prestige, Interstellar and "
-                               "Oppenheimer.")],
-        ["Which films were directed by Christopher Nolan and star Leonardo DiCaprio?"])
+        "Which film has Tom Hanks as a member of its cast",
+        [("Forrest Gump", "Forrest Gump is a 1994 film starring Tom Hanks in the title role."),
+         ("Cast Away", "Cast Away is a 2000 survival drama film starring Tom Hanks."),
+         ("Tom Hanks", "Thomas Jeffrey Hanks is an American actor and filmmaker.")],
+        [],
+        ["Which films have Tom Hanks as a member of their cast?"])
     + _ask_shot(
-        "how does a microwave oven heat food?",
-        [("Microwave oven", "A microwave oven heats food by exposing it to electromagnetic "
-                            "radiation, which makes polar molecules such as water rotate."),
-         ("Convection oven", "A convection oven has fans that circulate hot air around food.")],
-        ["How does a microwave oven heat food?"])
+        "Who wrote the song yesterday?",
+        [("Yesterday (Beatles song)", "\"Yesterday\" is a song by the Beatles, written by Paul "
+                                      "McCartney and credited to Lennon-McCartney."),
+         ("Help! (album)", "Help! is the fifth studio album by the Beatles, released in 1965.")],
+        [],
+        ["Who wrote the song \"Yesterday\"?"])
+    + _ask_shot(
+        "What is the difference between a virus and a bacterium?",
+        [("Virus", "A virus is a submicroscopic infectious agent that replicates only inside "
+                   "the living cells of an organism."),
+         ("Bacteria", "Bacteria are single-celled organisms that can live and reproduce on "
+                      "their own.")],
+        [],
+        ["What is the difference between a virus and a bacterium?"])
 )
 
 
@@ -459,7 +487,13 @@ ANSWER_GATE_SYSTEM = """You decide whether one claim helps to answer a question.
 
 You get the question, its ask-points (the separate things the question asks, numbered) and one claim. Take the claim as true; do not judge whether it is correct.
 
-The claim HITS an ask-point if it gives the answer to that ask-point, or a part of that answer: one item of a requested list, one step or one cause in a requested explanation, the requested name, date, place or number.
+The claim HITS an ask-point if it gives the answer to that ask-point, or a part of that answer:
+- the requested name, date, place, number or thing;
+- one item of a requested list;
+- one cause, step, mechanism or reason in a requested explanation;
+- for an ask-point with several conditions ("which film stars A and was directed by B"), a statement that an item meets ONE of the conditions is part of the answer.
+The claim does not have to repeat the wording of the question or cover the whole ask-point. Judge by content: would this statement belong in a direct answer?
+
 The claim does NOT hit an ask-point if it only gives background: what or who something is, facts about things mentioned along the way, history or detail the ask-point does not ask for, or remarks about the person answering.
 
 Examples
@@ -467,12 +501,16 @@ Question: Who played the Joker in Batman?
 Ask-points: 1. Who played the Joker in the 1989 film Batman? 2. Who played the Joker in the 2008 film The Dark Knight?
 Claim: Heath Ledger played the Joker in The Dark Knight. -> {"reason": "Names the actor asked for in ask-point 2.", "hits": [2]}
 Claim: The Dark Knight was directed by Christopher Nolan. -> {"reason": "The director is not asked for.", "hits": []}
-Claim: Heath Ledger won a posthumous Academy Award for playing the Joker. -> {"reason": "The award is background; the actor's identity is not what this claim adds.", "hits": []}
 
-Question: Why do people get tired after eating a big meal?
-Ask-points: 1. Why do people get tired after eating a big meal?
-Claim: After a big meal, the body sends more blood to the digestive system. -> {"reason": "States one cause of the tiredness.", "hits": [1]}
-Claim: Digestion begins in the mouth. -> {"reason": "General background, not a cause of tiredness.", "hits": []}
+Question: Which film has Tom Hanks as a member of its cast and was directed by Robert Zemeckis?
+Ask-points: 1. Which films have Tom Hanks as a member of their cast and were directed by Robert Zemeckis?
+Claim: Tom Hanks is a member of the cast of the film Cast Away. -> {"reason": "Cast Away meets one of the two conditions, so it is part of the answer.", "hits": [1]}
+Claim: Robert Zemeckis was born in Chicago. -> {"reason": "The director's birthplace is not asked for.", "hits": []}
+
+Question: how do free-to-play games make money
+Ask-points: 1. How do free-to-play games make money?
+Claim: Free-to-play games sell cosmetic items to players. -> {"reason": "States one way these games earn money.", "hits": [1]}
+Claim: Free-to-play games became popular in the 2010s. -> {"reason": "History, not a way of making money.", "hits": []}
 
 Return only JSON: {"reason": "<one short sentence>", "hits": [<numbers of the ask-points hit; empty if none>]}"""
 
@@ -488,28 +526,51 @@ def answer_gate_messages(question, ask_points, claim):
 CONFLICT_SCHEMA = {
     "type": "object",
     "properties": {
+        "claim_about": {"type": "string"},
+        "same_thing": {"type": "boolean"},
+        "document_says": {"type": "string"},
         "contradicts": {"type": "boolean"},
         "type": {"type": "string", "enum": ["number", "time", "entity", "negation", "other", "none"]},
-        "evidence": {"type": "string"},
     },
-    "required": ["contradicts", "type", "evidence"],
+    "required": ["claim_about", "same_thing", "document_says", "contradicts", "type"],
     "additionalProperties": False,
 }
 
-CONFLICT_SYSTEM = """You check whether a document contradicts a claim.
+CONFLICT_SYSTEM = """You decide whether a document CONTRADICTS a claim. Contradiction is rare: a document that fails to support a claim almost always just talks about something else.
 
-"contradicts" is true only if the document and the claim cannot both be true: about the same entity and the same matter, the document states something incompatible with the claim.
-Give the kind of conflict in "type":
-- "number": a different quantity, amount or count
-- "time": a different date, year or order of events
-- "entity": a different person, organisation, place or thing in the same role
-- "negation": the document says the opposite (it did not happen / is not the case)
-- "other": any other direct incompatibility
-"contradicts" is false, with type "none", if the document simply does not mention the claim, talks about a different entity, edition or period, or is merely less specific.
+Fill in the JSON fields in this order.
+1. "claim_about": in a few words, the specific thing the claim is about and what it says about it.
+2. "same_thing": true only if the document makes a statement about that SAME specific thing and the SAME aspect of it. It is false in all of these cases:
+   - the document is about a different work, edition, season, year, team, place or person, even one with the same or a similar name;
+   - the claim is about an unnamed individual ("a member of the band ...", "a person who played for ...", "a film starring ..."), and the document is about one particular individual - another one can still make the claim true;
+   - the document describes a different event or step (an announcement instead of a release, a nomination instead of a win, a UK date instead of a US date);
+   - the document only covers the same general topic, or gives another example.
+3. "document_says": the document's own words about that same thing and aspect. Empty if same_thing is false.
+4. "contradicts": true only if same_thing is true AND what the document says cannot be true together with the claim.
+5. "type": "number" (different quantity), "time" (different date or order), "entity" (different person, place or thing in the same role), "negation" (the document says the opposite), "other", or "none" when contradicts is false.
 
-Copy into "evidence" the few words of the document that conflict with the claim (empty when there is no conflict).
+Examples
+Claim: A member of the band Queen was born in 1946.
+Document: Brian May (born 19 July 1947) is the lead guitarist of the rock band Queen.
+-> {"claim_about": "some member of Queen, birth year 1946", "same_thing": false, "document_says": "", "contradicts": false, "type": "none"}
 
-Return only JSON: {"contradicts": true | false, "type": "...", "evidence": "..."}"""
+Claim: Jack Nicholson played the Joker in the 1989 film Batman.
+Document: The Dark Knight is a 2008 film in which Heath Ledger plays the Joker.
+-> {"claim_about": "who played the Joker in the 1989 film Batman", "same_thing": false, "document_says": "", "contradicts": false, "type": "none"}
+
+Claim: The album Thriller was released on November 30, 1982.
+Document: Michael Jackson announced the title of his new album, Thriller, in the summer of 1982.
+-> {"claim_about": "release date of the album Thriller", "same_thing": false, "document_says": "", "contradicts": false, "type": "none"}
+
+Claim: The Eiffel Tower was completed in 1887.
+Document: The Eiffel Tower was built from 1887 to 1889 and completed on 31 March 1889.
+-> {"claim_about": "year the Eiffel Tower was completed", "same_thing": true, "document_says": "completed on 31 March 1889", "contradicts": true, "type": "time"}
+
+Claim: Houseplants do not noticeably improve indoor air quality.
+Document: Studies show that houseplants noticeably improve indoor air quality by absorbing pollutants.
+-> {"claim_about": "whether houseplants improve indoor air quality", "same_thing": true, "document_says": "houseplants noticeably improve indoor air quality", "contradicts": true, "type": "negation"}
+
+Return only the JSON object."""
 
 
 def format_passage(doc):
