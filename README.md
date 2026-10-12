@@ -141,6 +141,7 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 ```bash
 python scripts/export_csv.py outputs_full/asqa              # 全量表 + 200 行抽样表
 python scripts/export_csv.py outputs_full/asqa --sample 300 --seed 1
+python scripts/export_csv.py outputs_full/eli5 --sample-only    # 只要抽样表（ELI5 的全量表有几百 MB）
 ```
 
 在结果目录下生成两个 CSV（带 BOM 的 UTF-8，Excel / WPS 可直接打开）：

@@ -35,7 +35,7 @@ ISSUE = {
     "unsupported_number": "数字无依据", "missing_term": "简答未保留", "not_atomic": "原子性",
     "not_self_contained": "独立性", "wrong_non_content": "误判为无信息句", "empty": "无陈述",
     "output_truncated": "输出超长", "request_rejected": "请求被拒", "missing_answer": "未含答案",
-    "not_equivalent": "与问答不等价", "error": "请求出错",
+    "not_equivalent": "与问答不等价", "error": "请求出错", "garbled_text": "字符损坏",
 }
 ANNOTATION = ["忠实(不编造)", "完整(不缺失)", "原子性", "独立性", "备注"]
 # Share of the sample given to each status; "passed" gets whatever is left.
@@ -152,6 +152,8 @@ def main(argv=None):
     parser.add_argument("--data", help="original dataset, for the ASQA short answers "
                                        "(default: paths.datasets.asqa in the config)")
     parser.add_argument("--out-dir", help="where to write the CSV files (default: the outputs dir)")
+    parser.add_argument("--sample-only", action="store_true",
+                        help="skip the full table (for ELI5 it is several hundred MB)")
     args = parser.parse_args(argv)
 
     with open(os.path.join(args.outputs, "claims.jsonl"), encoding="utf-8") as f:
@@ -164,10 +166,14 @@ def main(argv=None):
 
     out_dir = args.out_dir or args.outputs
     os.makedirs(out_dir, exist_ok=True)
-    full_path = os.path.join(out_dir, f"{dataset}_sentences.csv")
-    write_csv(full_path, header, rows)
+    full_path = None
     counts = collections.Counter(row["状态"] for row in rows)
-    print(f"{full_path}: {len(rows)} 行，{len(samples)} 个样本，各状态行数 {dict(counts)}")
+    if args.sample_only:
+        print(f"全量共 {len(rows)} 行，{len(samples)} 个样本，各状态行数 {dict(counts)}（未写出全量表）")
+    else:
+        full_path = os.path.join(out_dir, f"{dataset}_sentences.csv")
+        write_csv(full_path, header, rows)
+        print(f"{full_path}: {len(rows)} 行，{len(samples)} 个样本，各状态行数 {dict(counts)}")
 
     sample_path = None
     if args.sample:

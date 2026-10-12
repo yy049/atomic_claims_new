@@ -495,6 +495,37 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("contains number(s) 1843", messages)
         self.assertIn("The number(s) 1842, 5 from the target sentence", messages)
 
+    def test_broken_escape_is_rejected_and_stale_cache_is_redone(self):
+        question = "Which spatial entity is located in Medve\u0111a?"       # the real character
+        bad = "Marovac is located in Medve\\u0161a."                       # a literal backslash-u
+        good = "Marovac is located in Medve\u0111a."
+        self.assertTrue(checks.broken_escape(bad, question))
+        self.assertFalse(checks.broken_escape(good, question))
+        self.assertFalse(checks.broken_escape(bad, "the source itself says \\u0161"))
+
+        unit = Unit("p::0", "p", "qampari", 0, "Marovac", question)
+        record, stats = self.run_unit(ScriptedLLM([{"claims": [bad]}, {"claims": [good]}]), unit=unit)
+        self.assertEqual((record["status"], record["rounds"]), ("passed", 1))
+        self.assertEqual(stats["issue.garbled_text"], 1)
+
+        sample = Sample("p", "qampari", question, answers=[{"text": "Marovac", "aliases": []}])
+        stale = {"key": "p::0", "sample_id": "p", "dataset": "qampari", "idx": 0, "text": "Marovac",
+                 "status": "passed", "rounds": 0, "issues": [],
+                 "claims": [{"text": bad, "type": "factual"}]}
+
+        async def go(cached):
+            pipeline, stats = self.make(ScriptedLLM([{"claims": [good]}]))
+            written = []
+            result, _ = await pipeline.process_sample(sample, cached, written.append)
+            return result, stats, written
+
+        result, stats, written = asyncio.run(go({"p::0": stale}))
+        self.assertEqual([c["text"] for c in result["claims"]], [good])     # redone, not reused
+        self.assertEqual((stats["unit.revalidated"], len(written)), (1, 1))
+        fine = dict(stale, claims=[{"text": good, "type": "factual"}])
+        result, stats, written = asyncio.run(go({"p::0": fine}))
+        self.assertEqual((stats["unit.cached"], written), (1, []))
+
     def test_qampari_dedup_is_text_only(self):
         async def go(use_nli):
             pipeline, stats = self.make(ScriptedLLM([]))
@@ -890,6 +921,18 @@ class ExportCsvTest(unittest.TestCase):
         few = [self.sample(f"s{i:03d}#a0", ["passed"] * 9 + (["failed"] if i == 0 else [])) for i in range(30)]
         _, sampled = self.export(few, "--sample", "40")
         self.assertEqual(collections.Counter(r["状态"] for r in sampled), {"失败": 1, "通过": 39})
+
+    def test_sample_only_skips_the_full_table(self):
+        samples = [self.sample(f"s{i}#a0", ["passed", "passed"]) for i in range(5)]
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "claims.jsonl"), "w", encoding="utf-8") as f:
+                for sample in samples:
+                    f.write(json.dumps(sample) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                full, sampled = export_csv.main([out, "--sample", "4", "--sample-only", "--data",
+                                                 os.path.join(FIXTURES, "asqa.json")])
+            self.assertIsNone(full)
+            self.assertEqual(sorted(os.listdir(out)), ["asqa_sample_4.csv", "claims.jsonl"])
 
 
 if __name__ == "__main__":

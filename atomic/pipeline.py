@@ -194,6 +194,16 @@ class Pipeline:
 
     # ------------------------------------------------------- verification
 
+    @staticmethod
+    def _escape_issues(texts, source):
+        return [
+            Issue("garbled_text",
+                  f"{_quote(n, text)} contains a broken escape sequence (a backslash followed by "
+                  "u and four digits). Write the actual characters, copied from the source.",
+                  claim=n - 1)
+            for n, text in enumerate(texts, 1) if checks.broken_escape(text, source)
+        ]
+
     async def _verify_decomposition(self, unit, claims):
         texts = [c["text"] for c in claims]
         if not texts:
@@ -206,6 +216,7 @@ class Pipeline:
         # Faithfulness: source => each claim.
         source = f"{unit.question} {window(unit.sentences, unit.idx, self.cfg['nli_premise_chars'])}"
 
+        issues += self._escape_issues(texts, f"{unit.question} {full_answer}")
         if self.cfg["check_numbers"]:
             everything = f"{unit.question} {full_answer}"
             for n, text in enumerate(texts, 1):
@@ -266,6 +277,7 @@ class Pipeline:
         issues = []
         names = [unit.text] + unit.aliases
         given = " ".join([unit.question] + names)
+        issues += self._escape_issues(texts, given)
         for n, text in enumerate(texts, 1):
             if not any(checks.contains_term(text, name) for name in names):
                 issues.append(Issue(
@@ -455,11 +467,18 @@ class Pipeline:
         """
         units = build_units(sample, self.cfg, self.dataset_cfg.get(sample.dataset))
 
+        source = " ".join([sample.question, sample.answer] + [a["text"] for a in sample.answers])
+
         async def one(unit):
             record = cached.get(unit.key)
             if record is not None and record.get("text") == unit.text:
-                self._count("unit.cached")
-                return record
+                # A verified record from an older version may hold text a newer check rejects.
+                stale = record["status"] in ("passed", "warning") and any(
+                    checks.broken_escape(claim["text"], source) for claim in record["claims"])
+                if not stale:
+                    self._count("unit.cached")
+                    return record
+                self._count("unit.revalidated")
             record = await self.process_unit(unit)
             on_unit_done(record)
             return record

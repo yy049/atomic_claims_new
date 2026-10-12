@@ -26,6 +26,17 @@ def normalize(text):
     return " ".join(_ARTICLES.sub(" ", text).split())
 
 
+_BROKEN_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}")
+
+
+def broken_escape(text, source=""):
+    """A literal "\\u0161" left in a claim: the model garbled a non-ASCII character.
+
+    Not an error when the source itself contains such a sequence."""
+    match = _BROKEN_ESCAPE.search(text)
+    return bool(match) and not _BROKEN_ESCAPE.search(source)
+
+
 def contains_term(text, term):
     term = normalize(term)
     return bool(term) and f" {term} " in f" {normalize(text)} "
