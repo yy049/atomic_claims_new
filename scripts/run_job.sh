@@ -3,6 +3,9 @@
 #
 #   bash scripts/run_job.sh asqa --limit 200            # start vLLM, run, stop vLLM
 #
+# Stage 2 (three gates on a pilot set) uses the same launcher:
+#   bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot
+#
 # Debugging loop - load the model once and reuse it for every following run:
 #   KEEP_VLLM=1 bash scripts/run_job.sh asqa --limit 200   # prints the port it used
 #   PORT=8000   bash scripts/run_job.sh eli5 --limit 200   # reuses that server, starts in seconds
@@ -22,8 +25,14 @@
 # vLLM log: logs/vllm-<port>.log
 
 set -euo pipefail
-DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari> [atomic.run args]}
+DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari|label> [arguments of atomic.run / atomic.label]}
 shift
+# "label" runs stage 2 (atomic.label) instead of the stage-1 decomposition of a dataset.
+if [ "$DATASET" = label ]; then
+    ENTRY=(-m atomic.label)
+else
+    ENTRY=(-m atomic.run --dataset "$DATASET")
+fi
 
 MODEL=${MODEL:-/data/t_2014041/models/Qwen2.5-32B-Instruct}
 SERVED_NAME=qwen2.5-32b-instruct
@@ -35,6 +44,9 @@ MAX_MODEL_LEN=${MAX_MODEL_LEN:-16384}            # prompt (with repair history) 
 NLI_GPUS=${NLI_GPUS:-${NLI_GPU:-}}               # NLI_GPU: older name for a single GPU
 NLI_GPU_COUNT=${NLI_GPU_COUNT:-1}
 SHARDS=${SHARDS:-1}
+if [ "$DATASET" = label ] && [ "$SHARDS" -gt 1 ]; then
+    echo "ERROR: SHARDS is only for the stage-1 datasets; run 'label' as a single job."; exit 1
+fi
 if [ "$DATASET" = qampari ]; then NLI_GPU_COUNT=0; NLI_GPUS=""; fi
 if [ -n "$NLI_GPUS" ] && [ "$SHARDS" -eq 1 ]; then NLI_GPU_COUNT=$(awk -F, '{print NF}' <<< "$NLI_GPUS"); fi
 
@@ -243,5 +255,5 @@ else
 fi
 
 # replica_devices=all: T5 gets one copy on every NLI GPU (only those are visible here)
-CUDA_VISIBLE_DEVICES=$NLI_GPUS python -m atomic.run --dataset "$DATASET" \
+CUDA_VISIBLE_DEVICES=$NLI_GPUS python "${ENTRY[@]}" \
     --set llm.base_url="http://127.0.0.1:$PORT/v1" --set nli.replica_devices=all "$@"

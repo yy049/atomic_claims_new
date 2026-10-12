@@ -3,6 +3,12 @@
 Pipeline coroutines ask about one (premise, hypothesis) pair at a time; the
 service groups concurrent requests into GPU batches, one worker per model.
 torch / transformers are imported lazily so mock runs need neither.
+
+A model's verdict on a pair is a dict:
+  entail         bool   the model's own decision
+  score          float  its probability of entailment, 0..1
+  contradiction  float  its probability of contradiction, or None if the model
+                        only separates "entailed" from "not entailed"
 """
 import asyncio
 import hashlib
@@ -13,6 +19,13 @@ from concurrent.futures import ThreadPoolExecutor
 from .checks import content_tokens
 
 _CACHE_SIZE = 500_000
+
+
+def _verdict(result):
+    """Models written for stage 1 (and test stubs) return a bare bool."""
+    if isinstance(result, dict):
+        return result
+    return {"entail": bool(result), "score": float(bool(result)), "contradiction": None}
 
 
 class T5TrueNLI:
@@ -28,11 +41,29 @@ class T5TrueNLI:
         self.tokenizer = AutoTokenizer.from_pretrained(cfg["path"])
         self.model = AutoModelForSeq2SeqLM.from_pretrained(cfg["path"], torch_dtype=dtype)
         self.model.to(self.device).eval()
+        # The model answers "1" or "0". Its entailment probability is read at the first
+        # generation step where the token sequences of the two answers differ.
+        yes = self.tokenizer("1", add_special_tokens=False).input_ids
+        no = self.tokenizer("0", add_special_tokens=False).input_ids
+        self.score_at = next((i for i, (a, b) in enumerate(zip(yes, no)) if a != b), None)
+        self.score_ids = None if self.score_at is None else [yes[self.score_at], no[self.score_at]]
+        self._score_failed = False
+
+    def _scores(self, out, decisions):
+        """P(entail) per row; falls back to the hard decision if the logits are unusable."""
+        if self.score_ids is not None and not self._score_failed:
+            try:
+                logits = out.scores[self.score_at].float()[:, self.score_ids]
+                return logits.softmax(dim=-1)[:, 0].tolist()
+            except Exception as err:          # layout differs from what we assumed: say so once
+                self._score_failed = True
+                print(f"[nli] {self.name}: no entailment scores ({err!r}); using 0/1 decisions")
+        return [float(d) for d in decisions]
 
     def predict(self, pairs):
         texts = [f"premise: {p} hypothesis: {h}" for p, h in pairs]
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
-        results = [False] * len(texts)
+        results = [None] * len(texts)
         for start in range(0, len(order), self.batch_size):
             chunk = order[start:start + self.batch_size]
             enc = self.tokenizer(
@@ -40,10 +71,12 @@ class T5TrueNLI:
                 truncation=True, max_length=self.max_length,
             ).to(self.device)
             with self.torch.inference_mode():
-                out = self.model.generate(**enc, max_new_tokens=4, do_sample=False)
-            decoded = self.tokenizer.batch_decode(out, skip_special_tokens=True)
-            for i, text in zip(chunk, decoded):
-                results[i] = text.strip().startswith("1")
+                out = self.model.generate(**enc, max_new_tokens=4, do_sample=False,
+                                          output_scores=True, return_dict_in_generate=True)
+            decoded = self.tokenizer.batch_decode(out.sequences, skip_special_tokens=True)
+            decisions = [text.strip().startswith("1") for text in decoded]
+            for i, decision, score in zip(chunk, decisions, self._scores(out, decisions)):
+                results[i] = {"entail": decision, "score": score, "contradiction": None}
         return results
 
 
@@ -72,10 +105,14 @@ class ClassifierNLI:
                     "set nli.models[].entailment_index in the config"
                 )
             self.entail_idx = matches[0]
+        self.contra_idx = cfg.get("contradiction_index")
+        if self.contra_idx is None:
+            self.contra_idx = next((int(i) for i, label in self.model.config.id2label.items()
+                                    if str(label).lower().startswith("contra")), None)
 
     def predict(self, pairs):
         order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
-        results = [False] * len(pairs)
+        results = [None] * len(pairs)
         for start in range(0, len(order), self.batch_size):
             chunk = order[start:start + self.batch_size]
             enc = self.tokenizer(
@@ -83,9 +120,11 @@ class ClassifierNLI:
                 padding=True, truncation=True, max_length=self.max_length,
             ).to(self.device)
             with self.torch.inference_mode():
-                probs = self.model(**enc).logits.float().softmax(dim=-1)[:, self.entail_idx]
-            for i, prob in zip(chunk, probs.tolist()):
-                results[i] = prob >= self.threshold
+                probs = self.model(**enc).logits.float().softmax(dim=-1).tolist()
+            for i, row in zip(chunk, probs):
+                results[i] = {
+                    "entail": row[self.entail_idx] >= self.threshold, "score": row[self.entail_idx],
+                    "contradiction": None if self.contra_idx is None else row[self.contra_idx]}
         return results
 
 
@@ -98,7 +137,16 @@ class MockNLI:
         self.batch_size = 64
 
     def predict(self, pairs):
-        return [content_tokens(h) <= content_tokens(p) for p, h in pairs]
+        results = []
+        for premise, hypothesis in pairs:
+            have, want = content_tokens(premise), content_tokens(hypothesis)
+            entail = want <= have
+            # "contradiction": mostly the same words, but a number the premise does not have
+            clash = (not entail and len(want & have) >= 0.5 * len(want)
+                     and any(t.isdigit() for t in want - have) and any(t.isdigit() for t in have))
+            results.append({"entail": entail, "score": 0.95 if entail else 0.05,
+                            "contradiction": 0.9 if clash else 0.02})
+        return results
 
 
 _MODEL_TYPES = {"t5_true": T5TrueNLI, "classifier": ClassifierNLI, "mock": MockNLI}
@@ -170,10 +218,10 @@ class _Batcher:
                 name = f"{key}.{self.model.name}"
                 self.stats[name] = self.stats.get(name, 0) + value
             for (key, _, _), result in zip(batch, results):
-                self.cache[key] = bool(result)
+                self.cache[key] = _verdict(result)
                 future = self.pending.pop(key)
                 if not future.done():
-                    future.set_result(bool(result))
+                    future.set_result(self.cache[key])
             while len(self.cache) > _CACHE_SIZE:
                 self.cache.popitem(last=False)
 
@@ -209,10 +257,15 @@ class NLIService:
         self._batchers = [_Batcher(replicas, cfg.get("max_wait_ms", 20) / 1000, self.stats)
                           for replicas in groups]
 
-    async def entail(self, premise, hypothesis):
-        """Verdict of every model, in config order: [bool, ...]."""
+    async def score(self, premise, hypothesis):
+        """Full verdict of every model: {model name: {"entail", "score", "contradiction"}}."""
         self.stats["nli_pairs"] = self.stats.get("nli_pairs", 0) + 1
-        return list(await asyncio.gather(*(b.submit(premise, hypothesis) for b in self._batchers)))
+        verdicts = await asyncio.gather(*(b.submit(premise, hypothesis) for b in self._batchers))
+        return {b.model.name: verdict for b, verdict in zip(self._batchers, verdicts)}
+
+    async def entail(self, premise, hypothesis):
+        """Decision of every model, in config order: [bool, ...]."""
+        return [verdict["entail"] for verdict in (await self.score(premise, hypothesis)).values()]
 
     def close(self):
         for batcher in self._batchers:

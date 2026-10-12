@@ -354,3 +354,212 @@ def repair_message(issues):
         "Fix every problem while still following all the rules, and return the complete "
         "corrected JSON for the same input."
     )
+
+
+# =========================================================== stage 2: gates
+#
+# Ask-points (what a question asks for), the answer gate (does a claim answer an
+# ask-point), the conflict judge of the fact gate, and helpers of the stability gate.
+
+ASK_POINTS_SCHEMA = {
+    "type": "object",
+    "properties": {"ask_points": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    "required": ["ask_points"],
+    "additionalProperties": False,
+}
+
+ASK_POINTS_SYSTEM = """You break a question down into ask-points: the separate things a complete answer has to tell the asker.
+
+You get the question and the search results a system retrieved for it. The search results are only there to show you what the question can refer to. Do not answer the question, and do not turn facts from the search results into ask-points.
+
+Rules:
+1. An ask-point is one self-contained question. Someone who reads only that ask-point must understand what is being asked.
+2. A simple question with one reading has exactly one ask-point: the question itself, stated clearly.
+3. A question that asks several things ("why ... and how ...", "what is X and when did it start") has one ask-point per thing asked.
+4. If the search results show that the question has several distinct readings - different people, works, places, editions, time periods or senses behind the same words - give one ask-point per reading and name the reading explicitly. Only use readings that actually appear in the search results.
+5. A question that asks for a list ("which films ...", "who are the members of ...") is ONE ask-point, however many items the list has. Keep all of its conditions inside that ask-point.
+6. Do not add ask-points for background, definitions or details nobody asked for. Give between 1 and {max_points} ask-points.
+
+Return only JSON: {{"ask_points": ["...", "..."]}}"""
+
+
+def format_docs(docs):
+    return "\n".join(f"[{doc.idx}] {doc.title}: {doc.text}" for doc in docs)
+
+
+def ask_points_user(question, docs):
+    return f"Question: {question}\n\nSearch results:\n{format_docs(docs)}"
+
+
+class _Doc:      # few-shot documents only need the three fields format_docs reads
+    def __init__(self, idx, title, text):
+        self.idx, self.title, self.text = idx, title, text
+
+
+def _ask_shot(question, docs, ask_points):
+    docs = [_Doc(i, title, text) for i, (title, text) in enumerate(docs, 1)]
+    return [
+        {"role": "user", "content": ask_points_user(question, docs)},
+        {"role": "assistant", "content": json.dumps({"ask_points": ask_points}, ensure_ascii=False)},
+    ]
+
+
+_ASK_FEWSHOT = (
+    _ask_shot(
+        "Who played the Joker in Batman?",
+        [("Batman (1989 film)", "Batman is a 1989 superhero film directed by Tim Burton. Jack "
+                                "Nicholson plays the Joker opposite Michael Keaton's Batman."),
+         ("The Dark Knight", "The Dark Knight is a 2008 film directed by Christopher Nolan. Heath "
+                             "Ledger's performance as the Joker won a posthumous Academy Award."),
+         ("Gotham City", "Gotham City is the fictional home of Batman in DC Comics.")],
+        ["Who played the Joker in the 1989 film Batman?",
+         "Who played the Joker in the 2008 film The Dark Knight?"])
+    + _ask_shot(
+        "why do we get tired after a big meal and does coffee help",
+        [("Postprandial somnolence", "Postprandial somnolence is a state of drowsiness after a "
+                                     "meal. Blood flow to the digestive tract increases."),
+         ("Caffeine", "Caffeine blocks adenosine receptors and temporarily wards off drowsiness.")],
+        ["Why do people get tired after eating a big meal?",
+         "Does drinking coffee help against tiredness after a big meal?"])
+    + _ask_shot(
+        "Which films directed by Christopher Nolan star Leonardo DiCaprio?",
+        [("Inception", "Inception is a 2010 film written and directed by Christopher Nolan, "
+                       "starring Leonardo DiCaprio as a professional thief."),
+         ("Christopher Nolan", "Nolan's films include Memento, The Prestige, Interstellar and "
+                               "Oppenheimer.")],
+        ["Which films were directed by Christopher Nolan and star Leonardo DiCaprio?"])
+    + _ask_shot(
+        "how does a microwave oven heat food?",
+        [("Microwave oven", "A microwave oven heats food by exposing it to electromagnetic "
+                            "radiation, which makes polar molecules such as water rotate."),
+         ("Convection oven", "A convection oven has fans that circulate hot air around food.")],
+        ["How does a microwave oven heat food?"])
+)
+
+
+def ask_points_messages(question, docs, max_points=6):
+    return (
+        [{"role": "system", "content": ASK_POINTS_SYSTEM.format(max_points=max_points)}]
+        + _ASK_FEWSHOT
+        + [{"role": "user", "content": ask_points_user(question, docs)}]
+    )
+
+
+ANSWER_GATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "reason": {"type": "string"},
+        "hits": {"type": "array", "items": {"type": "integer"}},
+    },
+    "required": ["reason", "hits"],
+    "additionalProperties": False,
+}
+
+ANSWER_GATE_SYSTEM = """You decide whether one claim helps to answer a question.
+
+You get the question, its ask-points (the separate things the question asks, numbered) and one claim. Take the claim as true; do not judge whether it is correct.
+
+The claim HITS an ask-point if it gives the answer to that ask-point, or a part of that answer: one item of a requested list, one step or one cause in a requested explanation, the requested name, date, place or number.
+The claim does NOT hit an ask-point if it only gives background: what or who something is, facts about things mentioned along the way, history or detail the ask-point does not ask for, or remarks about the person answering.
+
+Examples
+Question: Who played the Joker in Batman?
+Ask-points: 1. Who played the Joker in the 1989 film Batman? 2. Who played the Joker in the 2008 film The Dark Knight?
+Claim: Heath Ledger played the Joker in The Dark Knight. -> {"reason": "Names the actor asked for in ask-point 2.", "hits": [2]}
+Claim: The Dark Knight was directed by Christopher Nolan. -> {"reason": "The director is not asked for.", "hits": []}
+Claim: Heath Ledger won a posthumous Academy Award for playing the Joker. -> {"reason": "The award is background; the actor's identity is not what this claim adds.", "hits": []}
+
+Question: Why do people get tired after eating a big meal?
+Ask-points: 1. Why do people get tired after eating a big meal?
+Claim: After a big meal, the body sends more blood to the digestive system. -> {"reason": "States one cause of the tiredness.", "hits": [1]}
+Claim: Digestion begins in the mouth. -> {"reason": "General background, not a cause of tiredness.", "hits": []}
+
+Return only JSON: {"reason": "<one short sentence>", "hits": [<numbers of the ask-points hit; empty if none>]}"""
+
+
+def answer_gate_messages(question, ask_points, claim):
+    listing = "\n".join(f"{n}. {point}" for n, point in enumerate(ask_points, 1))
+    return [
+        {"role": "system", "content": ANSWER_GATE_SYSTEM},
+        {"role": "user", "content": f"Question: {question}\nAsk-points:\n{listing}\nClaim: {claim}"},
+    ]
+
+
+CONFLICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "contradicts": {"type": "boolean"},
+        "type": {"type": "string", "enum": ["number", "time", "entity", "negation", "other", "none"]},
+        "evidence": {"type": "string"},
+    },
+    "required": ["contradicts", "type", "evidence"],
+    "additionalProperties": False,
+}
+
+CONFLICT_SYSTEM = """You check whether a document contradicts a claim.
+
+"contradicts" is true only if the document and the claim cannot both be true: about the same entity and the same matter, the document states something incompatible with the claim.
+Give the kind of conflict in "type":
+- "number": a different quantity, amount or count
+- "time": a different date, year or order of events
+- "entity": a different person, organisation, place or thing in the same role
+- "negation": the document says the opposite (it did not happen / is not the case)
+- "other": any other direct incompatibility
+"contradicts" is false, with type "none", if the document simply does not mention the claim, talks about a different entity, edition or period, or is merely less specific.
+
+Copy into "evidence" the few words of the document that conflict with the claim (empty when there is no conflict).
+
+Return only JSON: {"contradicts": true | false, "type": "...", "evidence": "..."}"""
+
+
+def format_passage(doc):
+    """One document as an NLI premise, in the form ALCE and Trust-Score use."""
+    return f"Title: {doc.title}\n{doc.text}"
+
+
+def conflict_messages(doc, claim):
+    return [
+        {"role": "system", "content": CONFLICT_SYSTEM},
+        {"role": "user", "content": f"Document:\n{format_passage(doc)}\n\nClaim:\n{claim}"},
+    ]
+
+
+PARAPHRASE_SCHEMA = {
+    "type": "object",
+    "properties": {"paraphrases": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    "required": ["paraphrases"],
+    "additionalProperties": False,
+}
+
+PARAPHRASE_SYSTEM = """Rewrite the question in {n} different ways.
+Every rewrite must ask exactly the same thing: the same entities, conditions and scope, nothing added and nothing left out. Change only the wording and the word order. Do not answer the question.
+Return only JSON: {{"paraphrases": ["...", ...]}}"""
+
+
+def paraphrase_messages(question, n):
+    return [
+        {"role": "system", "content": PARAPHRASE_SYSTEM.format(n=n)},
+        {"role": "user", "content": f"Question: {question}"},
+    ]
+
+
+MATCH_SCHEMA = {
+    "type": "object",
+    "properties": {"matches": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["matches"],
+    "additionalProperties": False,
+}
+
+MATCH_SYSTEM = """You compare two lists of sub-questions of the same question: reference sub-questions and candidate ask-points.
+For each reference sub-question, give the number of the candidate ask-point that asks for the same information under the same reading of the question, or 0 if no candidate does. A candidate may be used for several reference sub-questions only if it really covers each of them.
+Return only JSON: {"matches": [<one number per reference sub-question, in order>]}"""
+
+
+def match_messages(question, references, ask_points):
+    refs = "\n".join(f"{n}. {text}" for n, text in enumerate(references, 1))
+    points = "\n".join(f"{n}. {text}" for n, text in enumerate(ask_points, 1))
+    return [
+        {"role": "system", "content": MATCH_SYSTEM},
+        {"role": "user", "content": f"Question: {question}\n\nReference sub-questions:\n{refs}\n\n"
+                                    f"Candidate ask-points:\n{points}"},
+    ]

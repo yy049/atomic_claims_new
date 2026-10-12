@@ -136,6 +136,35 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 `stats.json` 里还有用于估算全量耗时的指标：`rate.units_per_second`（每秒处理的句子数）、`latency.<调用类型>`（各类 LLM 调用的平均耗时）、`rate.completion_tokens_per_second`（生成速度）、`nli_busy_share.<模型>`（NLI 模型的忙碌时间占比，接近 1 说明它是瓶颈）、`nli_mean_batch.<模型>`（平均批大小）、`nli_pairs_per_second.<模型>`（NLI 实际推理速度）。
 
+## 第二阶段：给陈述过三关（试点）
+
+研究思路和阶段安排见 `docs/第二阶段项目计划.md`。这一步从带检索文档的训练数据里取题，
+接上第一阶段拆好的原子陈述，给每条陈述判定标签：
+
+```bash
+python -m atomic.label --mock --per-dataset 5 --output-dir outputs_pilot_debug   # 本地调试需自备小数据
+bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot      # 超算
+```
+
+1. **问点拆解**：Qwen 根据"问题 + 检索文档"拆出问点。
+2. **事实关**：陈述对每篇文档做 NLI。两个模型都判蕴含算支持，意见不一由 Qwen 裁决；
+   矛盾分数高时由 Qwen 确认并给出冲突类型（数字 / 时间 / 实体 / 否定）。
+3. **回答关**：Qwen 判断陈述命中了哪些问点。
+4. **稳定关**：换问法并打乱文档顺序后重做问点拆解和回答关，看"命中与否"是否翻转；
+   支持它的文档如果都不明确（靠裁决，或分数落在临界区），也算不稳定。
+
+| 标签 | 含义 |
+|---|---|
+| `1` | 有证据支持，回答了问点，判定稳定 |
+| `2` | 有证据支持，但没回答任何问点 |
+| `3` | 与证据矛盾 |
+| `4` | 有证据支持，但判定不稳定 |
+| `insufficient` | 证据里既无支持也无矛盾 |
+
+输出在 `<output-dir>/`：`labels.jsonl`（每题一行：问点、每条陈述的标签和各关细节、覆盖度、
+文档原文）、`selection.jsonl`（选中的题）、`stats.json`（标签分布、覆盖度、与训练数据自带的
+"回答 / 拒答"是否一致等）。重新运行会跳过已完成的题。相关配置在 `configs/default.yaml` 的 `labeling` 一节。
+
 ## 导出表格供人工检查
 
 ```bash

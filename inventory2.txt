@@ -1,0 +1,184 @@
+第一阶段已拆分的不同问题：171214
+
+====================================================================================================
+Trust-Score 评测集: /data/t_2014041/datasets/Trust-Score
+====================================================================================================
+
+  asqa_eval_top100_calibrated.json：948 题，平均 100 篇文档，平均 3.4 个标准答案
+    前 5 篇文档里至少含一个标准答案的题：610 (64.3%)；平均含 36.6% 的标准答案
+    answers_found 与标准答案个数一致的题：948 (100.0%)
+
+  eli5_eval_top100_calibrated.json：1000 题，平均 89 篇文档，平均 3.0 个标准答案
+    前 5 篇文档里至少含一个标准答案的题：207 (20.7%)；平均含 8.7% 的标准答案
+    answers_found 与标准答案个数一致的题：1000 (100.0%)
+
+  expertqa_eval_top100_calibrated.json：2169 题，平均 100 篇文档，平均 3.0 个标准答案
+    前 5 篇文档里至少含一个标准答案的题：682 (31.4%)；平均含 14.6% 的标准答案
+    answers_found 与标准答案个数一致的题：2169 (100.0%)
+
+  qampari_eval_top100_calibrated.json：1000 题，平均 100 篇文档，平均 14.4 个标准答案
+    前 5 篇文档里至少含一个标准答案的题：295 (29.5%)；平均含 7.3% 的标准答案
+    answers_found 与标准答案个数一致的题：1000 (100.0%)
+
+====================================================================================================
+align: /data/t_2014041/datasets/Align_Cited_Text_B
+====================================================================================================
+
+  [train] 记录 15598，解析成功 15598 (100.0%)
+    每条提示词的文档数：{5: 15598}；文档平均 103 词
+    指令文本的不同版本数：2
+    不同的问题数：3248（平均每个问题 4.80 条记录）
+    正例回答是拒答的：5668 (36.3%)
+    非拒答的正例：平均 1.3 句，引用 1.8 篇不同文档，完全没有引用的 4 (0.0%)
+    有负例的记录：15598，其中负例是拒答的 2653 (17.0%)
+    （正例, 负例）组合：{('回答', '回答'): 8572, ('拒答', '回答'): 4373, ('拒答', '拒答'): 1295, ('回答', '拒答'): 1358}
+    已在第一阶段拆过的问题：2444 (75.2%)
+      asqa       1538  来自的数据划分：{'train': 1538, 'dev': 1}
+      qampari     527  来自的数据划分：{'train': 519, 'test': 8}
+      eli5        379  来自的数据划分：{'train': 353, 'test': 16, 'validation': 10}
+    没拆过的问题：804，例如：
+      · absence of evidence is not evidence of absence
+      · according to all known laws of aviation there is no way bee should be able to fly its wings are too small to g
+      · after eating do we feel full based on volume of food we eat or calories we consume
+      · after nuclear bomb is dropped and people suffer radiation poisoning do people carry radiation and spread it if
+      · after seeing sudden bright object why are we still able to see outline or imprint of it couple seconds after c
+      · airplane propelled by ion thruster how heck does that work
+    注意：有 1 个问题同时出现在评测集 asqa 里
+
+    指令全文（最常见的版本，12802 条记录使用）：
+      Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1][2][3]. Cite at least one document and at most three documents in each sentence. If multiple documents support the sentence, only cite a minimum sufficient subset of the documents. If none of the provided documents contain the answer, only respond with "I apologize, but I couldn't find an answer to your question in the search results.".
+
+    --- 回答的例子（align/train/0）---
+    问题：Where did the pilgrims land first plymouth rock or provincetown?
+    文档[1] 标题：Provincetown, Massachusetts
+      1620, the Pilgrims aboard the "Mayflower" sighted Cape Cod while en route to the Colony of Virginia. After two days of failed attempts to sail south against the strong winter seas, they returned to the safety of the harbor, known today as Provincetown Harbor,  ...
+    文档[2] 标题：Squanto
+      was a prisoner of the Pokanoket. And there is no other account of what Squanto did from the time he left Dermer to the time he met the new settlers at Patuxet/Plymouth. Having been delayed two months beyond its intended departure, the "Mayflower", its crew and ...
+    文档[3] 标题：Plymouth Colony
+      previously spent extensive time there. They discovered remains of a European fort and uncovered a grave that contained the remains of both an adult European male and a Native American child. The "Mayflower" anchored at Provincetown Harbor on November 11, 1620. ...
+    文档[4] 标题：Provincetown Harbor
+      its first transoceanic voyage. Before coming ashore at the extreme northwest corner of the harbor, the Pilgrims and other settlers signed the Mayflower Compact in the harbor on November 11, 1620. Dorothy Bradford, the first wife of William Bradford, was one of ...
+    文档[5] 标题：Plymouth, Massachusetts
+      did not have a patent to settle in the region, so they signed the Mayflower Compact prior to disembarking. They explored various parts of Cape Cod and eventually sought a suitable location for a permanent settlement to the westward in Cape Cod Bay. They discov ...
+    正例：The Pilgrims first landed at Provincetown Harbor before eventually settling at Plymouth Rock [3].
+    负例：The Pilgrims first landed at Provincetown Harbor, where they signed the Mayflower Compact before eventually establishing the Plymouth Colony [1][4][5].
+
+    --- 拒答的例子（align/train/1）---
+    问题：Why is an electric toothbrush so much better than a manual toothbrush?
+    文档[1] 标题：Pediatric Pal Dentists – Jacksonville Pediatric Dental Blog for Dentistry Professionals
+      Pediatric Pal Dentists – Jacksonville Pediatric Dental Blog for Dentistry Professionals will be able to minimize plaque build up and the damage that can be done while you sleep. 2. Get An Electric Toothbrush. An electric toothbrush is an excellent investment t ...
+    文档[2] 标题：Electric Toothbrush vs. Manual Brushing - Dental Image Therapy Centres
+      Electric Toothbrush vs. Manual Brushing - Dental Image Therapy Centres Electric Toothbrush vs. Manual Brushing Q: Is using an electric toothbrush more effective than manual brushing? A: Electric toothbrushes have been shown to be slightly better at cleaning te ...
+    文档[3] 标题：Electric Toothbrush or Manual Toothbrush?
+      Electric Toothbrush or Manual Toothbrush? mouth. Electric toothbrushes do the manual work for you, so those with manual dexterity problems or other physical limitations like arthritis may find electric toothbrushes to be much easier to use. Many advanced elect ...
+    文档[4] 标题：Electric Toothbrush vs. Manual: Which Is Better for Your Teeth?
+      Electric Toothbrush vs. Manual: Which Is Better for Your Teeth? Home / Articles / Electric Toothbrush vs. Manual: Which Is Better for Your Teeth? Electric Toothbrush vs. Manual: Which Is Better for Your Teeth? We generally consider products with technological  ...
+    文档[5] 标题：Ask a Dentist: Are Electric Toothbrushes Really Better for Your Teeth? - Morristown Family Dental Morristown New Jersey
+      Ask a Dentist: Are Electric Toothbrushes Really Better for Your Teeth? - Morristown Family Dental Morristown New Jersey use a powered toothbrush. Still, it is worth remembering that electric toothbrushes are the more expensive option. Not really. Although an e ...
+    正例：I apologize, but I couldn't find an answer to your question in the search results.
+    负例：An electric toothbrush is considered superior to a manual one primarily because it is more effective at removing plaque and bacteria, which is crucial for maintaining good oral hygiene [1][2][3].
+
+  [test] 记录 1734，解析成功 1734 (100.0%)
+    每条提示词的文档数：{5: 1734}；文档平均 103 词
+    指令文本的不同版本数：2
+    不同的问题数：1337（平均每个问题 1.30 条记录）
+    正例回答是拒答的：643 (37.1%)
+    非拒答的正例：平均 1.3 句，引用 1.8 篇不同文档，完全没有引用的 0 (0.0%)
+    有负例的记录：1734，其中负例是拒答的 320 (18.5%)
+    （正例, 负例）组合：{('拒答', '回答'): 474, ('回答', '回答'): 940, ('回答', '拒答'): 151, ('拒答', '拒答'): 169}
+    已在第一阶段拆过的问题：1023 (76.5%)
+      asqa        622  来自的数据划分：{'train': 622}
+      qampari     246  来自的数据划分：{'train': 243, 'test': 3}
+      eli5        155  来自的数据划分：{'train': 147, 'test': 7, 'validation': 1}
+    没拆过的问题：314，例如：
+      · absence of evidence is not evidence of absence
+      · after nuclear bomb is dropped and people suffer radiation poisoning do people carry radiation and spread it if
+      · after seeing sudden bright object why are we still able to see outline or imprint of it couple seconds after c
+      · airplane propelled by ion thruster how heck does that work
+      · are different toothpastes actually different or is it all just marketing trick
+      · aspirin saves lives in during heart attack
+    与四个评测集的问题没有重合
+
+====================================================================================================
+sft: /data/t_2014041/datasets/SFT_Cited_Text
+====================================================================================================
+
+  [train] 记录 8877，解析成功 8877 (100.0%)
+    每条提示词的文档数：{5: 8877}；文档平均 104 词
+    指令文本的不同版本数：2
+    不同的问题数：8578（平均每个问题 1.03 条记录）
+    正例回答是拒答的：4139 (46.6%)
+    非拒答的正例：平均 1.4 句，引用 2.5 篇不同文档，完全没有引用的 4 (0.1%)
+    已在第一阶段拆过的问题：6464 (75.4%)
+      asqa       2687  来自的数据划分：{'train': 2687, 'dev': 1}
+      qampari    2705  来自的数据划分：{'train': 2675, 'test': 30}
+      eli5       1072  来自的数据划分：{'train': 1000, 'test': 42, 'validation': 30}
+    没拆过的问题：2114，例如：
+      · 360 cameras how do they work
+      · 99 of americans would support legislation blocking spam calls and email but government won t do anything about
+      · absence of evidence is not evidence of absence
+      · according to all known laws of aviation there is no way bee should be able to fly its wings are too small to g
+      · after eating do we feel full based on volume of food we eat or calories we consume
+      · after nuclear bomb is dropped and people suffer radiation poisoning do people carry radiation and spread it if
+    注意：有 1 个问题同时出现在评测集 asqa 里
+    注意：有 3 个问题同时出现在评测集 eli5 里
+
+    指令全文（最常见的版本，6153 条记录使用）：
+      Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1][2][3]. Cite at least one document and at most three documents in each sentence. If multiple documents support the sentence, only cite a minimum sufficient subset of the documents. If none of the provided documents contain the answer, only respond with "I apologize, but I couldn't find an answer to your question in the search results.".
+
+    --- 回答的例子（sft/train/1）---
+    问题：how are the ears related to balance?
+    文档[1] 标题：Atlanta General ENT Treatment | Ear, Nose & Throat Doctor | ENT Near Me | Atlanta Institute for ENT
+      Atlanta General ENT Treatment | Ear, Nose & Throat Doctor | ENT Near Me | Atlanta Institute for ENT Ear, hearing and balance problems. We provide medical care to patients suffering from hearing loss, ear infections, ear blockages, tinnitus (ringing in the ears ...
+    文档[2] 标题：The Vestibular System, Brains Balance Center, Inner Ear
+      The Vestibular System, Brains Balance Center, Inner Ear THE INNER EAR – THE BRAIN’S “BALANCE CENTER.” The primary role of the vestibular system is to tell the brain where the head is in space. Quite simply, the vestibular system is our internal reference telli ...
+    文档[3] 标题：Services of the ENT & Allergy Clinic
+      Services of the ENT & Allergy Clinic and drainage of the middle ear with a myringotomy tube. American Academy of Otolaryngology--Head and Neck Surgery Kids Health U.S. National Library of Medicine Dizziness encompasses multiple types of balance problems includ ...
+    文档[4] 标题：Dizziness | Encyclopedia.com
+      Dizziness | Encyclopedia.com 2 million people visit the doctor each year because of symptoms of dizziness. The eyes, the vestibular system within the inner ear, and motion sensors, pressure sensors, and nerves that help the body recognize how it is oriented in ...
+    文档[5] 标题：How to Manage Your Vertigo: Habib Khan, MD: Neurology
+      How to Manage Your Vertigo: Habib Khan, MD: Neurology diagnose and treat the cause of your vertigo. The most common causes of vertigo or balance disorders are often ear-related. The inner ear is responsible for sending signals to the brain regarding the direct ...
+    正例：The ears are integral to balance as they send signals crucial for maintaining equilibrium [1][2][3]. When there are issues with these signals, particularly from the fluid-filled rings within the ears, in conjunction with visual input, it can lead to dizziness and balance problems [1][2][3].
+
+    --- 拒答的例子（sft/train/0）---
+    问题：How are tire changes so quick in Formula 1 cars?
+    文档[1] 标题：FIA Formula 1 World Championship 2016 – Round 5 – Formula 1 Gran Premio de Espana Pirelli 2016 | Mitorosso.com – Ferrari Online Magazine
+      FIA Formula 1 World Championship 2016 – Round 5 – Formula 1 Gran Premio de Espana Pirelli 2016 | Mitorosso.com – Ferrari Online Magazine very important to get everything together to be able to perform high.” This circuit is particularly demanding on the tyre f ...
+    文档[2] 标题：95 Customs
+      95 Customs engine configurations, relocating it from up front to behind the driver, the changes in materials and tire tech, wings, aero, electronics... So we've collected a series of animations, graphics, and videos created by people to illustrate these change ...
+    文档[3] 标题：News: Formula 1, Motorcycle tires
+      News: Formula 1, Motorcycle tires need reasonably high downforce but in the end it always has to be a compromise because the lap is so varied. That’s really the challenge of Barcelona: to get the most out of the car and the tires at every point of the lap.” TE ...
+    文档[4] 标题：Machine » Архив сайта How to choose the right formula drifting tires for your vehicle
+      Machine » Архив сайта How to choose the right formula drifting tires for your vehicle as well. However, individuals should know that they should not use them to race their cars illegally. Only a professional car racer knows how to race in the safest manner. An ...
+    文档[5] 标题：How To Choose The Right Formula Drifting Tires For Your Vehicle | Daily News Detroit
+      How To Choose The Right Formula Drifting Tires For Your Vehicle | Daily News Detroit as well. However, individuals should know that they should not use them to race their cars illegally. Only a professional car racer knows how to race in the safest manner. And ...
+    正例：I apologize, but I couldn't find an answer to your question in the search results.
+
+  [test] 记录 987，解析成功 987 (100.0%)
+    每条提示词的文档数：{5: 987}；文档平均 104 词
+    指令文本的不同版本数：2
+    不同的问题数：983（平均每个问题 1.00 条记录）
+    正例回答是拒答的：461 (46.7%)
+    非拒答的正例：平均 1.4 句，引用 2.6 篇不同文档，完全没有引用的 0 (0.0%)
+    已在第一阶段拆过的问题：715 (72.7%)
+      asqa        310  来自的数据划分：{'train': 310}
+      qampari     274  来自的数据划分：{'train': 273, 'test': 1}
+      eli5        131  来自的数据划分：{'train': 119, 'test': 5, 'validation': 7}
+    没拆过的问题：268，例如：
+      · after nuclear bomb is dropped and people suffer radiation poisoning do people carry radiation and spread it if
+      · are different toothpastes actually different or is it all just marketing trick
+      · argentina increases its interest rate by 40 and this currently stops peso from crashing how are these two thin
+      · can insects crabs spiders and other animals with exoskeleton become overweight or obese
+      · can someone explain about cobalt element and how harmful it is i was reading about cobalt bomb which some says
+      · color blindness glasses filter out colors but wouldn t that make problem worse
+    与四个评测集的问题没有重合
+
+====================================================================================================
+两份训练数据之间
+====================================================================================================
+  sft/train 与 align/train 共有的问题：2900 (33.8%)
+  sft/train 与 align/test 共有的问题：1198 (14.0%)
+  sft/test 与 align/train 共有的问题：344 (35.0%)
+  sft/test 与 align/test 共有的问题：141 (14.3%)
+  align 的 train 与 test 共有的问题：1322
+  sft 的 train 与 test 共有的问题：70

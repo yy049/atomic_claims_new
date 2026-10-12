@@ -20,6 +20,11 @@ def _field(text, label):
     return match.group(1).strip() if match else ""
 
 
+def _line(text, label):
+    match = re.search(rf"^{re.escape(label)}(.*)$", text, re.MULTILINE)
+    return match.group(1).strip() if match else ""
+
+
 def _respond(name, messages):
     user = messages[-1]["content"]
     if name == "decompose":
@@ -29,6 +34,25 @@ def _respond(name, messages):
         parts = [p.strip().rstrip(".") + "." for p in _SPLIT.split(sentence) if p.strip()]
         return {"sentence_type": "content",
                 "claims": [{"text": p, "type": "factual"} for p in parts]}
+    if name == "ask_points":
+        question = _line(user, "Question: ")
+        parts = [p.strip(" ?") + "?" for p in re.split(r" and |\? ", question) if p.strip(" ?")]
+        return {"ask_points": parts or [question]}
+    if name == "answer_gate":
+        question = _line(user, "Question: ")
+        points = re.findall(r"^\d+\. (.*)$", user, re.MULTILINE)
+        claim = user.rsplit("Claim: ", 1)[1]
+        hits = [n for n, point in enumerate(points, 1)
+                if content_tokens(point) & content_tokens(claim)]
+        return {"reason": "shares words with the ask-point" if hits else "no overlap", "hits": hits}
+    if name == "paraphrase":
+        question = _line(user, "Question: ")
+        return {"paraphrases": [f"Tell me: {question}", f"I would like to know: {question}"]}
+    if name == "conflict_judge":
+        return {"contradicts": True, "type": "number", "evidence": "a different number"}
+    if name == "match_judge":
+        references = re.findall(r"^\d+\. ", user.split("Candidate ask-points:")[0], re.MULTILINE)
+        return {"matches": [1] * len(references)}
     if name == "qampari":
         question = re.search(r"Question: (.*)\nAnswer: (.*)", user)
         return {"claims": [f"{question.group(2)} is an answer to: {question.group(1)}"]}

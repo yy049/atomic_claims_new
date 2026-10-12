@@ -10,13 +10,14 @@ import sys
 import tempfile
 import unittest
 
-from atomic import checks, run
+from atomic import checks, label, run
 from atomic.config import load_config
 from atomic.data import _clean_wiki, _split_of, clean_reddit, iter_samples
 from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
-from atomic.evidence import citations, is_refusal, iter_eval_samples, iter_prompt_samples, parse_prompt
+from atomic.evidence import Doc, citations, is_refusal, iter_eval_samples, iter_prompt_samples, parse_prompt
+from atomic.gates import Gates, assign_label, coverage
 from atomic.pipeline import Pipeline, Unit, mask_answer
 from atomic.segment import locate_spans, split_sentences, window
 
@@ -712,9 +713,10 @@ class NLIReplicaTest(unittest.TestCase):
             log, stats = [], {}
             batcher = _Batcher([Slow(i, log) for i in range(replicas)], 0.01, stats)
             started = time.monotonic()
-            results = await asyncio.gather(*(batcher.submit(str(i % 2), "0") for i in range(0, 48)),
-                                           *(batcher.submit(f"p{i}", f"p{i}") for i in range(22)))
+            verdicts = await asyncio.gather(*(batcher.submit(str(i % 2), "0") for i in range(0, 48)),
+                                            *(batcher.submit(f"p{i}", f"p{i}") for i in range(22)))
             batcher.close()
+            results = [verdict["entail"] for verdict in verdicts]   # stubs return bare bools
             return results, time.monotonic() - started, log, stats
 
         results, one, log, stats = asyncio.run(go(1))
@@ -951,6 +953,240 @@ class EvidenceTest(unittest.TestCase):
             self.assertIn("注意：有 1 个问题同时出现在评测集 asqa 里", text)      # align/test: sky question
             self.assertIn("前 5 篇文档里至少含一个标准答案的题：1 (50.0%)", text)   # doc 7 is beyond the top 5
             self.assertIn("sft/train 与 align/train 共有的问题：1 (100.0%)", text)
+
+
+class TableNLI:
+    """NLI stub: verdicts looked up by (document title, claim); silent elsewhere."""
+    names = ["t5_true", "deberta"]
+
+    def __init__(self, table):
+        self.table = table
+
+    async def score(self, premise, hypothesis):
+        title = premise.split("\n")[0][len("Title: "):]
+        t5, deberta, clash = self.table.get((title, hypothesis), (0.02, 0.02, 0.02))
+        return {"t5_true": {"entail": t5 >= 0.5, "score": t5, "contradiction": None},
+                "deberta": {"entail": deberta >= 0.5, "score": deberta, "contradiction": clash}}
+
+
+class GateLLM:
+    """LLM stub for the gates: fixed ask-points, hits looked up by (question, claim)."""
+
+    def __init__(self, ask_points, hits, entail=True, contradicts=True, paraphrases=("Q2?", "Q3?")):
+        self.points, self.hits, self.entail, self.contradicts = ask_points, hits, entail, contradicts
+        self.rewordings = list(paraphrases)
+        self.calls = collections.Counter()
+
+    async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+        self.calls[name] += 1
+        user = messages[-1]["content"]
+        if name == "ask_points":
+            return {"ask_points": self.points}
+        if name == "paraphrase":
+            return {"paraphrases": self.rewordings}
+        if name == "answer_gate":
+            question = user.split("\n")[0][len("Question: "):]
+            claim = user.rsplit("Claim: ", 1)[1]
+            found = self.hits.get((question, claim), self.hits.get(claim, []))
+            return {"reason": "stub", "hits": found}
+        if name == "entail_judge":
+            return {"entailed": self.entail}
+        if name == "conflict_judge":
+            return {"contradicts": self.contradicts, "type": "time", "evidence": "in 1921"}
+        if name == "match_judge":
+            return {"matches": [1, 0, 7]}
+        raise AssertionError(name)
+
+
+class GatesTest(unittest.TestCase):
+    DOCS = [Doc(1, "A", "text a"), Doc(2, "B", "text b"), Doc(3, "C", "text c")]
+
+    def gates(self, llm, table, **overrides):
+        cfg = load_config()
+        cfg["labeling"].update(overrides)
+        stats = {}
+        return Gates(cfg, llm, TableNLI(table), stats), stats
+
+    def test_label_rule(self):
+        self.assertEqual(assign_label("contradicted", False, True, False), "3")
+        self.assertEqual(assign_label("insufficient", False, True, False), "insufficient")
+        self.assertEqual(assign_label("supported", False, True, False), "1")
+        self.assertEqual(assign_label("supported", False, False, False), "2")
+        self.assertEqual(assign_label("supported", True, True, False), "4")     # shaky support
+        self.assertEqual(assign_label("supported", False, True, True), "4")     # answer gate flips
+        self.assertEqual(assign_label("supported", False, False, True), "4")
+
+    def test_coverage_states(self):
+        claims = [{"label": "1", "hits": [1]}, {"label": "4", "hits": [2]}, {"label": "insufficient", "hits": [3]},
+                  {"label": "3", "hits": [3]}, {"label": "2", "hits": []}]
+        result = coverage(["a?", "b?", "c?", "d?"], claims)
+        self.assertEqual(result["points"], ["covered", "uncertain", "no_evidence", "unaddressed"])
+        self.assertEqual((result["strict"], result["loose"], result["behaviour"]), (0.25, 0.5, "partial"))
+        self.assertEqual(coverage(["a?"], [{"label": "insufficient", "hits": [1]}])["behaviour"], "refuse")
+        self.assertEqual(coverage(["a?"], [{"label": "4", "hits": [1]}])["behaviour"], "answer")
+
+    def fact(self, table, claim="c", **llm_options):
+        async def go():
+            llm = GateLLM(["p?"], {}, **llm_options)
+            gates, stats = self.gates(llm, table)
+            return await gates.fact(claim, self.DOCS), llm.calls, stats
+        return asyncio.run(go())
+
+    def test_fact_gate(self):
+        result, calls, _ = self.fact({("A", "c"): (0.97, 0.95, 0.01)})
+        self.assertEqual((result["status"], result["unstable"], result["supporting_docs"]),
+                         ("supported", False, [1]))
+        self.assertEqual(calls, {})                                   # clear-cut: no LLM needed
+        self.assertEqual(result["docs"][0]["scores"]["deberta"], {"entail": 0.95, "contradiction": 0.01})
+
+        # the two models disagree -> the LLM decides, and the support counts as shaky
+        result, calls, stats = self.fact({("A", "c"): (0.9, 0.2, 0.05)})
+        self.assertEqual((result["status"], result["unstable"]), ("supported", True))
+        self.assertEqual((calls["entail_judge"], stats["fact.arbitrated"]), (1, 1))
+        result, _, _ = self.fact({("A", "c"): (0.9, 0.2, 0.05)}, entail=False)
+        self.assertEqual(result["status"], "insufficient")
+
+        # both say "entailed", but one score sits in the gray zone
+        result, _, _ = self.fact({("A", "c"): (0.6, 0.95, 0.01)})
+        self.assertEqual((result["status"], result["unstable"]), ("supported", True))
+        # ... unless another document supports the claim clearly
+        result, _, _ = self.fact({("A", "c"): (0.6, 0.95, 0.01), ("B", "c"): (0.99, 0.99, 0.0)})
+        self.assertEqual((result["unstable"], result["supporting_docs"]), (False, [1, 2]))
+
+        # a contradiction score sends the pair to the conflict judge
+        result, calls, _ = self.fact({("B", "c"): (0.01, 0.02, 0.93)})
+        self.assertEqual((result["status"], result["contradicting_docs"]), ("contradicted", [2]))
+        self.assertEqual((result["docs"][1]["conflict_type"], calls["conflict_judge"]), ("time", 1))
+        result, _, _ = self.fact({("B", "c"): (0.01, 0.02, 0.93)}, contradicts=False)
+        self.assertEqual(result["status"], "insufficient")           # the judge did not confirm it
+        result, calls, _ = self.fact({("B", "c"): (0.01, 0.02, 0.3)})
+        self.assertEqual((result["status"], calls["conflict_judge"]), ("insufficient", 0))
+
+        # supported by one document, contradicted by another: the evidence disagrees
+        result, _, _ = self.fact({("A", "c"): (0.99, 0.99, 0.0), ("B", "c"): (0.01, 0.02, 0.93)})
+        self.assertEqual((result["status"], result["unstable"]), ("supported", True))
+
+    def item(self, *claims, **extra):
+        return {"id": "align/train/7", "dataset": "asqa", "question": "Q?", "docs": self.DOCS,
+                "claims": [{"cid": f"g{n}", "text": text} for n, text in enumerate(claims)], **extra}
+
+    def test_label_item(self):
+        table = {("A", "answers"): (0.99, 0.99, 0.0), ("A", "background"): (0.99, 0.99, 0.0),
+                 ("A", "flips"): (0.99, 0.99, 0.0), ("B", "wrong"): (0.0, 0.0, 0.9)}
+        hits = {"answers": [1], "background": [], "flips": [2], ("Q3?", "flips"): [],
+                "wrong": [1], "unknown": [2, 9]}
+
+        async def go():
+            llm = GateLLM(["p1?", "p2?", "p3?"], hits)
+            gates, stats = self.gates(llm, table)
+            record = await gates.label_item(self.item(
+                "answers", "background", "flips", "wrong", "unknown",
+                chosen="An answer [1].", reference_points=["r1?", "r2?", "r3?"]))
+            return record, llm.calls, stats
+
+        record, calls, stats = asyncio.run(go())
+        by_text = {c["text"]: c for c in record["claims"]}
+        self.assertEqual({t: c["label"] for t, c in by_text.items()},
+                         {"answers": "1", "background": "2", "flips": "4", "wrong": "3",
+                          "unknown": "insufficient"})
+        self.assertEqual(by_text["flips"]["variant_hits"], [True, False])
+        self.assertEqual(by_text["unknown"]["hits"], [2])              # 9 is not an ask-point
+        self.assertEqual(record["coverage"]["points"], ["covered", "uncertain", "unaddressed"])
+        self.assertEqual(record["coverage"]["behaviour"], "partial")
+        # the variants reword the question and reorder (and renumber) the documents
+        self.assertEqual([v["question"] for v in record["variants"]], ["Q2?", "Q3?"])
+        self.assertTrue(all(sorted(v["doc_order"]) == [1, 2, 3] for v in record["variants"]))
+        self.assertEqual(record["reference"], {"points": ["r1?", "r2?", "r3?"], "matches": [1, 0, 0],
+                                                "recall": 0.3333, "unmatched_ask_points": 2})
+        self.assertEqual((record["chosen"], len(record["docs"])), ("An answer [1].", 3))
+        self.assertEqual(calls["ask_points"], 3)                       # base + two variants
+        self.assertEqual(calls["answer_gate"], 15)                     # 5 claims x 3 questions
+        self.assertEqual(stats["label.1"], 1)
+
+    def test_no_perturbation_means_no_stability_calls(self):
+        async def go():
+            llm = GateLLM(["p1?"], {"answers": [1]})
+            gates, _ = self.gates(llm, {("A", "answers"): (0.99, 0.99, 0.0)}, perturbations=0)
+            return await gates.label_item(self.item("answers")), llm.calls
+        record, calls = asyncio.run(go())
+        self.assertEqual((record["claims"][0]["label"], record["variants"]), ("1", []))
+        self.assertEqual((calls["paraphrase"], calls["ask_points"], calls["answer_gate"]), (0, 1, 1))
+
+
+class LabelCliTest(unittest.TestCase):
+    DOCS = [("Plymouth Colony", "The Mayflower anchored at Provincetown Harbor on November 11, 1620."),
+            ("Squanto", "Squanto was a member of the Patuxet tribe.")]
+    QUESTION = "When did the Mayflower anchor?"
+
+    def write(self, root):
+        os.makedirs(os.path.join(root, "align", "train"))
+        with open(os.path.join(root, "align", "train", "data.jsonl"), "w") as f:
+            for question, chosen in ((self.QUESTION, "It anchored on November 11, 1620 [1]."),
+                                     (self.QUESTION, "A second record of the same question [1]."),
+                                     ("A dev-split question?", "x [1]."),
+                                     ("An evaluation question?", "x [1]."),
+                                     ("Nobody decomposed this?", "x [1].")):
+                f.write(json.dumps({"prompt": alce_prompt(question, self.DOCS), "chosen": chosen,
+                                    "rejected": "y [2]."}) + "\n")
+        os.makedirs(os.path.join(root, "eval"))
+        with open(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"), "w") as f:
+            json.dump([{"question": "An evaluation question?", "answers": [["a"]], "docs": []}], f)
+        os.makedirs(os.path.join(root, "ours", "asqa"))
+        claims = [{"text": "The Mayflower anchored at Provincetown Harbor on November 11, 1620.", "type": "factual", "flags": []},
+                  {"text": "The Mayflower anchored at Provincetown Harbor on November 21, 1620.", "type": "factual", "flags": []},
+                  {"text": "Squanto was a member of the Patuxet tribe.", "type": "factual", "flags": ["not_atomic"]},
+                  {"text": "The Pilgrims later founded Harvard.", "type": "factual", "flags": []},
+                  {"text": "The author thinks the Pilgrims were brave.", "type": "opinion", "flags": []}]
+        with open(os.path.join(root, "ours", "asqa", "claims.jsonl"), "w") as f:
+            for sid, split, question in (("q1#a0", "train", self.QUESTION),
+                                         ("q2#a0", "dev", "A dev-split question?"),
+                                         ("q3#a0", "train", "An evaluation question?")):
+                f.write(json.dumps({"id": sid, "split": split, "question": question, "claims": claims}) + "\n")
+
+    def run_cli(self, root, *extra):
+        argv = ["--mock", "--output-dir", os.path.join(root, "out"), "--match", os.path.join(root, "ours"),
+                "--set", f"paths.evidence.align={root}/align", "--set", f"paths.evidence.trust_score={root}/eval",
+                "--set", "paths.datasets.asqa=/nonexistent", *extra]
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            code = asyncio.run(label.run(label.parse_args(argv)))
+        return code, out.getvalue()
+
+    def test_selection_labels_and_resume(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            code, text = self.run_cli(root)
+            self.assertEqual(code, 0)
+            self.assertIn("去掉同时出现在评测集里的问题：1 个", text)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                records = [json.loads(line) for line in f]
+            # only the training-split question that stage 1 decomposed, once
+            self.assertEqual([(r["id"], r["dataset"], r["gold_ids"]) for r in records],
+                             [("align/train/0", "asqa", ["q1#a0"])])
+            record = records[0]
+            self.assertEqual(record["chosen"], "It anchored on November 11, 1620 [1].")
+            self.assertEqual([c["cid"] for c in record["claims"]], ["g0", "g1", "g2", "g3"])   # no opinion
+            self.assertEqual([c["label"] for c in record["claims"]], ["1", "3", "2", "insufficient"])
+            self.assertEqual(record["claims"][2]["flags"], ["not_atomic"])
+            self.assertEqual(record["claims"][0]["fact"]["supporting_docs"], [1])
+            self.assertEqual(record["claims"][1]["fact"]["docs"][0]["conflict_type"], "number")
+            self.assertEqual((record["coverage"]["behaviour"], len(record["variants"])), ("answer", 2))
+            with open(os.path.join(root, "out", "stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual(stats["asqa"]["labels"], {"1": 1, "2": 1, "3": 1, "4": 0, "insufficient": 1})
+            self.assertEqual(stats["asqa"]["vs_positive_response"]["dataset_answers__ours_answer"], 1)
+            self.assertEqual(stats["all"]["questions"], 1)
+            self.assertGreater(stats["run"]["llm_calls.answer_gate"], 0)
+
+            code, text = self.run_cli(root)                       # nothing left to do
+            self.assertEqual(code, 0)
+            self.assertIn("已完成 1 题，待处理 0 题", text)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                self.assertEqual(len(f.readlines()), 1)
+
+            code, _ = self.run_cli(root, "--keep-eval-overlap", "--set", "labeling.max_claims=2")
+            with open(os.path.join(root, "out", "selection.jsonl"), encoding="utf-8") as f:
+                chosen = [json.loads(line) for line in f]
+            self.assertEqual({c["question"] for c in chosen}, {self.QUESTION, "An evaluation question?"})
 
 
 class ExportCsvTest(unittest.TestCase):
