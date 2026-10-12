@@ -16,11 +16,13 @@ from atomic.data import _clean_wiki, _split_of, clean_reddit, iter_samples
 from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
+from atomic.evidence import citations, is_refusal, iter_eval_samples, iter_prompt_samples, parse_prompt
 from atomic.pipeline import Pipeline, Unit, mask_answer
 from atomic.segment import locate_spans, split_sentences, window
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 import dataset_stats  # noqa: E402
+import inspect_prompts  # noqa: E402
 import export_csv  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
@@ -844,6 +846,111 @@ class DatasetStatsTest(unittest.TestCase):
         self.assertEqual(quality["explainlikeimfive"]["failed"], 1)
         self.assertEqual(quality["explainlikeimfive"]["opinion"], 1)
         self.assertIn("first seen in 'test', repeated in 'train': 1", out.getvalue())
+
+
+INSTRUCTION = ("Instruction: Write an accurate, engaging, and concise answer for the given question "
+               "using only the provided search results (some of which might be irrelevant) and cite "
+               "them properly. When citing several search results, use [1][2][3].")
+
+
+def alce_prompt(question, docs):
+    body = "".join(f"Document [{i}](Title: {title}): {text}\n" for i, (title, text) in enumerate(docs, 1))
+    return f"{INSTRUCTION}\n\nQuestion: {question}\n\n{body}\nAnswer:"
+
+
+class EvidenceTest(unittest.TestCase):
+    DOCS = [("Plymouth Colony", "The Mayflower anchored at Provincetown Harbor on November 11, 1620."),
+            ("Mayflower (ship): history", "Question: where did they land? Document [9] is a red herring.\nSecond line."),
+            ("Plymouth Rock", "It is traditionally said that the Pilgrims first set foot at Plymouth Rock.")]
+    QUESTION = "Where did the Pilgrims first land?"
+
+    def test_parse_prompt(self):
+        instruction, question, docs = parse_prompt(alce_prompt(self.QUESTION, self.DOCS))
+        self.assertEqual(instruction, INSTRUCTION)
+        self.assertEqual(question, self.QUESTION)
+        self.assertEqual([(d.idx, d.title, d.text) for d in docs],
+                         [(i, t, x) for i, (t, x) in enumerate(self.DOCS, 1)])
+        # the same prompt after a chat template was applied
+        wrapped = ("<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\n"
+                   + alce_prompt(self.QUESTION, self.DOCS) + "<|eot_id|>")
+        self.assertEqual(parse_prompt(wrapped)[1:], (question, docs))
+        with self.assertRaises(ValueError):
+            parse_prompt("Just some text without the expected layout.\n\nAnswer:")
+        with self.assertRaises(ValueError):
+            parse_prompt(f"{INSTRUCTION}\n\nQuestion: q\n\nDocument [2](Title: t): x\n\nAnswer:")
+
+    def test_refusal_and_citations(self):
+        self.assertTrue(is_refusal("I apologize, but I couldn't find an answer to your question in the search results."))
+        self.assertFalse(is_refusal("The Pilgrims landed at Provincetown Harbor [1]."))
+        self.assertEqual(citations("They landed there [3][1]. Later they moved [1][2]."), [3, 1, 2])
+
+    def write_sets(self, root):
+        refusal = "I apologize, but I couldn't find an answer to your question in the search results."
+        rows = {
+            ("align", "train"): [
+                {"prompt": alce_prompt(self.QUESTION, self.DOCS), "chosen": "They landed at Provincetown Harbor [1].",
+                 "rejected": "They landed at Plymouth Rock first [3]."},
+                {"prompt": alce_prompt('Who sang the song "Hallelujah"?', self.DOCS), "chosen": refusal,
+                 "rejected": "Leonard Cohen sang it [2]."},
+                {"prompt": "broken prompt", "chosen": "x", "rejected": "y"},
+            ],
+            ("align", "test"): [{"prompt": alce_prompt("Why is the sky blue?", self.DOCS), "chosen": refusal,
+                                 "rejected": "Because of scattering [1]."}],
+            ("sft", "train"): [{"messages": [
+                {"role": "user", "content": alce_prompt(self.QUESTION, self.DOCS)},
+                {"role": "assistant", "content": "They landed at Provincetown Harbor [1]."}]}],
+        }
+        for (name, split), records in rows.items():
+            os.makedirs(os.path.join(root, name, split))
+            with open(os.path.join(root, name, split, "data.jsonl"), "w") as f:
+                for record in records:
+                    f.write(json.dumps(record) + "\n")
+        os.makedirs(os.path.join(root, "eval"))
+        with open(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"), "w") as f:
+            json.dump([
+                {"question": "Why is the sky blue?", "answers": [["scattering"], ["Rayleigh"]],
+                 "docs": [{"title": f"T{i}", "text": f"text {i}", "answers_found": [int(i == 6), 0], "rec_score": 0.0}
+                          for i in range(8)]},
+                {"question": "Another one?", "answers": [["a"]],
+                 "docs": [{"title": "T", "text": "x", "answers_found": [1], "rec_score": 1.0}]},
+            ], f)
+
+    def test_loaders_and_inventory(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_sets(root)
+            samples = list(iter_prompt_samples(os.path.join(root, "align"), "align"))
+            self.assertEqual([s.id for s in samples],
+                             ["align/train/0", "align/train/1", "align/train/2", "align/test/0"])
+            self.assertEqual((samples[0].question, len(samples[0].docs)), (self.QUESTION, 3))
+            self.assertEqual((samples[0].chosen_refuses, samples[1].chosen_refuses), (False, True))
+            self.assertIn("parse_error", samples[2].meta)
+            sft = list(iter_prompt_samples(os.path.join(root, "sft"), "sft"))
+            self.assertEqual((sft[0].question, sft[0].chosen, sft[0].rejected),
+                             (self.QUESTION, "They landed at Provincetown Harbor [1].", ""))
+
+            evals = list(iter_eval_samples(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"),
+                                           "trust_score", top_k=5))
+            self.assertEqual((evals[0].split, len(evals[0].docs), evals[0].docs[0].idx), ("asqa", 5, 1))
+            self.assertEqual(evals[0].answers, [["scattering"], ["Rayleigh"]])
+            self.assertEqual(len(evals[0].meta["answers_found"]), 5)
+
+            # our stage-1 outputs: one of the training questions was decomposed, from the train split
+            os.makedirs(os.path.join(root, "ours", "asqa"))
+            with open(os.path.join(root, "ours", "asqa", "claims.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "q1#a0", "split": "train",
+                                    "question": 'Who sang the song "Hallelujah"?'}) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                seen = inspect_prompts.main([
+                    "--match", os.path.join(root, "ours"), "--align", os.path.join(root, "align"),
+                    "--sft", os.path.join(root, "sft"), "--trust-score", os.path.join(root, "eval")])
+            text = out.getvalue()
+            self.assertEqual({k: len(v) for k, v in seen["align"].items()}, {"train": 2, "test": 1})
+            self.assertIn("[train] 记录 3，解析成功 2 (66.7%)", text)
+            self.assertIn("正例回答是拒答的：1 (50.0%)", text)
+            self.assertIn("asqa          1  来自的数据划分：{'train': 1}", text)
+            self.assertIn("注意：有 1 个问题同时出现在评测集 asqa 里", text)      # align/test: sky question
+            self.assertIn("前 5 篇文档里至少含一个标准答案的题：1 (50.0%)", text)   # doc 7 is beyond the top 5
+            self.assertIn("sft/train 与 align/train 共有的问题：1 (100.0%)", text)
 
 
 class ExportCsvTest(unittest.TestCase):

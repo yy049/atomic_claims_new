@@ -6,6 +6,11 @@ paths:
     eli5: /data/t_2014041/datasets/eli5_dataset
     qampari: /data/t_2014041/datasets/qampari_dataset
   output_dir: outputs
+  evidence:             # 第二阶段：带检索文档的数据
+    align: /data/t_2014041/datasets/Align_Cited_Text_B      # DPO 训练集（prompt / chosen / rejected）
+    sft: /data/t_2014041/datasets/SFT_Cited_Text            # SFT 训练集（messages）
+    trust_score: /data/t_2014041/datasets/Trust-Score       # 评测集（*_eval_top100_calibrated.json）
+    alce_asqa: /data/t_2014041/datasets/ALCE/asqa_eval_dpr_top100.json
 
 datasets:
   asqa:

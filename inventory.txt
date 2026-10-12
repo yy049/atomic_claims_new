@@ -1,0 +1,996 @@
+已拆分的 asqa: 5301 个问题 id，5296 个不同的问题
+已拆分的 qampari: 63901 个问题 id，52169 个不同的问题
+已拆分的 eli5: 113770 个问题 id，113749 个不同的问题
+
+====================================================================================================
+/data/t_2014041/datasets/ALCE
+====================================================================================================
+  文件（共 4 个）：
+         83,625,528  asqa_eval_dpr_top100.json
+            132,132  citation_pairs_sample.json
+            271,146  nli_results_full_text.json
+            284,567  nli_results_labeled.json
+
+  --- asqa_eval_dpr_top100.json ---
+    记录数：948
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      qa_pairs                 list[dict(context, question, short_answers, wikipage)]       非空 100%，平均长度 3.4
+      wikipages                list[dict(title, url)]                                       非空 100%，平均长度 2.1
+      annotations              list[dict(knowledge, long_answer)]                           非空 100%，平均长度 2.0
+      sample_id                str                                                          非空 100%，平均长度 19.4
+      answer                   str                                                          非空 100%，平均长度 439.4
+      question                 str                                                          非空 100%，平均长度 47.6
+      docs                     list[dict(id, title, text, score, has_answer)]               非空 100%，平均长度 100.0
+    第一条记录：
+      {
+        "qa_pairs": [
+          {
+            "context": "No context provided",
+            "question": "Who has the highest goals in men's world international football?",
+            "short_answers": [
+              "Daei",
+              "Ali Daei"
+            ],
+            "wikipage": null
+          },
+          {
+            "context": "No context provided",
+            "question": "Who has the highest goals all-time in men's football?",
+            "short_answers": [
+              "Bican",
+              "Josef Bican"
+            ],
+            "wikipage": null
+          },
+          "... <3 items>"
+        ],
+        "wikipages": [
+          {
+            "title": "International Federation of Football History & Statistics",
+            "url": "https://en.wikipedia.org/wiki/International%20Federation%20of%20Football%20History%20%26%20Statistics"
+          },
+          {
+            "title": "List of FIFA World Cup records and statistics",
+            "url": "https://en.wikipedia.org/wiki/List%20of%20FIFA%20World%20Cup%20records%20and%20statistics"
+          },
+          "... <5 items>"
+        ],
+        "annotations": [
+          {
+            "knowledge": [],
+            "long_answer": "Ali Dael has the highest goals in men's world international football with 109 goals. Josef Bican has the highest goals all-time in men's football and Christine Sinclair has the highest goals in women's world international football."
+          },
+          {
+            "knowledge": [
+              {
+                "content": "Sinclair is the world's all-time leader for international goals scored for men or women with 187 goals, and is one of the most-capped active international footballer with 300 caps.",
+                "wikipage": "Christine Sinclair"
+              },
+              {
+                "content": "Along with Cristiano Ronaldo, he is the world's joint all-time leading goalscorer in the history of men's international football with 109 goals scored for Iran.",
+                "wikipage": "Ali Daei"
+              },
+              "... <4 items>"
+            ],
+            "long_answer": "The players with the highest all-time goals and highest men's and women's international football goals differ. The player with the highest all-time men's football goals is Josef Bican, who in 2020 was recognized by FIFA, the international governing body of football, as the record scorer with an esti ...<共 606 字符>... s the all-time leader for international goals scored for men or women. Cristiano Ronaldo and Ali Daei are currently tied for leading goalscorer in the history of men's international football with 109."
+          }
+        ],
+        "sample_id": "-7013890438520559398",
+        "answer": "The players with the highest all-time goals and highest men's and women's international football goals differ. The player with the highest all-time men's football goals is Josef Bican, who in 2020 was recognized by FIFA, the international governing body of football, as the record scorer with an esti ...<共 606 字符>... s the all-time leader for international goals scored for men or women. Cristiano Ronaldo and Ali Daei are currently tied for leading goalscorer in the history of men's international football with 109.",
+        "question": "Who has the highest goals in world football?",
+        "docs": [
+          {
+            "id": "wiki:3262915",
+            "title": "FIFA World Rankings",
+            "text": "FIFA World Rankings The FIFA World Ranking is a ranking system for men's national teams in association football, currently led by Belgium. The teams of the member nations of FIFA, football's world governing body, are ranked based on their game results with the most successful teams being ranked high ...<共 628 字符>... herlands and Spain) have held the top position, of which Brazil have spent the longest ranked first. A points system is used, with points being awarded based on the results of all FIFA-recognised full",
+            "score": "76.65874",
+            "has_answer": false
+          },
+          {
+            "id": "wiki:3262933",
+            "title": "FIFA World Rankings",
+            "text": "based on the importance of the match and the strength of the opponent. A win over a weak opponent resulted in fewer points being awarded than a win over a much stronger one. Further adaptations in 2006 were made to reduce the number of years' results considered from 8 to 4, with greater reliance on  ...<共 582 字符>... ined, with particular anomalies being noted including: the United States rise to fourth in 2006, to the surprise of even their own players; Israel's climb to 15th in November 2008, which surprised the",
+            "score": "75.95405",
+            "has_answer": false
+          },
+          "... <100 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：sample_id，问题字段：question）：
+      asqa     按 id 匹配 948，按问题文本匹配 948
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- citation_pairs_sample.json ---
+    记录数：241
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      sentence                 str                                                          非空 100%，平均长度 121.7
+      doc_id                   str                                                          非空 100%，平均长度 1.0
+      doc_text                 str                                                          非空 100%，平均长度 300.0
+      doc_title                str                                                          非空 100%，平均长度 34.7
+    第一条记录：
+      {
+        "sentence": "The Pilgrims first landed at Provincetown Harbor before eventually settling at Plymouth Rock .",
+        "doc_id": "3",
+        "doc_text": "previously spent extensive time there. They discovered remains of a European fort and uncovered a grave that contained the remains of both an adult European male and a Native American child. The \"Mayflower\" anchored at Provincetown Harbor on November 11, 1620. The Pilgrims did not have a patent to s",
+        "doc_title": "Plymouth Colony"
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- nli_results_full_text.json ---
+    记录数：241
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      sentence                 str                                                          非空 100%，平均长度 121.7
+      doc_id                   str                                                          非空 100%，平均长度 1.0
+      doc_title                str                                                          非空 100%，平均长度 34.7
+      doc_text                 str                                                          非空 100%，平均长度 629.1
+      doc_text_preview         str                                                          非空 100%，平均长度 150.0
+      entail_score             float                                                        非空 100%
+      label                    str                                                          非空 100%，平均长度 8.1
+    第一条记录：
+      {
+        "sentence": "The Pilgrims first landed at Provincetown Harbor before eventually settling at Plymouth Rock .",
+        "doc_id": "3",
+        "doc_title": "Plymouth Colony",
+        "doc_text": "previously spent extensive time there. They discovered remains of a European fort and uncovered a grave that contained the remains of both an adult European male and a Native American child. The \"Mayflower\" anchored at Provincetown Harbor on November 11, 1620. The Pilgrims did not have a patent to s ...<共 607 字符>...  legal authority to establish a colony. In response to this, a group of colonists drafted and ratified the first governing document of the colony, the Mayflower Compact, while still aboard the ship as",
+        "doc_text_preview": "previously spent extensive time there. They discovered remains of a European fort and uncovered a grave that contained the remains of both an adult Eu",
+        "entail_score": 0.053799644112586975,
+        "label": "not_entail"
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- nli_results_labeled.json ---
+    记录数：241
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      sentence                 str                                                          非空 100%，平均长度 121.7
+      doc_id                   str                                                          非空 100%，平均长度 1.0
+      doc_title                str                                                          非空 100%，平均长度 34.7
+      doc_text                 str                                                          非空 100%，平均长度 629.1
+      doc_text_preview         str                                                          非空 100%，平均长度 150.0
+      entail_score             float                                                        非空 100%
+      label                    str                                                          非空 100%，平均长度 8.1
+      keyword_overlap          float                                                        非空 46%
+      citation_quality         str                                                          非空 100%，平均长度 9.5
+    第一条记录：
+      {
+        "sentence": "The Pilgrims first landed at Provincetown Harbor before eventually settling at Plymouth Rock .",
+        "doc_id": "3",
+        "doc_title": "Plymouth Colony",
+        "doc_text": "previously spent extensive time there. They discovered remains of a European fort and uncovered a grave that contained the remains of both an adult European male and a Native American child. The \"Mayflower\" anchored at Provincetown Harbor on November 11, 1620. The Pilgrims did not have a patent to s ...<共 607 字符>...  legal authority to establish a colony. In response to this, a group of colonists drafted and ratified the first governing document of the colony, the Mayflower Compact, while still aboard the ship as",
+        "doc_text_preview": "previously spent extensive time there. They discovered remains of a European fort and uncovered a grave that contained the remains of both an adult Eu",
+        "entail_score": 0.053799644112586975,
+        "label": "not_entail",
+        "keyword_overlap": 0.4,
+        "citation_quality": "hallucination"
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+====================================================================================================
+/data/t_2014041/datasets/SFT_Cited_Text
+====================================================================================================
+  文件（共 13 个）：
+                 29  dataset_dict.json
+          4,773,544  test/cache-59bc3b71db9c3e31.arrow
+          4,773,544  test/cache-a75b541604276d8f.arrow
+              8,344  test/cache-d3adb91354569c1a.arrow
+          4,253,688  test/data-00000-of-00001.arrow
+                309  test/dataset_info.json
+                247  test/state.json
+             72,616  train/cache-027154c01b7656b2.arrow
+         42,882,488  train/cache-4a899812624b4722.arrow
+         42,882,488  train/cache-d752b31f504dab3e.arrow
+         38,049,432  train/data-00000-of-00001.arrow
+                309  train/dataset_info.json
+                247  train/state.json
+
+  --- test/cache-59bc3b71db9c3e31.arrow ---
+    记录数：987
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      input_ids                list[int]                                                    非空 100%，平均长度 976.1
+      attention_mask           list[int]                                                    非空 100%，平均长度 976.1
+    第一条记录：
+      {
+        "input_ids": [
+          128000,
+          128006,
+          "... <891 items>"
+        ],
+        "attention_mask": [
+          1,
+          1,
+          "... <891 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/cache-a75b541604276d8f.arrow ---
+    记录数：987
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      input_ids                list[int]                                                    非空 100%，平均长度 976.1
+      attention_mask           list[int]                                                    非空 100%，平均长度 976.1
+    第一条记录：
+      {
+        "input_ids": [
+          128000,
+          128006,
+          "... <891 items>"
+        ],
+        "attention_mask": [
+          1,
+          1,
+          "... <891 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/cache-d3adb91354569c1a.arrow ---
+    记录数：987
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      indices                  int                                                          非空 100%
+    第一条记录：
+      {
+        "indices": 893
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/data-00000-of-00001.arrow ---
+    记录数：987
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      messages                 list[dict(content, role)]                                    非空 100%，平均长度 2.0
+    第一条记录：
+      {
+        "messages": [
+          {
+            "content": "Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1] ...<共 3889 字符>... e farewell, \" she says, \"I also think that my last scene - where Meredith says to Izzie, 'Don't go, we're your family,' and Izzie's response was, 'No you're not, you're just a bunch of people\n\nAnswer:",
+            "role": "user"
+          },
+          {
+            "content": "I apologize, but I couldn't find an answer to your question in the search results.",
+            "role": "assistant"
+          }
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-027154c01b7656b2.arrow ---
+    记录数：8877
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      indices                  int                                                          非空 100%
+    第一条记录：
+      {
+        "indices": 4796
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-4a899812624b4722.arrow ---
+    记录数：8877
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      input_ids                list[int]                                                    非空 100%，平均长度 960.2
+      attention_mask           list[int]                                                    非空 100%，平均长度 960.2
+    第一条记录：
+      {
+        "input_ids": [
+          128000,
+          128006,
+          "... <937 items>"
+        ],
+        "attention_mask": [
+          1,
+          1,
+          "... <937 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-d752b31f504dab3e.arrow ---
+    记录数：8877
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      input_ids                list[int]                                                    非空 100%，平均长度 960.2
+      attention_mask           list[int]                                                    非空 100%，平均长度 960.2
+    第一条记录：
+      {
+        "input_ids": [
+          128000,
+          128006,
+          "... <937 items>"
+        ],
+        "attention_mask": [
+          1,
+          1,
+          "... <937 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/data-00000-of-00001.arrow ---
+    记录数：8877
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      messages                 list[dict(content, role)]                                    非空 100%，平均长度 2.0
+    第一条记录：
+      {
+        "messages": [
+          {
+            "content": "Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1] ...<共 4210 字符>... ility of their car, which can help them in making a quick turn that could avoid a potential accident. But this should be the only purpose for Formula Drifting tires designed for personal use.\n\nAnswer:",
+            "role": "user"
+          },
+          {
+            "content": "I apologize, but I couldn't find an answer to your question in the search results.",
+            "role": "assistant"
+          }
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+====================================================================================================
+/data/t_2014041/datasets/Align_Cited_Text_B
+====================================================================================================
+  文件（共 17 个）：
+                 29  dataset_dict.json
+             14,464  test/cache-599372f2ffdd12e3.arrow
+          7,716,808  test/cache-6ba2616ce19ba011.arrow
+        111,913,680  test/cache-74edd0bbc4943397.arrow
+        111,913,680  test/cache-bcd91d1c0e036a90.arrow
+             13,096  test/cache-c8ba5738dcc23b9d.arrow
+         14,972,112  test/data-00000-of-00001.arrow
+                524  test/dataset_info.json
+                247  test/state.json
+            127,392  train/cache-012116b97f471a9d.arrow
+      1,007,310,344  train/cache-24f05fdcf7c1602a.arrow
+         69,415,608  train/cache-2f1dfc8281de515c.arrow
+      1,007,310,344  train/cache-907311d0268add47.arrow
+            116,688  train/cache-ed20d386b74dac04.arrow
+        134,636,592  train/data-00000-of-00001.arrow
+                524  train/dataset_info.json
+                247  train/state.json
+
+  --- test/cache-599372f2ffdd12e3.arrow ---
+    记录数：1734
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      indices                  int                                                          非空 100%
+    第一条记录：
+      {
+        "indices": 553
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/cache-6ba2616ce19ba011.arrow ---
+    记录数：1734
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4138.7
+      rejected                 str                                                          非空 100%，平均长度 141.7
+      chosen                   str                                                          非空 100%，平均长度 126.6
+    第一条记录：
+      {
+        "prompt": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nInstruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any ...<共 4077 字符>...  where he fell in love with her. Filmmaker Joe Medeiros has produced a documentary about the heist, and he joins Doug on Tuesday to talk about it. Friday, we're talking about Bach's\n\nAnswer:<|eot_id|>",
+        "rejected": "The Mona Lisa's fame is largely attributed to the intrigue surrounding the theft of the painting from the Louvre Museum in 1911, which led to a surge in public interest [5].",
+        "chosen": "The Mona Lisa's acclaim is largely due to Leonardo Da Vinci's reputation as the preeminent artist of the Renaissance era [2]. Its popularity surged after the 1911 theft from the Louvre, which spawned numerous conspiracy theories [5]. Today, it continues to be a significant draw for the Louvre, attracting large numbers of visitors who come specifically to view this iconic painting [3]."
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/cache-74edd0bbc4943397.arrow ---
+    记录数：1734
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4138.7
+      rejected                 str                                                          非空 100%，平均长度 141.7
+      chosen                   str                                                          非空 100%，平均长度 126.6
+      chosen_input_ids         list[int]                                                    非空 100%，平均长度 941.4
+      chosen_attention_mask    list[int]                                                    非空 100%，平均长度 941.4
+      chosen_labels            list[int]                                                    非空 100%，平均长度 941.4
+      rejected_input_ids       list[int]                                                    非空 100%，平均长度 947.4
+      rejected_attention_mask  list[int]                                                    非空 100%，平均长度 947.4
+      rejected_labels          list[int]                                                    非空 100%，平均长度 947.4
+      prompt_input_ids         list[int]                                                    非空 100%，平均长度 911.5
+      prompt_attention_mask    list[int]                                                    非空 100%，平均长度 911.5
+    第一条记录：
+      {
+        "prompt": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nInstruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any ...<共 4077 字符>...  where he fell in love with her. Filmmaker Joe Medeiros has produced a documentary about the heist, and he joins Doug on Tuesday to talk about it. Friday, we're talking about Bach's\n\nAnswer:<|eot_id|>",
+        "rejected": "The Mona Lisa's fame is largely attributed to the intrigue surrounding the theft of the painting from the Louvre Museum in 1911, which led to a surge in public interest [5].",
+        "chosen": "The Mona Lisa's acclaim is largely due to Leonardo Da Vinci's reputation as the preeminent artist of the Renaissance era [2]. Its popularity surged after the 1911 theft from the Louvre, which spawned numerous conspiracy theories [5]. Today, it continues to be a significant draw for the Louvre, attracting large numbers of visitors who come specifically to view this iconic painting [3].",
+        "chosen_input_ids": [
+          128000,
+          128006,
+          "... <1028 items>"
+        ],
+        "chosen_attention_mask": [
+          1,
+          1,
+          "... <1028 items>"
+        ],
+        "chosen_labels": [
+          -100,
+          -100,
+          "... <1028 items>"
+        ],
+        "rejected_input_ids": [
+          128000,
+          128006,
+          "... <987 items>"
+        ],
+        "rejected_attention_mask": [
+          1,
+          1,
+          "... <987 items>"
+        ],
+        "rejected_labels": [
+          -100,
+          -100,
+          "... <987 items>"
+        ],
+        "prompt_input_ids": [
+          128000,
+          128006,
+          "... <948 items>"
+        ],
+        "prompt_attention_mask": [
+          1,
+          1,
+          "... <948 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/cache-bcd91d1c0e036a90.arrow ---
+    记录数：1734
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4138.7
+      rejected                 str                                                          非空 100%，平均长度 141.7
+      chosen                   str                                                          非空 100%，平均长度 126.6
+      chosen_input_ids         list[int]                                                    非空 100%，平均长度 941.4
+      chosen_attention_mask    list[int]                                                    非空 100%，平均长度 941.4
+      chosen_labels            list[int]                                                    非空 100%，平均长度 941.4
+      rejected_input_ids       list[int]                                                    非空 100%，平均长度 947.4
+      rejected_attention_mask  list[int]                                                    非空 100%，平均长度 947.4
+      rejected_labels          list[int]                                                    非空 100%，平均长度 947.4
+      prompt_input_ids         list[int]                                                    非空 100%，平均长度 911.5
+      prompt_attention_mask    list[int]                                                    非空 100%，平均长度 911.5
+    第一条记录：
+      {
+        "prompt": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nInstruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any ...<共 4077 字符>...  where he fell in love with her. Filmmaker Joe Medeiros has produced a documentary about the heist, and he joins Doug on Tuesday to talk about it. Friday, we're talking about Bach's\n\nAnswer:<|eot_id|>",
+        "rejected": "The Mona Lisa's fame is largely attributed to the intrigue surrounding the theft of the painting from the Louvre Museum in 1911, which led to a surge in public interest [5].",
+        "chosen": "The Mona Lisa's acclaim is largely due to Leonardo Da Vinci's reputation as the preeminent artist of the Renaissance era [2]. Its popularity surged after the 1911 theft from the Louvre, which spawned numerous conspiracy theories [5]. Today, it continues to be a significant draw for the Louvre, attracting large numbers of visitors who come specifically to view this iconic painting [3].",
+        "chosen_input_ids": [
+          128000,
+          128006,
+          "... <1028 items>"
+        ],
+        "chosen_attention_mask": [
+          1,
+          1,
+          "... <1028 items>"
+        ],
+        "chosen_labels": [
+          -100,
+          -100,
+          "... <1028 items>"
+        ],
+        "rejected_input_ids": [
+          128000,
+          128006,
+          "... <987 items>"
+        ],
+        "rejected_attention_mask": [
+          1,
+          1,
+          "... <987 items>"
+        ],
+        "rejected_labels": [
+          -100,
+          -100,
+          "... <987 items>"
+        ],
+        "prompt_input_ids": [
+          128000,
+          128006,
+          "... <948 items>"
+        ],
+        "prompt_attention_mask": [
+          1,
+          1,
+          "... <948 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/cache-c8ba5738dcc23b9d.arrow ---
+    记录数：1563
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      indices                  int                                                          非空 100%
+    第一条记录：
+      {
+        "indices": 0
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- test/data-00000-of-00001.arrow ---
+    记录数：1734
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4091.1
+      rejected                 str                                                          非空 100%，平均长度 133.1
+      chosen                   str                                                          非空 100%，平均长度 125.7
+      messages                 list[dict(content, role)]                                    非空 100%，平均长度 2.0
+    第一条记录：
+      {
+        "prompt": "Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1] ...<共 4444 字符>...  filter out impurities from the air. Mouth breathing, on the other hand, has some pretty nasty downsides. Again, this is for real. I’m making up exactly none of this, despite the fact that it\n\nAnswer:",
+        "rejected": "Breathing in through the nose and out through the mouth is recommended because the nose serves as a filter, trapping dust and other particles that can potentially harm the lungs [2][5]. Furthermore, nose breathing is considered more efficient as it allows for slower, deeper breaths, which is beneficial for overall health [3].",
+        "chosen": "I apologize, but I couldn't find an answer to your question in the search results.",
+        "messages": [
+          {
+            "content": "Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1] ...<共 4444 字符>...  filter out impurities from the air. Mouth breathing, on the other hand, has some pretty nasty downsides. Again, this is for real. I’m making up exactly none of this, despite the fact that it\n\nAnswer:",
+            "role": "user"
+          },
+          {
+            "content": "I apologize, but I couldn't find an answer to your question in the search results.",
+            "role": "assistant"
+          }
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-012116b97f471a9d.arrow ---
+    记录数：15598
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      indices                  int                                                          非空 100%
+    第一条记录：
+      {
+        "indices": 4589
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-24f05fdcf7c1602a.arrow ---
+    记录数：15598
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4127.8
+      rejected                 str                                                          非空 100%，平均长度 162.6
+      chosen                   str                                                          非空 100%，平均长度 124.8
+      chosen_input_ids         list[int]                                                    非空 100%，平均长度 937.1
+      chosen_attention_mask    list[int]                                                    非空 100%，平均长度 937.1
+      chosen_labels            list[int]                                                    非空 100%，平均长度 937.1
+      rejected_input_ids       list[int]                                                    非空 100%，平均长度 948.3
+      rejected_attention_mask  list[int]                                                    非空 100%，平均长度 948.3
+      rejected_labels          list[int]                                                    非空 100%，平均长度 948.3
+      prompt_input_ids         list[int]                                                    非空 100%，平均长度 907.8
+      prompt_attention_mask    list[int]                                                    非空 100%，平均长度 907.8
+    第一条记录：
+      {
+        "prompt": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nInstruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any ...<共 4299 字符>... r from the old colonial governments and suppressed Loyalism, and from there they built a Continental Army under the leadership of General George Washington. The Continental Congress\n\nAnswer:<|eot_id|>",
+        "rejected": "The American Revolutionary War began on April 19, 1775, and officially ended with the signing of the Treaty of Paris on September 3, 1783, which formally recognized American independence from Great Britain [1][2][5].",
+        "chosen": "The American Revolutionary War started on April 19, 1775, with the battles of Lexington and Concord, and ended in 1783 [1][5].",
+        "chosen_input_ids": [
+          128000,
+          128006,
+          "... <845 items>"
+        ],
+        "chosen_attention_mask": [
+          1,
+          1,
+          "... <845 items>"
+        ],
+        "chosen_labels": [
+          -100,
+          -100,
+          "... <845 items>"
+        ],
+        "rejected_input_ids": [
+          128000,
+          128006,
+          "... <861 items>"
+        ],
+        "rejected_attention_mask": [
+          1,
+          1,
+          "... <861 items>"
+        ],
+        "rejected_labels": [
+          -100,
+          -100,
+          "... <861 items>"
+        ],
+        "prompt_input_ids": [
+          128000,
+          128006,
+          "... <811 items>"
+        ],
+        "prompt_attention_mask": [
+          1,
+          1,
+          "... <811 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-2f1dfc8281de515c.arrow ---
+    记录数：15598
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4127.8
+      rejected                 str                                                          非空 100%，平均长度 162.6
+      chosen                   str                                                          非空 100%，平均长度 124.8
+    第一条记录：
+      {
+        "prompt": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nInstruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any ...<共 4299 字符>... r from the old colonial governments and suppressed Loyalism, and from there they built a Continental Army under the leadership of General George Washington. The Continental Congress\n\nAnswer:<|eot_id|>",
+        "rejected": "The American Revolutionary War began on April 19, 1775, and officially ended with the signing of the Treaty of Paris on September 3, 1783, which formally recognized American independence from Great Britain [1][2][5].",
+        "chosen": "The American Revolutionary War started on April 19, 1775, with the battles of Lexington and Concord, and ended in 1783 [1][5]."
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-907311d0268add47.arrow ---
+    记录数：15598
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4127.8
+      rejected                 str                                                          非空 100%，平均长度 162.6
+      chosen                   str                                                          非空 100%，平均长度 124.8
+      chosen_input_ids         list[int]                                                    非空 100%，平均长度 937.1
+      chosen_attention_mask    list[int]                                                    非空 100%，平均长度 937.1
+      chosen_labels            list[int]                                                    非空 100%，平均长度 937.1
+      rejected_input_ids       list[int]                                                    非空 100%，平均长度 948.3
+      rejected_attention_mask  list[int]                                                    非空 100%，平均长度 948.3
+      rejected_labels          list[int]                                                    非空 100%，平均长度 948.3
+      prompt_input_ids         list[int]                                                    非空 100%，平均长度 907.8
+      prompt_attention_mask    list[int]                                                    非空 100%，平均长度 907.8
+    第一条记录：
+      {
+        "prompt": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nInstruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any ...<共 4299 字符>... r from the old colonial governments and suppressed Loyalism, and from there they built a Continental Army under the leadership of General George Washington. The Continental Congress\n\nAnswer:<|eot_id|>",
+        "rejected": "The American Revolutionary War began on April 19, 1775, and officially ended with the signing of the Treaty of Paris on September 3, 1783, which formally recognized American independence from Great Britain [1][2][5].",
+        "chosen": "The American Revolutionary War started on April 19, 1775, with the battles of Lexington and Concord, and ended in 1783 [1][5].",
+        "chosen_input_ids": [
+          128000,
+          128006,
+          "... <845 items>"
+        ],
+        "chosen_attention_mask": [
+          1,
+          1,
+          "... <845 items>"
+        ],
+        "chosen_labels": [
+          -100,
+          -100,
+          "... <845 items>"
+        ],
+        "rejected_input_ids": [
+          128000,
+          128006,
+          "... <861 items>"
+        ],
+        "rejected_attention_mask": [
+          1,
+          1,
+          "... <861 items>"
+        ],
+        "rejected_labels": [
+          -100,
+          -100,
+          "... <861 items>"
+        ],
+        "prompt_input_ids": [
+          128000,
+          128006,
+          "... <811 items>"
+        ],
+        "prompt_attention_mask": [
+          1,
+          1,
+          "... <811 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/cache-ed20d386b74dac04.arrow ---
+    记录数：14260
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      indices                  int                                                          非空 100%
+    第一条记录：
+      {
+        "indices": 0
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- train/data-00000-of-00001.arrow ---
+    记录数：15598
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      prompt                   str                                                          非空 100%，平均长度 4070.7
+      rejected                 str                                                          非空 100%，平均长度 146.2
+      chosen                   str                                                          非空 100%，平均长度 126.1
+      messages                 list[dict(content, role)]                                    非空 100%，平均长度 2.0
+    第一条记录：
+      {
+        "prompt": "Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1] ...<共 3884 字符>... of surveying. The settlers officially disembarked on December 21, 1620. It is traditionally said that the Pilgrims first set foot in America at the site of Plymouth Rock, though no historical\n\nAnswer:",
+        "rejected": "The Pilgrims first landed at Provincetown Harbor, where they signed the Mayflower Compact before eventually establishing the Plymouth Colony [1][4][5].",
+        "chosen": "The Pilgrims first landed at Provincetown Harbor before eventually settling at Plymouth Rock [3].",
+        "messages": [
+          {
+            "content": "Instruction: Write an accurate, engaging, and concise answer for the given question using only the provided search results (some of which might be irrelevant) and cite them properly. Use an unbiased and journalistic tone. Always cite for any factual claim. When citing several search results, use [1] ...<共 3884 字符>... of surveying. The settlers officially disembarked on December 21, 1620. It is traditionally said that the Pilgrims first set foot in America at the site of Plymouth Rock, though no historical\n\nAnswer:",
+            "role": "user"
+          },
+          {
+            "content": "The Pilgrims first landed at Provincetown Harbor before eventually settling at Plymouth Rock [3].",
+            "role": "assistant"
+          }
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：None）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+====================================================================================================
+/data/t_2014041/datasets/Trust-Score
+====================================================================================================
+  文件（共 4 个）：
+         84,758,467  asqa_eval_top100_calibrated.json
+         81,746,657  eli5_eval_top100_calibrated.json
+        202,207,854  expertqa_eval_top100_calibrated.json
+        118,274,204  qampari_eval_top100_calibrated.json
+
+  --- asqa_eval_top100_calibrated.json ---
+    记录数：948
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      question                 str                                                          非空 100%，平均长度 47.6
+      answers                  list[list[str]]                                              非空 100%，平均长度 3.4
+      docs                     list[dict(title, text, answers_found, rec_score)]            非空 100%，平均长度 100.0
+    第一条记录：
+      {
+        "question": "Who has the highest goals in world football?",
+        "answers": [
+          [
+            "Daei",
+            "Ali Daei"
+          ],
+          [
+            "Bican",
+            "Josef Bican"
+          ],
+          "... <3 items>"
+        ],
+        "docs": [
+          {
+            "title": "Argentina–Brazil football rivalry",
+            "text": "\"Football Player of the Century\", by IFFHS International Federation of Football History and Statistics, 1999, \"South America Football Player of the Century\", by IFFHS International Federation of Football History and Statistics. Pelé's 1281 goals are recognized by FIFA as the highest total achieved b ...<共 654 字符>... osef Bican (805) and Romario (772). For his part, Maradona has been named the best soccer player in World Cup history both by The Times and FourFourTwo, publication that also rewarded him as the \"Best",
+            "answers_found": [
+              0,
+              0,
+              "... <3 items>"
+            ],
+            "rec_score": 0.0
+          },
+          {
+            "title": "Godfrey Chitalu",
+            "text": "have beaten Gerd Müller's record of 85 goals in a year, the Football Association of Zambia claimed that the world record actually pertained to Godfrey Chitalu who had scored 116 goals (possibly 117) during the 1972 calendar year and 107 during the 1972 season. The difference of goals is due to first ...<共 623 字符>... FA but a spokesperson responded that they would ratify neither Lionel Messi's nor Chitalu's records as they do not keep statistical track of domestic competitions. Nonetheless, it could constitute the",
+            "answers_found": [
+              0,
+              0,
+              "... <3 items>"
+            ],
+            "rec_score": 0.0
+          },
+          "... <100 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：question）：
+      asqa     按 id 匹配 0，按问题文本匹配 948
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- eli5_eval_top100_calibrated.json ---
+    记录数：1000
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      question                 str                                                          非空 100%，平均长度 95.8
+      answers                  list[list[str]]                                              非空 100%，平均长度 3.0
+      docs                     list[dict(title, text, answers_found, rec_score)]            非空 100%，平均长度 89.6
+    第一条记录：
+      {
+        "question": "How are firms like snapchat, uber etc valued so highly while still not making a profit? Do venture capitalists not expect some form of repayment within a number of years?",
+        "answers": [
+          [
+            "Firms like Snapchat and Uber need to establish their brand and amass users before introducing ads."
+          ],
+          [
+            "Introducing ads too early can deter potential users."
+          ],
+          "... <3 items>"
+        ],
+        "docs": [
+          {
+            "title": "Is Snapchat really worth $19 billion? - CSMonitor.com",
+            "text": "reporting that the Los Angeles-based company is aiming to raise $500 million at a valuation of $16 billion to $19 billion, making it the third most highly valued tech start-up backed by venture capitalists. The Chinese handset maker Xiaomi is valued at $45 billion, while Uber is estimated to be valu ...<共 614 字符>... mi Snapchat was valued at $10 billion in August, according to a Dow Jones report. Some of its investors from previous rounds include Benchmark, Lightspeed Venture Partners and Kleiner Perkins Caufield",
+            "answers_found": [
+              0,
+              0,
+              "... <3 items>"
+            ],
+            "rec_score": 0.0
+          },
+          {
+            "title": "What Are Venture Capital Investments? – DollarsAndSense.my",
+            "text": "Ever wondered how highly valued technology giants like Google and Facebook were able to grow so fast and pay their employees so well in such a short amount of time, or how still growing start-ups like Uber are able to lose 1.2 billion US dollars in just the first half of this year alone and still co ...<共 587 字符>... gory of investment activity known as venture capital. Venture capitalists are professional investors who invest in a number of highly scalable high-risk technology ventures hoping to make a multi-fold",
+            "answers_found": [
+              0,
+              0,
+              "... <3 items>"
+            ],
+            "rec_score": 0.0
+          },
+          "... <92 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：question）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 360
+
+  --- expertqa_eval_top100_calibrated.json ---
+    记录数：2169
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      question                 str                                                          非空 100%，平均长度 108.9
+      answers                  list[list[str]]                                              非空 100%，平均长度 3.0
+      docs                     list[dict(title, text, answers_found, rec_score)]            非空 100%，平均长度 100.0
+    第一条记录：
+      {
+        "question": "What are signs and study findings that would indicate follicular lymphoma has transformed to diffuse large B-cell lymphoma?",
+        "answers": [
+          [
+            "Rapid enlargement of lymph nodes can indicate a transformation of follicular lymphoma to diffuse large B-cell lymphoma."
+          ],
+          [
+            "B-symptoms such as fever, unintended weight loss, and drenching night sweats may suggest that follicular lymphoma has transformed."
+          ],
+          "... <3 items>"
+        ],
+        "docs": [
+          {
+            "title": "Follicular lymphoma",
+            "text": "Follicular lymphoma Follicular lymphoma is a type of blood cancer. It is the most common of the indolent (slow-growing) non-Hodgkin's lymphomas, and the second-most-common form of non-Hodgkin's lymphomas overall. It is defined as a lymphoma of follicle center B-cells (centrocytes and centroblasts),  ...<共 700 字符>... te terms for this disease, such as CB/CC lymphoma (centroblastic and centrocytic lymphoma), nodular lymphoma and Brill-Symmers Disease; and the subtype, follicular large-cell lymphoma. A translocation",
+            "answers_found": [
+              0,
+              0,
+              "... <3 items>"
+            ],
+            "rec_score": 0.0
+          },
+          {
+            "title": "Diffuse large B-cell lymphoma",
+            "text": "of the body, and the first sign of this illness is typically the observation of a rapidly growing mass, sometimes associated with B symptoms—fever, weight loss, and night sweats. The causes of diffuse large B-cell lymphoma are not well understood. Usually DLBCL arises from normal B cells, but it can ...<共 620 字符>... ignificant risk factor. Infection with Epstein–Barr virus (EBV) has also been found to contribute to the development of some subgroups of DLBCL. Diagnosis of DLBCL is made by removing a portion of the",
+            "answers_found": [
+              0,
+              0,
+              "... <3 items>"
+            ],
+            "rec_score": 0.0
+          },
+          "... <100 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：question）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 0
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+  --- qampari_eval_top100_calibrated.json ---
+    记录数：1000
+    字段（前 200 条的非空比例；列表/字符串给出平均长度）：
+      question                 str                                                          非空 100%，平均长度 56.5
+      answers                  list[list[str]]                                              非空 100%，平均长度 14.6
+      docs                     list[dict(title, text, answers_found, rec_score)]            非空 100%，平均长度 100.0
+    第一条记录：
+      {
+        "question": "What manga was drawn by Ryoichi Ikegami?",
+        "answers": [
+          [
+            "Heat"
+          ],
+          [
+            "Mai, the Psychic Girl"
+          ],
+          "... <6 items>"
+        ],
+        "docs": [
+          {
+            "title": "Ryu Fujisaki",
+            "text": "Ryu Fujisaki He won prizes in 39th and the 40th Tezuka Awards. He made his professional manga debut with \"WORLDS\" in 1990. All of his works are published by Shueisha under their Shōnen Jump labels. He has also illustrated four light novels and released two comprehensive art books across his career.  ...<共 561 字符>... s adapted into an anime series in 1999 and again in 2018 as well as several radio dramas and video games. He also adapted the novel \"Shiki written by \"Fuyumi Ono into a manga which in turn was adapted",
+            "answers_found": [
+              0,
+              0,
+              "... <6 items>"
+            ],
+            "rec_score": 0.0
+          },
+          {
+            "title": "Takeshi Obata",
+            "text": "he drew a manga adaptation of \"All You Need Is Kill\" with Ryōsuke Takeuchi, basing the character designs on Yoshitoshi ABe's original cover to the novel. He reunited with Nisio Isin for the one-shot \"RKD-EK9\", that ran in the December 2014 issue of \"Jump SQ.\". Obata followed this by working with Nob ...<共 589 字符>... ial in the first issue of \"Weekly Shōnen Jump\" for 2015. However, the magazine stopped publishing it after the year's 24th issue and the series finished in the digital \"Shōnen Jump+\" on May 27. It was",
+            "answers_found": [
+              0,
+              0,
+              "... <6 items>"
+            ],
+            "rec_score": 0.0
+          },
+          "... <100 items>"
+        ]
+      }
+    与已拆分数据的重合（id 字段：None，问题字段：question）：
+      asqa     按 id 匹配 0，按问题文本匹配 0
+      qampari  按 id 匹配 0，按问题文本匹配 1000
+      eli5     按 id 匹配 0，按问题文本匹配 0
+
+====================================================================================================
+模型目录 /data/t_2014041/models
+====================================================================================================
+  ._____temp
+  .lock
+  .msc
+  .mv
+  Meta-Llama-3-8B-Instruct
+  Qwen2.5-32B-Instruct
+  Qwen2.5-7B-Instruct
+  Xorbits
+  bert-base-uncased
+  custom_train
+  deberta_v3_large_nli
+  gte-multilingual-base
+  llama2-7b
+  t5_xxl_true_nli_mixture
