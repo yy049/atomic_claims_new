@@ -10,6 +10,7 @@ import re
 _ABBR = {
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "e.g", "i.e",
     "gen", "col", "lt", "sgt", "capt", "rev", "gov", "sen", "rep", "mt",
+    "maj", "brig", "cmdr", "adm", "cpl", "pvt", "hon", "supt", "fr", "msgr",
     "cf", "al", "inc", "ltd", "corp", "bros", "u.s", "u.k", "u.n", "ph.d",
 }
 # Abbreviations that only block a split when a number follows ("No. 5", "Dec. 7").
@@ -30,19 +31,23 @@ _BULLET = re.compile(r"^\s*(?:[-*•]+|\(?\d+[.)]+)\s+")
 _BARE_MARKER = re.compile(r"\(\d{1,2}[.):]*|\d{1,2}\.?[):]+")   # "(3)", "3.)", "3:" but not "42."
 
 
+_ROMAN = re.compile(r"[IVXLC]+\b")
+
+
 def _is_false_boundary(before, punct, after):
     if not punct.startswith(".") or punct.startswith(".."):
         return False
     tokens = before.split()
     if not tokens:
         return True
-    token = tokens[-1].lstrip("\"'([“‘").lower()
+    token = tokens[-1].lstrip("\"'([“‘")
+    if len(token) == 1 and token.isalpha() and token != "I":
+        return True  # initials: "J. K. Rowling", "Thomas A. Morris"; "World War I." ends a sentence
+    token = token.lower()
     if token in _ABBR or _DOTTED.fullmatch(token):
         return True
-    if len(token) == 1 and token.isalpha() and token not in ("a", "i"):
-        return True  # initials: "J. K. Rowling"
-    if token in _ABBR_BEFORE_DIGIT and after[:1].isdigit():
-        return True
+    if token in _ABBR_BEFORE_DIGIT and (after[:1].isdigit() or _ROMAN.match(after)):
+        return True  # "No. 5", "Vol. II"
     return False
 
 

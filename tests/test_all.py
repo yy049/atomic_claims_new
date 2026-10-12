@@ -35,6 +35,18 @@ class SegmentTest(unittest.TestCase):
             "It cost No. 5 Ltd. a lot.",
         ])
 
+    def test_ranks_and_middle_initials_do_not_end_a_sentence(self):
+        text = ("Alongside Maj. Gen. McClellan were Thomas A. Morris and Brig. Gen. Isaac Duval. "
+                "The soundtrack was composed by A. R. Rahman. It is on Greatest Hits Vol. II. "
+                "The treaty ended World War I. It was signed in 1919.")
+        self.assertEqual(split_sentences(text), [
+            "Alongside Maj. Gen. McClellan were Thomas A. Morris and Brig. Gen. Isaac Duval.",
+            "The soundtrack was composed by A. R. Rahman.",
+            "It is on Greatest Hits Vol. II.",
+            "The treaty ended World War I.",
+            "It was signed in 1919.",
+        ])
+
     def test_paragraphs_bullets_and_filler(self):
         text = "First point.\n\n* second point\n- third point. Fourth one.\n...\n"
         self.assertEqual(split_sentences(text),
