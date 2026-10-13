@@ -1145,7 +1145,7 @@ class GatesTest(unittest.TestCase):
 
         async def go():
             llm = GateLLM(["p1?", "p2?", "p3?"], hits)
-            gates, stats = self.gates(llm, table)
+            gates, stats = self.gates(llm, table, readings=True)
             record = await gates.label_item(self.item(
                 "answers", "background", "flips", "wrong", "unknown",
                 chosen="An answer [1].", reference_points=["r1?", "r2?", "r3?"]))
@@ -1199,7 +1199,7 @@ class GatesTest(unittest.TestCase):
     def test_rejected_readings_leave_one_open_question(self):
         async def go():
             llm = GateLLM(["Q?"], {"answers": [1]}, kind="list")
-            gates, stats = self.gates(llm, {("A", "answers"): (0.99, 0.99, 0.0)})
+            gates, stats = self.gates(llm, {("A", "answers"): (0.99, 0.99, 0.0)}, readings=True)
             return await gates.label_item(self.item("answers")), llm, stats
         record, llm, stats = asyncio.run(go())
         self.assertEqual((record["readings"], record["expression"]), ([], ""))
@@ -1207,10 +1207,10 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(llm.ask_inputs[0], "Question: Q?\nReadings: none")
         self.assertEqual((stats["readings.rejected"], stats["readings.kind.list"]), (3, 3))
 
-    def test_readings_can_be_switched_off(self):
+    def test_readings_are_off_unless_asked_for(self):
         async def go():
             llm = GateLLM(["Q?"], {"answers": [1]}, kind="fact")
-            gates, stats = self.gates(llm, {("A", "answers"): (0.99, 0.99, 0.0)}, readings=False)
+            gates, stats = self.gates(llm, {("A", "answers"): (0.99, 0.99, 0.0)})
             return await gates.label_item(self.item("answers")), llm, stats
         record, llm, stats = asyncio.run(go())
         # the documents are not asked what a name may stand for, here or in the reworded variants
@@ -1268,7 +1268,7 @@ class GatesTest(unittest.TestCase):
         record, calls = asyncio.run(go())
         self.assertEqual((record["claims"][0]["label"], record["variants"]), ("1", []))
         self.assertEqual((calls["paraphrase"], calls["readings"], calls["ask_points"],
-                          calls["answer_gate"]), (0, 1, 1, 1))
+                          calls["answer_gate"]), (0, 0, 1, 1))
 
 
 class LabelCliTest(unittest.TestCase):
@@ -1479,7 +1479,7 @@ class LabelCliTest(unittest.TestCase):
                 with open(os.path.join(out, name + ".with_readings"), encoding="utf-8") as f:
                     self.assertEqual(len(f.readlines()), 3, name)
             # the usual commands then label exactly these records again
-            code, text = self.run_cli(root, *full, "--set", "labeling.readings=false")
+            code, text = self.run_cli(root, *full)
             self.assertIn("已完成 1 题，待处理 2 题", text)
             with open(os.path.join(out, "stats.json"), encoding="utf-8") as f:
                 self.assertNotIn("llm_calls.readings", json.load(f)["run"])
@@ -1525,8 +1525,11 @@ class LabelCliTest(unittest.TestCase):
             # the gold claim and the claim of the positive response are one fact
             self.assertEqual([(f["pid"], f["level"], f["docs"], f["origins"]) for f in prose["pool"]],
                              [("p0", "1", [1], ["g0", "c0"])])
-            self.assertEqual((prose["audit"]["failed_sentences"], [c["label"] for c in prose["audit"]["claims"]],
-                              prose["given"]), ([], ["1"], {"chosen": ["p0"], "rejected": []}))
+            self.assertEqual((prose["audit"]["rounds"], [c["label"] for c in prose["audit"]["claims"]],
+                              prose["given"]), (1, ["1"], {"chosen": ["p0"], "rejected": []}))
+            # the sentence is the fact word for word, and the check found nothing against it
+            self.assertEqual((prose["sentences"][0]["check"], prose["pool"][0]["final"]),
+                             ({"parts": 1, "unsupported": 0, "contradicted": 0, "unsplit": 0, "uncited": 0}, "1"))
             # the list is put together without a model, from the item the supported claim is about
             self.assertEqual((listed["form"], listed["target"], listed["audit"],
                               [s["written_by"] for s in listed["sentences"]]), ("list", "Patuxet [2].", None, ["fact"]))
@@ -1538,11 +1541,13 @@ class LabelCliTest(unittest.TestCase):
             self.assertEqual((stats["all"]["pooled_coverage"]["chosen"]["all_records"],
                               stats["all"]["pooled_coverage"]["rejected"]["all_records"]), (1.0, 0.0))
             self.assertEqual((stats["asqa"]["check_supported"], stats["run"]["llm_calls.write_answer"]), (1.0, 1))
+            self.assertEqual(stats["asqa"]["facts_checked"]["certain"],
+                             {"passed": 1, "partial": 0, "failed": 0, "unchecked": 0})
             code, text = self.run_cli(root, "--targets")                    # nothing left to do
             self.assertIn("已完成 2 条，待处理 0 条", text)
 
             # changed templates are applied without a model
-            listed["sentences"][0]["hedged"] = True
+            listed["pool"][0]["level"] = "4"
             with open(os.path.join(root, "out", "targets.jsonl"), "w", encoding="utf-8") as f:
                 f.write(json.dumps(prose) + "\n" + json.dumps(listed) + "\n")
             code, text = self.run_cli(root, "--targets", "--render", "--set", "targets.hedge_mark=(not sure)")
@@ -1567,7 +1572,18 @@ class LabelCliTest(unittest.TestCase):
             with open(os.path.join(root, "out", "targets_stats.json"), encoding="utf-8") as f:
                 stats = json.load(f)["qampari"]
             self.assertEqual((stats["behaviour"], stats["vs_positive_response"]["dataset_refuses__ours_answer"],
-                              stats["dataset_refuses__certain_facts"]), ({"refuse": 1}, 1, 1))
+                              stats["dataset_refuses__facts"], stats["dataset_refuses__certain_facts"]),
+                             ({"refuse": 1}, 1, 1, 0))
+
+            # the check is what a rewrite needs: records written before it kept a verdict per
+            # fact are not mixed with new ones
+            prose["audit"] = {"failed_sentences": [], "behaviour": "answer", "claims": []}
+            with open(os.path.join(root, "out", "targets.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(prose) + "\n")
+            code, text = self.run_cli(root, "--targets")
+            self.assertEqual(code, 1)
+            code, text = self.run_cli(root, "--targets", "--render")
+            self.assertIn("1 条记录是按旧的核对方式写的", text)
 
     def test_responses_are_split_and_labelled_with_the_stored_ask_points(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1717,7 +1733,8 @@ class LabelCliTest(unittest.TestCase):
                 stats = json.load(f)["asqa"]
             self.assertEqual((stats["reference_sub_questions"], stats["reference_sub_questions_in_docs"],
                               stats["questions_with_reference_in_docs"]), (2.0, 1.0, 1))
-            self.assertEqual((stats["question_kinds"], stats["questions_with_readings"]), ({"fact": 1}, 0))
+            # the kind of a question is only told by the readings step, which is off
+            self.assertEqual((stats["question_kinds"], stats["questions_with_readings"]), ({"none": 1}, 0))
             self.assertEqual(stats["answer_gate_flip_rate_same_ask_point_count"], 0.0)
 
 
@@ -2011,97 +2028,165 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(targets.cite([fact(4), fact(3), fact(2), fact(1)], 3), [2, 3, 4])    # no more than the limit
         self.assertEqual(targets.cite([fact()], 3), [])
 
-    def writer(self, written, checked):
-        """A Writer whose model writes `written` and whose check labels the answer as `checked`."""
+    @staticmethod
+    def checked(*sentences, behaviour="answer"):
+        """The answer as the check labels it: per sentence (text, [(claim, label, supporting documents)])."""
+        return {"sentences": [{"idx": idx, "text": text, "status": "passed"} for idx, (text, _) in enumerate(sentences)],
+                "claims": [{"text": claim, "label": label, "sources": [idx], "fact": {"supporting_docs": list(docs)}}
+                           for idx, (_, claims) in enumerate(sentences) for claim, label, docs in claims],
+                "coverage": {"behaviour": behaviour}}
+
+    def written_target(self, gold, written, *rounds, chosen=None):
+        """The target a Writer makes of `gold` when its model writes `written` and the check
+        labels the answer as `rounds` say, one labelling per round."""
         cfg = load_config()
         cfg["nli"]["backend"] = "mock"
-        stats = {}
+        stats, seen, left = {}, [], list(rounds)
 
         class WriterLLM:
             async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
                 assert name == "write_answer", name
                 return {"sentences": written}
 
-        writer = targets.Writer(cfg, WriterLLM(), NLIService(cfg["nli"], stats), stats)
-
         async def label_response(pipeline, gates, record, side, labeling):
-            self.checked_text = record[side]
-            return checked
-
-        return writer, label_response
-
-    def test_a_sentence_the_check_does_not_support_is_replaced_by_its_facts(self):
-        gold = {"id": "r1", "dataset": "asqa", "question": "Who wrote and who covered Hallelujah?",
-                "ask_points": ["Who wrote Hallelujah?", "Who covered Hallelujah?", "Who produced Hallelujah?"],
-                "claims": [self.claim("g0", "Cohen wrote Hallelujah.", "1", [(1, True)]),
-                           self.claim("g1", "Hallelujah came out in 1984.", "1", [(2, True)]),
-                           self.claim("g2", "Cale covered Hallelujah in 1991.", "4", [(3, False)], hits=(2,))]}
-        written = [{"text": "Cohen wrote Hallelujah in 1984 in Montreal.", "facts": [1, 2]},
-                   {"text": "Cale covered Hallelujah in 1991.", "facts": [3]}]
-        checked = {"sentences": [{"idx": 0, "text": "Cohen wrote Hallelujah in 1984 in Montreal.", "status": "passed"},
-                                 {"idx": 1, "text": "Cale covered Hallelujah in 1991.", "status": "passed"}],
-                   "claims": [{"text": "Cohen wrote Hallelujah in 1984.", "label": "1", "sources": [0], "cited_support": True},
-                              {"text": "Cohen wrote Hallelujah in Montreal.", "label": "insufficient", "sources": [0], "cited_support": False},
-                              {"text": "Cale covered Hallelujah in 1991.", "label": "2", "sources": [1], "cited_support": True}],
-                   "coverage": {"behaviour": "partial"}}
-        writer, label_response = self.writer(written, checked)
+            seen.append(record[side])
+            return left.pop(0)
 
         async def go():
+            writer = targets.Writer(cfg, WriterLLM(), NLIService(cfg["nli"], stats), stats)
             original = targets.label_response
             targets.label_response = label_response
             try:
-                return await writer.target(gold, {"chosen": {"refusal": True, "claims": []}})
+                return await writer.target(gold, {"chosen": chosen or {"refusal": True, "claims": []}})
             finally:
                 targets.label_response = original
 
         target = asyncio.run(go())
-        # the check saw the answer with its citations and without the marks of the three levels
-        self.assertEqual(self.checked_text, "Cohen wrote Hallelujah in 1984 in Montreal [1][2]. "
-                                            "Cale covered Hallelujah in 1991 [3].")
+        self.assertFalse(left)                              # every round was asked for
+        return target, seen
+
+    GOLD = {"id": "r1", "dataset": "asqa", "question": "Who wrote and who covered Hallelujah?",
+            "ask_points": ["Who wrote Hallelujah?", "Who covered Hallelujah?", "Who produced Hallelujah?"]}
+
+    def test_a_sentence_the_check_does_not_support_is_replaced_by_its_facts_and_checked_again(self):
+        gold = {**self.GOLD, "claims": [self.claim("g0", "Cohen wrote Hallelujah.", "1", [(1, True)]),
+                                        self.claim("g1", "Hallelujah came out in 1984.", "1", [(2, True)]),
+                                        self.claim("g2", "Cale covered Hallelujah in 1991.", "4", [(3, False)], hits=(2,))]}
+        written = [{"text": "Cohen wrote Hallelujah in 1984 in Montreal.", "facts": [1, 2]},
+                   {"text": "Cale covered Hallelujah in 1991.", "facts": [3]}]
+        cale = ("Cale covered Hallelujah in 1991.", [("Cale covered Hallelujah in 1991.", "2", [3])])
+        first = self.checked(("Cohen wrote Hallelujah in 1984 in Montreal.",
+                              [("Cohen wrote Hallelujah in 1984.", "1", [1, 2]),
+                               ("Cohen wrote Hallelujah in Montreal.", "insufficient", [])]), cale)
+        second = self.checked(("Cohen wrote Hallelujah.", [("Cohen wrote Hallelujah.", "1", [1])]),
+                              ("Hallelujah came out in 1984.", [("Hallelujah came out in 1984.", "1", [2])]),
+                              cale, behaviour="partial")
+        target, seen = self.written_target(gold, written, first, second)
+        # the check sees the answer with its citations and without the marks of the three
+        # levels; the second round sees the facts that took the place of the sentence
+        self.assertEqual(seen, ["Cohen wrote Hallelujah in 1984 in Montreal [1][2]. Cale covered Hallelujah in 1991 [3].",
+                                "Cohen wrote Hallelujah [1]. Hallelujah came out in 1984 [2]. "
+                                "Cale covered Hallelujah in 1991 [3]."])
         self.assertEqual((target["behaviour"], target["points"], target["unanswered"]),
                          ("partial", ["covered", "uncertain", "unaddressed"], [3]))
         self.assertEqual([(s["text"], s["written_by"], s["hedged"], s["citations"]) for s in target["sentences"]],
                          [("Cohen wrote Hallelujah.", "fact", False, [1]),
                           ("Hallelujah came out in 1984.", "fact", False, [2]),
                           ("Cale covered Hallelujah in 1991.", "model", True, [3])])
-        self.assertEqual((target["replaced"], target["audit"]["failed_sentences"]), ({"unsupported": 1}, [0]))
+        # every sentence of the final answer carries what the last round found in it
+        self.assertEqual([targets.verdict(s["check"]) for s in target["sentences"]], ["passed"] * 3)
+        self.assertEqual((target["replaced"], target["audit"]["rounds"], target["audit"]["behaviour"],
+                          [(c["label"], c["sentences"], c["supporting_docs"]) for c in target["audit"]["claims"]]),
+                         ({"unsupported": 1}, 2, "partial", [("1", [0], [1]), ("1", [1], [2]), ("2", [2], [3])]))
         self.assertEqual(targets.render(target, load_config()["targets"]),
                          "Cohen wrote Hallelujah [1]. Hallelujah came out in 1984 [2]. "
                          "Cale covered Hallelujah in 1991 (uncertain) [3]. "
                          "No answer was found in the search results for: Who produced Hallelujah?")
 
-    def test_a_fact_the_check_does_not_support_stays_and_is_flagged(self):
-        gold = {"id": "r1", "dataset": "asqa", "question": "Who wrote Hallelujah?", "ask_points": ["Who wrote Hallelujah?"],
-                "claims": [self.claim("g0", "Cohen wrote Hallelujah.", "1", [(1, True)]),
-                           self.claim("g1", "Hallelujah came out in 1984.", "4", [(2, True)])]}
-        written = [{"text": "Cohen wrote Hallelujah.", "facts": [1]}, {"text": "Hallelujah came out in 1984.", "facts": [2]}]
-        checked = {"sentences": [{"idx": 0, "text": "Cohen wrote Hallelujah.", "status": "passed"},
-                                 {"idx": 1, "text": "Hallelujah came out in 1984.", "status": "passed"}],
-                   "claims": [{"text": "Cohen wrote Hallelujah.", "label": "1", "sources": [0], "cited_support": False},
-                              {"text": "Hallelujah came out in 1984.", "label": "insufficient", "sources": [1], "cited_support": False}],
-                   "coverage": {"behaviour": "answer"}}
-        writer, label_response = self.writer(written, checked)
+    def test_the_check_gives_every_fact_a_verdict(self):
+        self.assertEqual([targets.verdict(check) for check in (
+            None, "unsupported", {"parts": 0, "unsupported": 0, "contradicted": 0, "unsplit": 1},
+            {"parts": 2, "unsupported": 0, "contradicted": 0}, {"parts": 3, "unsupported": 1, "contradicted": 0},
+            {"parts": 2, "unsupported": 2, "contradicted": 0}, {"parts": 1, "unsupported": 1, "contradicted": 0},
+            {"parts": 3, "unsupported": 1, "contradicted": 1})],
+            [None, None, None, "passed", "partial", "failed", "failed", "failed"])
+        # what a verdict does to a certain and to an uncertain fact, under the three rules
+        table = {(rule, outcome): (targets.after_check("1", outcome, rule), targets.after_check("4", outcome, rule))
+                 for rule in ("graded", "strict", "keep") for outcome in ("passed", "partial", "failed", None)}
+        self.assertEqual({key: value for key, value in table.items() if value != ("1", "4")},
+                         {("graded", "partial"): ("4", "4"), ("graded", "failed"): ("4", None),
+                          ("strict", "partial"): ("4", None), ("strict", "failed"): ("4", None)})
 
-        async def go():
-            original = targets.label_response
-            targets.label_response = label_response
-            try:
-                return await writer.target(gold, {"chosen": {"refusal": True, "claims": []}})
-            finally:
-                targets.label_response = original
+    def test_a_fact_the_check_does_not_hold_goes_down_and_the_answer_follows(self):
+        gold = {**self.GOLD, "claims": [
+            self.claim("g0", "Cohen wrote Hallelujah in Montreal.", "1", [(1, True)]),
+            self.claim("g1", "Hallelujah came out in 1984 on Columbia.", "4", [(2, False)]),
+            self.claim("g2", "Cale covered Hallelujah in 1991.", "4", [(3, False)], hits=(2,)),
+            self.claim("g3", "Buckley covered Hallelujah in 1994.", "1", [(4, True)], hits=(2,)),
+            self.claim("g4", "Hallelujah has many verses.", "1", [(5, True)], hits=(3,))]}
+        texts = ["Cohen wrote Hallelujah in Montreal.", "Buckley covered Hallelujah in 1994.", "Hallelujah has many verses.",
+                 "Hallelujah came out in 1984 on Columbia.", "Cale covered Hallelujah in 1991."]
+        written = [{"text": text, "facts": [number]} for number, text in enumerate(texts, 1)]
+        checked = self.checked(
+            (texts[0], [("Cohen wrote Hallelujah.", "1", [1]), ("Hallelujah was written in Montreal.", "insufficient", [])]),
+            (texts[1], [("Buckley covered Hallelujah.", "1", [4]), ("The cover came out in 1994.", "4", [2])]),
+            (texts[2], [("Hallelujah has many verses.", "insufficient", [])]),
+            (texts[3], [("Hallelujah came out in 1984.", "4", [2]), ("Hallelujah came out on Columbia.", "insufficient", [])]),
+            (texts[4], [("Cale covered Hallelujah.", "3", []), ("The cover came out in 1991.", "1", [3])]))
+        target, seen = self.written_target(gold, written, checked)      # facts word for word: one round
+        state = [(s["text"], targets.verdict(s["check"]), s["hedged"], s["dropped"], s["citations"])
+                 for s in target["sentences"]]
+        self.assertEqual(state, [
+            (texts[0], "partial", True, False, [1]),        # certain, a part without support: uncertain
+            # every part has support, one of them only in a document the sentence did not cite
+            (texts[1], "passed", False, False, [2, 4]),
+            (texts[2], "failed", True, False, [5]),         # certain, nothing has support: one level down
+            (texts[3], "partial", True, False, [2]),        # uncertain already: stays
+            (texts[4], "failed", True, True, [3])])         # uncertain, a part contradicted: left out
+        self.assertEqual([(f["level"], f["final"]) for f in target["pool"]],
+                         [("1", "4"), ("1", "1"), ("1", "4"), ("4", "4"), ("4", None)])
+        self.assertEqual((target["points"], target["behaviour"], target["replaced"]),
+                         (["uncertain", "covered", "uncertain"], "answer", {"recited": 1}))
+        cfg = load_config()["targets"]
+        self.assertEqual(targets.render(target, cfg),
+                         "Cohen wrote Hallelujah in Montreal (uncertain) [1]. Buckley covered Hallelujah in 1994 [2][4]. "
+                         "Hallelujah has many verses (uncertain) [5]. Hallelujah came out in 1984 on Columbia (uncertain) [2].")
+        figures = targets.summarize([{**target, "dataset": "asqa", "given": {"chosen": ["p0", "p4"], "rejected": []},
+                                      "refused": {"chosen": False, "rejected": True},
+                                      "target": targets.render(target, cfg)}])["asqa"]
+        self.assertEqual(figures["facts_checked"], {
+            "certain": {"passed": 1, "partial": 1, "failed": 1, "unchecked": 0},
+            "uncertain": {"passed": 0, "partial": 1, "failed": 1, "unchecked": 0}})
+        self.assertEqual(figures["after_check"], {
+            "made_uncertain": 2, "left_out": 1, "records_losing_a_fact": 1, "records_left_without_facts": 0,
+            "sentences_with_an_uncited_claim": 0})
+        # the fact that was left out no longer counts as something a response could give
+        self.assertEqual((figures["facts"], figures["sentences"], figures["pooled_coverage"]["chosen"]["all_records"]),
+                         (4, 4, 0.25))
 
-        target = asyncio.run(go())
-        # both sentences are the facts word for word: there is nothing to put in their place
-        self.assertEqual([(s["text"], s["written_by"], s["check"]) for s in target["sentences"]],
-                         [("Cohen wrote Hallelujah.", "model", "citation"),
-                          ("Hallelujah came out in 1984.", "model", "unsupported")])
-        self.assertEqual((target["replaced"], target["audit"]["failed_sentences"]),
-                         ({"check_disagrees_on_fact": 2}, [0, 1]))
+        # the rule is applied from what the record keeps, without a model
+        strict = targets.settle_behaviour(json.loads(json.dumps(target)), {**cfg, "when_check_fails": "strict"})
+        self.assertEqual(([f["final"] for f in strict["pool"]], strict["points"], strict["behaviour"], strict["unanswered"]),
+                         (["4", "1", "4", None, None], ["uncertain", "covered", "uncertain"], "answer", []))
+        kept = targets.settle_behaviour(json.loads(json.dumps(target)), {**cfg, "when_check_fails": "keep"})
+        self.assertEqual(([f["final"] for f in kept["pool"]], [s["dropped"] for s in kept["sentences"]],
+                          [s["hedged"] for s in kept["sentences"]]),
+                         (["1", "1", "1", "4", "4"], [False] * 5, [False, False, False, True, True]))
+
+    def test_an_answer_whose_only_facts_fail_the_check_becomes_a_refusal(self):
+        gold = {**self.GOLD, "ask_points": ["Who wrote Hallelujah?"],
+                "claims": [self.claim("g0", "Cale wrote Hallelujah in 1991.", "4", [(3, False)])]}
+        written = [{"text": "Cale wrote Hallelujah in 1991.", "facts": [1]}]
+        checked = self.checked(("Cale wrote Hallelujah in 1991.", [("Cale wrote Hallelujah.", "insufficient", []),
+                                                                   ("Hallelujah was written in 1991.", "insufficient", [])]))
+        target, seen = self.written_target(gold, written, checked, chosen={"refusal": False, "claims": []})
+        self.assertEqual((target["points"], target["behaviour"], target["evidence_behaviour"],
+                          [s["dropped"] for s in target["sentences"]]), (["unaddressed"], "refuse", "refuse", [True]))
+        self.assertEqual(targets.render(target, load_config()["targets"]), load_config()["targets"]["refusal"])
         figures = targets.summarize([{**target, "dataset": "asqa", "given": {"chosen": [], "rejected": []},
-                                      "refused": {"chosen": True, "rejected": True},
-                                      "target": targets.render(target, load_config()["targets"])}])["asqa"]
-        self.assertEqual((figures["sentences_failing_check"], figures["failing_check_share"]),
-                         ({"citation": 1, "unsupported": 1}, {"certain": 1.0, "uncertain": 1.0}))
+                                      "refused": {"chosen": False, "rejected": True}, "target": ""}])["asqa"]
+        self.assertEqual((figures["records_with_facts"], figures["after_check"]["records_left_without_facts"],
+                          figures["vs_positive_response"]["dataset_answers__ours_refuse"]), (0, 1, 1))
 
     def test_pooled_coverage_counts_the_facts_a_response_gives(self):
         async def entails(premise, hypothesis):

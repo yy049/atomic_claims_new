@@ -186,7 +186,9 @@ bash scripts/run_job.sh label --per-dataset 0 --all-records --any-split \
 `--questions` 的文件每行一条带 `question` 字段的记录（或一行一个问题）；找不到的题写在
 `<输出目录>/eli5/questions_not_found.jsonl`。两个目录里都有的样本只取前一个目录的。
 
-1. **问点拆解**，分两步（`labeling.readings: false` 时跳过第一步，问点只来自问题本身）：
+1. **问点拆解**，分两步。第一步默认关掉（`labeling.readings: false`），问点只来自问题本身：
+   人工标注的 45 道被这一步拆开的题只有 4 道拆得合理（`annotation/readings_v5/`）。
+   要打开时加 `--set labeling.readings=true`。
    - 找歧义：Qwen 读"问题 + 检索文档"，判断问题类型（`kind`：列表 / 单个事实 / 解释），
      并找出问题里的某个名称（`expression`）在文档中是否对应多个不同对象（`readings`，
      比如同名的两部电影）。程序再过滤一遍：列表类问题不要对象；名称必须出自问题原文；
@@ -216,13 +218,16 @@ bash scripts/run_job.sh label --per-dataset 0 --all-records --any-split \
 数据自带的"回答 / 拒答"是否一致等；`questions` 是记录数，`distinct_questions` 是不同的问题数）、
 `errors.jsonl`（本次运行失败的记录和原因）。重新运行会跳过已完成的记录。
 
-要把"找歧义"这一步关掉、又不想整个重跑时：先去掉用到这一步的记录（问题本身或换问法时拆出过
+一个目录是开着"找歧义"标的、又不想整个重跑时：先去掉用到这一步的记录（问题本身或换问法时拆出过
 对象的，试点里约一成），再用原来的命令续跑，就只重标这些记录。不要在标注作业还在写文件时执行。
 
 ```bash
 python -m atomic.label --forget-readings --output-dir outputs_label_full      # 原文件保留为 *.with_readings
-bash scripts/run_job.sh label --per-dataset 0 --all-records --set labeling.readings=false --output-dir outputs_label_full
+bash scripts/run_job.sh label --per-dataset 0 --all-records --output-dir outputs_label_full
 ```
+
+想看关掉前后的差别，就先把目录复制一份，在副本上做这两步（以及 `--responses`、`--targets`），
+原目录留作对照。
 
 标签规则改了以后不用重跑模型，按存下来的各关结果重新贴标签即可（`labels.jsonl` 和
 `responses.jsonl` 都会处理，运行时写下的文件保留为 `.bak`）：
@@ -280,27 +285,49 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
    事实不能写进同一句。混写的句子直接用事实原文。模型没有标出的事实，先用 NLI 看已写的句子
    是否已经说了它（说了就记在那一句的 `also` 里，不再重复），没说的才用事实原文补上。
    列表题不用模型，按条目拼。
-4. **核对**（`targets.audit`）：把写好的回答像模型回答一样拆成陈述、过三关。模型改写过的句子里
-   有没证据的陈述，或者引用的文档不支持它，就把这一句换回它所依据的事实原文。句子本身就是
-   事实原文而核对不过的（流水线两次判断不一致），保留原句，在 `sentences[].check` 里标出原因
-   （`unsupported` 陈述没有证据 / `citation` 有证据但不在所引的文档里）。
-5. **成文**：每句后面是支持它的文档编号（尽量少：优先选能同时支持多条事实的文档）；
+4. **核对**（`targets.audit`）：把写好的回答像模型回答一样拆成陈述，每条陈述对这条记录的 5 篇
+   文档过三关。
+   - 模型改写过的句子里只要有一条陈述没证据（或者这句拆不出来），就把这一句换回它所依据的
+     事实原文，然后**整篇再核对一遍**，直到剩下的每一句要么是模型写的且全部陈述有证据，
+     要么是某条事实的原文。所以最终文本里每一句都按它现在的样子核对过。
+   - 一句话就是一条事实的原文时，核对结果就是这条事实的结论：拆出的几部分都有证据 = 通过；
+     有的部分有、有的没有 = 部分不过；全都没有，或者有一部分被文档反驳 = 全部不过。
+     每句记下 `check`：`parts` 拆成几条、`unsupported` 没证据的条数、`contradicted` 被反驳的条数、
+     `unsplit` 没拆出来的句段数。
+   - 陈述有证据、但证据不在这句话引用的文档里，不算事实的问题：把核对时找到的那篇文档补进
+     引用（仍不超过 `targets.max_citations`；补不进去的记在 `check.uncited`）。
+   - 只看有没有证据，不看答没答题：核对时判成 ② 的不算不过。列表题不经过这一步。
+5. **核对之后怎么处理**（`targets.when_check_fails`，不用模型，可以用 `--render` 重新生成）：
+   - `graded`（默认）：部分不过的事实最多写成不确定；全部不过的降一级（确定 → 不确定 → 不写）。
+   - `strict`：只要有一部分不过就降一级。`keep`：不处理，只记录。
+
+   每条事实处理后的级别记在 `pool[].final`（`1` / `4` / `null` = 不写），原来的标签仍在
+   `pool[].level`。去掉事实以后重新数问点：某个问点没有事实了，记录就可能从"回答"变成
+   "部分回答"或"拒答"；被去掉的事实也不再计入覆盖度的分母。
+6. **成文**：每句后面是支持它的文档编号（尽量少：优先选能同时支持多条事实的文档）；
    不确定的句子 / 条目加 `(uncertain)`；部分回答在末尾为每个没有答案的问点加一句
    `No answer was found in the search results for: <问点>`；拒答用 Trust-Align 的原句，
    问点不止一个时同样逐个列出。这三种固定写法在配置的 `targets` 一节，评测时可以原样去掉。
 
-输出 `targets.jsonl`（每条记录一行：`pool`、`behaviour`、`sentences`（每句用了哪些事实、顺带说了
-哪些事实 `also`、是谁写的、是否不确定、引用、核对是否不过 `check`）、`audit`（核对时拆出的陈述和标签）、`target`（最终文本）、`given`（正例 / 负例
+输出 `targets.jsonl`（每条记录一行：`pool`（每条事实的标签级别 `level` 和核对后的级别 `final`）、
+`behaviour`、`sentences`（每句用了哪些事实、顺带说了哪些事实 `also`、是谁写的、是否不确定 `hedged`、
+引用、核对结果 `check`、是否因核对而不写 `dropped`）、`audit`（最后一轮核对拆出的陈述、标签、
+属于哪一句、哪些文档支持它，以及核对了几轮 `rounds`）、`target`（最终文本）、`given`（正例 / 负例
 回答各给出了 `pool` 里的哪几条））和 `targets_stats.json`。后者里的 `pooled_coverage` 是问点内部的
 覆盖度：文档能回答的事实里，一个回答给出了多少；`vs_positive_response` 是只看证据时我们的
 "回答 / 拒答"与数据集自带决定的对照（不受 `when_dataset_refuses` 影响，记录里对应
 `evidence_behaviour`；`behaviour` 是按开关定下来的最终行为）；`replaced` 是写和核对两步里各种情况的次数
 （`left_out` 模型漏掉、用原文补上的事实，`restated` 已有句子说过、没有重复的事实，`mixed` 混写，
-`unsupported` 改写的句子核对不过、换回原文，`check_disagrees_on_fact` 原文句子核对不过、保留）；
-`sentences_failing_check` 和 `failing_check_share` 是最终文本里核对不过的句子数，以及它们在确定 /
-不确定的句子里各占多少；`check_supported` 是核对时有证据支持的陈述占比。
+`unsupported` 改写的句子核对不过、换回原文，`recited` 补了引用的句子）；
+`facts_checked` 是原文照写的事实按标签级别（确定 / 不确定）和核对结论（通过 / 部分不过 / 全部不过 /
+没核对成）的条数；`after_check` 是处理的结果（`made_uncertain` 确定改成不确定、`left_out` 不写的事实数，
+`records_losing_a_fact` 少了事实的记录数，`records_left_without_facts` 因此一条事实都不剩的记录数，
+`sentences_with_an_uncited_claim` 引用补不全的句子数）；`check_supported` 是最后一轮核对里有证据
+支持的陈述占比。`facts`、`sentences`、`uncertain_facts` 等都按处理之后留下来的算。
 
-改了写回答的提示词或合并规则后要重写：先把原来的 `targets.jsonl` 改名（`--targets` 会跳过已有的记录）。
+改了写回答的提示词、合并规则或核对方式后要重写：先把原来的 `targets.jsonl` 和 `targets_stats.json`
+改名（`--targets` 会跳过已有的记录）。文件里有按旧的核对方式写的记录时，`--targets` 会直接报错
+提醒改名，不会把两种写法混在一个文件里。
 
 ### 人工盲标与评分
 

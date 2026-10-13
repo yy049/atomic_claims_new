@@ -75,7 +75,8 @@ labeling:                         # 第二阶段：三关判定（atomic.label�
   perturbations: 2                # 稳定关：换问法并打乱证据顺序的次数；0=不做稳定关
   gray_zone: [0.3, 0.7]           # NLI 蕴含分数落在此区间，视为"支持得不明确"
   contradiction_threshold: 0.5    # NLI 矛盾分数达到此值时，交给 Qwen 确认是否真的矛盾
-  readings: true                  # 问点拆解时是否先找"同一名称在文档里指几个不同对象"；false=问点只来自问题本身
+  readings: false                 # 问点拆解时是否先找"同一名称在文档里指几个不同对象"；false=问点只来自问题本身。
+                                  # 人工标注 45 道被拆的题只有 4 道合理（annotation/readings_v5），所以默认关掉
   max_ask_points: 6
   max_claims: 40                  # 每题最多标注多少条陈述（QAMPARI 个别问题有上百条）
   list_item_words: 8              # QAMPARI 的回答只有一项时，不超过这么多词才当作"列表项"，否则按普通句子拆
@@ -87,9 +88,13 @@ targets:                          # 阶段 4：由带标签的陈述写三档目
   max_citations: 3                # 每句最多引用几篇文档
   merge_overlap: 0.5              # 两条陈述里较短那条的实词有这么大比例也出现在另一条里，才用 NLI 比较：
                                   # 互相蕴含的并成一条；单向蕴含的只留说得多的那条（不会为留不确定的而丢掉确定的）
-  audit: true                     # 写完后把目标回答再拆成陈述过一遍三关：模型改写过的句子不过关就换回原陈述；
-                                  # 本身就是原陈述的句子不过关则保留，并在记录里标出（sentences[].check）
-  # 以下两项决定"回答 / 部分回答 / 拒答"，改了以后同样用 --targets --render 重新生成，不用再跑模型
+  audit: true                     # 写完后把目标回答再拆成陈述过一遍三关：模型改写过的句子不过关就换回事实原文，
+                                  # 再核对一遍，直到每一句都核对过；每句记下核对结果（sentences[].check）
+  # 以下三项改了以后用 --targets --render 重新生成，不用再跑模型
+  when_check_fails: graded        # 一条事实（原文照写的句子）核对时拆成几部分，有的部分没有证据时怎么办：
+                                  # graded=部分没证据的最多写成不确定；全部没证据或有一部分被文档反驳的降一级
+                                  #        （确定 → 不确定 → 不写）
+                                  # strict=只要有一部分没证据就降一级 | keep=不处理，只记录
   when_dataset_refuses: evidence  # 数据集正例是拒答、而我们找到了可写的事实时：evidence=照证据回答 |
                                   # certain=至少有一条 ① 才回答 | follow=跟着数据集拒答
   readings_as_alternatives: true  # 问点是同一名称的几种理解（readings）时，答出其中一种就算回答，

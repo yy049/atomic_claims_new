@@ -17,22 +17,32 @@ Needs the labels.jsonl and responses.jsonl of that directory. For every record:
            a fact it does not list is added in its own words, unless a written sentence
            already says it. A list answer is put together without a model
   check    the written answer is split into claims and labelled like any response
-           (atomic/responses.py); a sentence the model worded itself that has a claim the
+           (atomic/responses.py). A sentence the model worded itself that has a claim the
            documents do not support is replaced by the facts it was written from, word for
-           word. A sentence that is a fact word for word stays and is flagged (`check`)
+           word, and the answer is checked again, until every sentence left is either a
+           sentence of the model that holds or one fact in its own words. Such a fact gets
+           a verdict from the claims it was split into: passed, partial (some of its parts
+           have no support) or failed (none has, or a document contradicts one). A claim
+           that has support, but in none of the documents its sentence cites, is not held
+           against the fact: the sentence cites that document as well
+  settle   `targets.when_check_fails` says what a verdict does to a fact: by default a
+           partial fact is written as uncertain at most, a failed one goes down one level
+           (certain -> uncertain -> left out). The ask-points are counted again from the
+           facts that are left
   render   citations, the mark on uncertain facts, a sentence per unanswered ask-point, the
            refusal. The templates are in the config (`targets`), and a record keeps
-           everything they need:
+           everything they and the switches need (the pool as it was labelled, the
+           sentences with what the check found):
                python -m atomic.label --targets --render --output-dir DIR
-           applies changed templates without calling a model.
+           applies changed templates and switches without calling a model.
 
 Each record also says which pool facts the positive and the negative response give
 (`given`): that share is the coverage of a response inside the ask-points.
 
 Outputs in <output-dir>:
   targets.jsonl         one line per record (append-only)
-  targets_stats.json    behaviour against the dataset's own decision, pool sizes, sentences
-                        replaced or flagged by the check, pooled coverage of the responses
+  targets_stats.json    behaviour against the dataset's own decision, pool sizes, what the
+                        check found and changed, pooled coverage of the responses
   targets_errors.jsonl  records that failed in this run
 """
 import asyncio
@@ -51,6 +61,8 @@ from .pipeline import Pipeline
 from .responses import label_response, strip_citations
 
 WRITABLE = ("1", "4")           # "1" is written as it is, "4" with the mark for uncertain facts
+UNSUPPORTED = ("3", "insufficient")
+VERDICTS = ("passed", "partial", "failed", "unchecked")
 LIST_DATASETS = ("qampari",)    # their answers are lists of items, not sentences
 SIDES = ("chosen", "rejected")
 
@@ -186,10 +198,11 @@ def cite(facts, limit):
 
 def _sentence(text, facts, written_by, limit, also=()):
     """`also`: facts the sentence says without the model having listed them. They do not
-    choose the citations; `check` is set later, when the check does not hold the sentence."""
+    choose the citations. `check` is what the check found in the sentence; `hedged` and
+    `dropped` are set again by `apply_check`."""
     return {"text": text, "facts": [fact["pid"] for fact in facts], "also": list(also),
             "written_by": written_by, "hedged": all(fact["level"] == "4" for fact in facts),
-            "citations": cite(facts, limit), "check": None}
+            "citations": cite(facts, limit), "check": None, "dropped": False}
 
 
 def _written_text(entry):
@@ -304,6 +317,8 @@ def render(target, templates, marks=True):
         return " ".join([templates["refusal"]] + gaps)
     parts = []
     for sentence in target["sentences"]:
+        if sentence.get("dropped"):
+            continue
         part = _body(sentence)
         if marks and sentence["hedged"]:
             part += " " + templates["hedge_mark"]
@@ -316,11 +331,103 @@ def render(target, templates, marks=True):
 
 # ------------------------------------------------------------------ check (models)
 
+def is_fact(sentence, by_pid):
+    """Is the sentence one fact in the fact's own words? What the check finds in such a
+    sentence, it finds about the fact."""
+    return (len(sentence["facts"]) == 1 and not sentence.get("also")
+            and normalize(sentence["text"]) == normalize(by_pid[sentence["facts"][0]]["text"]))
+
+
+def tally(found):
+    """What the check found in one sentence: the claims it was split into (`parts`), how
+    many of them have no support, how many a document contradicts, and how many of its
+    units could not be split at all."""
+    labels = [claim["label"] for claim in found["claims"]]
+    return {"parts": len(labels), "unsupported": sum(label in UNSUPPORTED for label in labels),
+            "contradicted": labels.count("3"), "unsplit": found["unsplit"]}
+
+
+def holds(check):
+    """A sentence the model worded stays when all of it was split and every claim has support."""
+    return check["parts"] > 0 and not check["unsupported"] and not check["unsplit"]
+
+
+def verdict(check):
+    """The check on a fact: "passed", "partial" (some of its parts have no support),
+    "failed" (none has, or a document contradicts one), None when it was not checked."""
+    if not isinstance(check, dict) or not check["parts"]:
+        return None
+    if not check["unsupported"]:
+        return "passed"
+    if check["contradicted"] or check["unsupported"] >= check["parts"]:
+        return "failed"
+    return "partial"
+
+
+def after_check(level, outcome, rule):
+    """The level a fact is written at after the check, None when it is left out.
+
+    graded   partial: uncertain at most; failed: one level down ("1" -> "4" -> out)
+    strict   partial or failed: one level down
+    keep     the check changes nothing"""
+    down = {"1": "4", "4": None}
+    if rule == "keep" or outcome not in ("partial", "failed"):
+        return level
+    if outcome == "partial" and rule == "graded":
+        return "4"
+    return down[level]
+
+
+def apply_check(target, rule):
+    """Set, from what the check found, the level every fact is written at (`final`; None =
+    left out) and with it `hedged` and `dropped` of every sentence. Only a sentence that is
+    one fact in its own words carries a verdict on a fact: a sentence the model worded is
+    in the answer because all its claims have support."""
+    by_pid = {fact["pid"]: fact for fact in target["pool"]}
+    for fact in target["pool"]:
+        fact["final"] = fact["level"]
+    for sentence in target["sentences"]:
+        if is_fact(sentence, by_pid):
+            fact = by_pid[sentence["facts"][0]]
+            fact["final"] = after_check(fact["level"], verdict(sentence.get("check")), rule)
+    for sentence in target["sentences"]:
+        levels = [by_pid[pid]["final"] for pid in sentence["facts"]]
+        sentence["dropped"] = not any(levels)
+        sentence["hedged"] = all(level == "4" for level in levels if level)
+    return target
+
+
+def written_facts(target):
+    """The facts of a target that are written, each at the level it is written at."""
+    return [{**fact, "level": fact.get("final", fact["level"])} for fact in target["pool"]
+            if fact.get("final", fact["level"])]
+
+
+def recite(sentence, claims, limit):
+    """Cite the documents the check found for the claims of a sentence that none of its
+    citations supports, as far as `limit` allows. Returns how many claims are still
+    without a cited document that supports them."""
+    def uncited():
+        return [claim for claim in claims if claim["label"] not in UNSUPPORTED
+                and not set(sentence["citations"]) & set(claim["fact"]["supporting_docs"])]
+
+    open_claims = uncited()
+    while open_claims and len(sentence["citations"]) < limit:
+        docs = collections.Counter(doc for claim in open_claims
+                                   for doc in claim["fact"]["supporting_docs"])
+        if not docs:
+            break
+        best = max(docs, key=lambda doc: (docs[doc], -doc))
+        sentence["citations"] = sorted(sentence["citations"] + [best])
+        open_claims = uncited()
+    return len(open_claims)
+
+
 async def audit(pipeline, gates, gold, target, templates, labeling):
-    """Label the written answer like a response. Returns (the labelled side, {index of a
-    sentence that did not hold: why}): "unsupported" for a claim without support or a
-    sentence that could not be split, "citation" when the documents support every claim
-    but the cited ones do not."""
+    """Label the written answer like a response. Returns (the labelled side, for every
+    sentence of the target {"claims": the claims it was split into, "unsplit": how many
+    of its units could not be split}). Every claim gets `sentences`, the indexes of the
+    sentences it comes from."""
     text = render({**target, "behaviour": "answer"}, templates, marks=False)
     side = await label_response(pipeline, gates, {**gold, "target": text}, "target", labeling)
     clean = strip_citations(text)[0]
@@ -336,15 +443,15 @@ async def audit(pipeline, gates, gold, target, templates, labeling):
         at = cursor if at < 0 else at
         owner[unit["idx"]] = max((i for i, start in enumerate(starts) if start <= at), default=0)
         cursor = at + 1
-    failed = {owner[unit["idx"]]: "unsupported" for unit in side["sentences"]
-              if unit["status"] not in ("passed", "warning")}
+    found = [{"claims": [], "unsplit": 0} for _ in target["sentences"]]
+    for unit in side["sentences"]:
+        if found and unit["status"] not in ("passed", "warning"):
+            found[owner[unit["idx"]]]["unsplit"] += 1
     for claim in side["claims"]:
-        if claim["label"] in ("3", "insufficient"):
-            failed.update({owner[idx]: "unsupported" for idx in claim["sources"]})
-        elif claim["cited_support"] is False:
-            for idx in claim["sources"]:
-                failed.setdefault(owner[idx], "citation")
-    return side, dict(sorted(failed.items()))
+        claim["sentences"] = sorted({owner[idx] for idx in claim["sources"]})
+        for index in claim["sentences"]:
+            found[index]["claims"].append(claim)
+    return side, found
 
 
 async def given_by(side, pool, form, entails):
@@ -398,15 +505,11 @@ class Writer:
         else:
             facts = await merge_same(prose_facts(sourced), self.entails, self.cfg["merge_overlap"])
             pool = number_facts(facts, self.cfg["max_facts"])
-        plan = coverage(gold["ask_points"], [{"label": fact["level"], "hits": fact["hits"]}
-                                             for fact in pool])
         refuses = bool((response.get("chosen") or {}).get("refusal"))
         target = {
             "form": form, "ask_points": gold["ask_points"], "readings": gold.get("readings") or [],
-            "pool": pool, "points": plan["points"], "chosen_refuses": refuses,
-            "sentences": [], "replaced": {}, "audit": None,
+            "pool": pool, "chosen_refuses": refuses, "sentences": [], "replaced": {}, "audit": None,
         }
-        settle_behaviour(target, self.cfg)
         if form == "list":
             target["sentences"] = [_sentence(fact["text"], [fact], "fact", limit) for fact in pool]
         elif pool:
@@ -414,43 +517,58 @@ class Writer:
             target["sentences"], counts = settle(
                 written, pool, limit, await restated(written, pool, self.entails))
             if self.cfg["audit"]:
-                side, failed = await audit(self.pipeline, self.gates, gold, target,
-                                           self.cfg, self.labeling)
-                by_pid = {fact["pid"]: fact for fact in pool}
-                kept = []
-                for index, sentence in enumerate(target["sentences"]):
-                    own = [by_pid[pid] for pid in sentence["facts"] + sentence["also"]]
-                    if index in failed and not _word_for_word(sentence, own):
-                        counts["unsupported"] += 1
-                        kept += [_sentence(fact["text"], [fact], "fact", limit) for fact in own]
-                    else:                       # the fact itself fails: nothing to fall back on
-                        if index in failed:
-                            counts["check_disagrees_on_fact"] += 1
-                            sentence["check"] = failed[index]
-                        kept.append(sentence)
-                target["sentences"] = kept
-                target["audit"] = {
-                    "failed_sentences": sorted(failed), "behaviour": side["coverage"]["behaviour"],
-                    "claims": [{"text": claim["text"], "label": claim["label"],
-                                "sources": claim["sources"], "cited_support": claim["cited_support"]}
-                               for claim in side["claims"]]}
+                await self._check(gold, target, counts)
             target["replaced"] = {name: n for name, n in counts.items() if n}
+        settle_behaviour(target, self.cfg)
         self._count(f"target.{target['behaviour']}")
         return target
 
-
-def _word_for_word(sentence, facts):
-    return len(facts) == 1 and normalize(sentence["text"]) == normalize(facts[0]["text"])
+    async def _check(self, gold, target, counts):
+        """Check the written answer until every sentence in it has been checked as it
+        stands: a sentence of the model that does not hold gives way to its facts, word for
+        word, and those are sentences the next round checks. Then every sentence keeps what
+        the check found in it, and cites the documents the check found for its claims."""
+        by_pid = {fact["pid"]: fact for fact in target["pool"]}
+        limit, rounds = self.cfg["max_citations"], 0
+        while True:
+            rounds += 1
+            side, found = await audit(self.pipeline, self.gates, gold, target, self.cfg, self.labeling)
+            checks = [tally(entry) for entry in found]
+            failing = {index for index, sentence in enumerate(target["sentences"])
+                       if not is_fact(sentence, by_pid) and not holds(checks[index])}
+            if not failing:
+                break
+            counts["unsupported"] += len(failing)
+            target["sentences"] = [
+                new for index, sentence in enumerate(target["sentences"])
+                for new in ([_sentence(by_pid[pid]["text"], [by_pid[pid]], "fact", limit)
+                             for pid in sentence["facts"] + sentence["also"]]
+                            if index in failing else [sentence])]
+        for sentence, entry, check in zip(target["sentences"], found, checks):
+            cited = sentence["citations"]
+            check["uncited"] = recite(sentence, entry["claims"], limit)
+            counts["recited"] += sentence["citations"] != cited
+            sentence["check"] = check
+        target["audit"] = {
+            "rounds": rounds, "behaviour": side["coverage"]["behaviour"],
+            "claims": [{"text": claim["text"], "label": claim["label"], "sentences": claim["sentences"],
+                        "supporting_docs": claim["fact"]["supporting_docs"]}
+                       for claim in side["claims"]]}
 
 
 def settle_behaviour(target, cfg):
-    """Set the behaviour of a target under the current config, next to the one the evidence
-    alone gives. The sentences are written for every record with facts, so a change of the
-    switches needs no model."""
+    """Set what depends on the config alone: the level every fact is written at after the
+    check, the state of the ask-points under the facts that are left, and the behaviour,
+    next to the one the evidence alone gives. The sentences are written for every record
+    with facts, so a change of the switches needs no model."""
+    apply_check(target, cfg.get("when_check_fails", "graded"))
+    pool = written_facts(target)
+    target["points"] = coverage(target["ask_points"], [{"label": fact["level"], "hits": fact["hits"]}
+                                                       for fact in pool])["points"]
     readings = target.get("readings") or []
-    target["evidence_behaviour"], _ = decide(target["points"], readings, False, target["pool"], cfg)
+    target["evidence_behaviour"], _ = decide(target["points"], readings, False, pool, cfg)
     target["behaviour"], target["unanswered"] = decide(
-        target["points"], readings, target["chosen_refuses"], target["pool"], cfg)
+        target["points"], readings, target["chosen_refuses"], pool, cfg)
     return target
 
 
@@ -468,20 +586,31 @@ def summarize(records):
         rows = [r for r in records if dataset in ("all", r["dataset"])]
         if not rows:
             continue
-        facts = [fact for r in rows for fact in r["pool"]]
-        sentences = [s for r in rows for s in r["sentences"]]
+        pools = [written_facts(r) for r in rows]            # what is left after the check
+        facts = [fact for pool in pools for fact in pool]
+        sentences = [s for r in rows for s in r["sentences"] if not s.get("dropped")]
         origin = collections.Counter(
             "+".join(sorted({{"g": "gold", "c": "chosen", "r": "rejected"}[o[0]] for o in fact["origins"]}))
             for fact in facts)
         table = collections.Counter(       # the evidence alone, whatever when_dataset_refuses says
             ("refuses" if r["chosen_refuses"] else "answers", r.get("evidence_behaviour") or r["behaviour"])
             for r in rows)
-        with_pool = [r for r in rows if r["pool"]]
+        with_pool = [(r, pool) for r, pool in zip(rows, pools) if pool]
         audited = collections.Counter(claim["label"] for r in rows if r.get("audit")
                                       for claim in r["audit"]["claims"])
-        replaced = collections.Counter()
+        replaced, verdicts = collections.Counter(), collections.Counter()
         for r in rows:
             replaced.update(r.get("replaced") or {})
+            by_pid = {fact["pid"]: fact for fact in r["pool"]}
+            for s in r["sentences"]:
+                if isinstance(s.get("check"), dict) and is_fact(s, by_pid):
+                    level = "certain" if by_pid[s["facts"][0]]["level"] == "1" else "uncertain"
+                    verdicts[(level, verdict(s["check"]) or "unchecked")] += 1
+        lost = [sum(1 for fact in r["pool"] if fact.get("final", fact["level"]) is None) for r in rows]
+
+        def share_given(side, answers_only):
+            return _mean([len({fact["pid"] for fact in pool} & set(r["given"][side])) / len(pool)
+                          for r, pool in with_pool if not (answers_only and r["refused"][side])])
         figures = {
             "records": len(rows),
             "behaviour": dict(collections.Counter(r["behaviour"] for r in rows)),
@@ -492,33 +621,39 @@ def summarize(records):
             # ask-points split by the readings of a name are the less reliable ones
             "partial_with_readings": sum(1 for r in rows if r["behaviour"] == "partial" and r.get("readings")),
             # the dataset refuses, the evidence answers: all of them, and those with a certain fact
-            "dataset_refuses__facts": sum(1 for r in rows if r["chosen_refuses"] and r["pool"]),
+            "dataset_refuses__facts": sum(1 for r, _ in with_pool if r["chosen_refuses"]),
             "dataset_refuses__certain_facts": sum(
-                1 for r in rows if r["chosen_refuses"] and any(f["level"] == "1" for f in r["pool"])),
+                1 for r, pool in with_pool if r["chosen_refuses"] and any(f["level"] == "1" for f in pool)),
             "records_with_facts": len(with_pool),
             "facts": len(facts),
-            "facts_per_record_with_facts": _mean([len(r["pool"]) for r in with_pool]),
+            "facts_per_record_with_facts": _mean([len(pool) for _, pool in with_pool]),
             "uncertain_facts": _mean([fact["level"] == "4" for fact in facts]),
             "fact_origins": dict(origin),
             "sentences": len(sentences),
             "sentences_written_by_model": sum(s["written_by"] == "model" for s in sentences),
             "sentences_hedged": _mean([s["hedged"] for s in sentences]),
             "replaced": dict(replaced),
-            # sentences that are a fact word for word and did not hold in the check
-            "sentences_failing_check": dict(collections.Counter(
-                s["check"] for s in sentences if s.get("check"))),
-            "failing_check_share": {
-                name: _mean([bool(s.get("check")) for s in sentences if s["hedged"] == hedged])
-                for name, hedged in (("certain", False), ("uncertain", True))},
             "target_words": _mean([len(r["target"].split()) for r in rows if r["behaviour"] != "refuse"]),
             # of the facts the documents can answer with, the share a response gives
             "pooled_coverage": {
-                side: {"all_records": _mean([len(r["given"][side]) / len(r["pool"]) for r in with_pool]),
-                       "answers_only": _mean([len(r["given"][side]) / len(r["pool"]) for r in with_pool
-                                              if not r["refused"][side]])}
+                side: {"all_records": share_given(side, False), "answers_only": share_given(side, True)}
                 for side in SIDES},
         }
         if audited:
+            # facts that are in the answer in their own words, by the level of their label
+            # and by what the check found; then what targets.when_check_fails made of it
+            figures["facts_checked"] = {
+                level: {outcome: verdicts[(level, outcome)] for outcome in VERDICTS}
+                for level in ("certain", "uncertain")}
+            figures["after_check"] = {
+                "made_uncertain": sum(1 for r in rows for fact in r["pool"]
+                                      if (fact["level"], fact.get("final")) == ("1", "4")),
+                "left_out": sum(lost),
+                "records_losing_a_fact": sum(1 for n in lost if n),
+                "records_left_without_facts": sum(1 for r, pool in zip(rows, pools) if r["pool"] and not pool),
+                "sentences_with_an_uncited_claim": sum(
+                    1 for s in sentences if isinstance(s.get("check"), dict) and s["check"].get("uncited")),
+            }
             figures["check_labels"] = {label: audited[label] for label in LABELS}
             figures["check_supported"] = round(
                 (audited["1"] + audited["2"] + audited["4"]) / sum(audited.values()), 4)
@@ -540,6 +675,11 @@ def _write_stats(output_dir, records, run=None):
     return summary
 
 
+def _before_verdicts(record):
+    """Written before the check kept a verdict per fact."""
+    return isinstance(record.get("audit"), dict) and "rounds" not in record["audit"]
+
+
 def rerender(cfg, output_dir):
     """Apply the current templates to the targets of a finished run; no model needed."""
     from .label import read_records
@@ -555,6 +695,10 @@ def rerender(cfg, output_dir):
         text = render(record, cfg["targets"])
         changed += text != record["target"]
         record["target"] = text
+    old = sum(1 for record in records if _before_verdicts(record))
+    if old:
+        print(f"注意：{old} 条记录是按旧的核对方式写的，里面没有每条事实的核对结果，"
+              f"targets.when_check_fails 对它们不起作用（要用新的核对方式，改名后重跑 --targets）。")
     try:
         if not os.path.exists(path + ".bak"):       # keep what the run itself wrote
             os.replace(path, path + ".bak")
@@ -581,6 +725,11 @@ async def run(cfg, output_dir):
         return 1
     out_path = os.path.join(output_dir, "targets.jsonl")
     done = read_records(out_path)
+    old = sum(1 for record in done.values() if _before_verdicts(record))
+    if old:                                     # two ways of checking would end up in one file
+        print(f"{out_path} 里有 {old} 条记录是按旧的核对方式写的。先把 targets.jsonl 和 "
+              f"targets_stats.json 改名（留作对比），再重跑这条命令。", file=sys.stderr)
+        return 1
     todo = [key for key in ready if key not in done]
     print(f"{len(ready)} 条记录（另有 {len(gold) - len(ready)} 条还没有回答侧的标注），"
           f"已完成 {len(ready) - len(todo)} 条，待处理 {len(todo)} 条")
