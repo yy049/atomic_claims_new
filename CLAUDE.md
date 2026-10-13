@@ -1,0 +1,107 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Research code for a paper on trustworthy RAG (positioned against Trust-Align). Two stages share one package, `atomic/`:
+
+- **Stage 1** (`python -m atomic.run`): split the gold answers of ASQA / ELI5 / QAMPARI into atomic claims with a local Qwen2.5-32B (vLLM), verify each split with NLI models and rules, and repair what fails.
+- **Stage 2** (`python -m atomic.label`): take questions that ship with retrieved documents (Trust-Align training sets), attach the stage-1 claims, and label every claim through three gates (fact / answer / stability).
+
+`README.md` is the usage reference (commands, output schemas, metric definitions). `docs/第二阶段项目计划.md` is the living plan and results log for stage 2: settled design decisions, what each pilot version changed and found, and the current to-do list. Read it before changing gate logic or prompts, and update it when results or design change.
+
+## Where code runs
+
+Development happens on a machine with no GPU, no datasets and no vLLM. The real runs happen on an HPC cluster (data and models under `/data/t_2014041/`, see `configs/default.yaml`), which is not reachable from here: the user runs the commands there and syncs `outputs_*` directories back.
+
+- Locally only the unit tests, `--mock` runs, `--relabel`, and the export / scoring scripts work. For anything else, hand the user the exact command to run on the cluster.
+- The local `outputs_*/` directories are mirrors of cluster results (gitignored, sometimes not writable). Read them freely, and check permissions before writing. A local edit does not reach the cluster copy, so when a result file should change, give the user the command to run there as well.
+- `annotation/` is tracked and holds human annotations. `export_annotation.py` refuses to overwrite a sheet without `--force`; keep it that way.
+
+## Commands
+
+The README writes `python`; on the development machine only `python3` is on PATH.
+
+```bash
+python3 -m unittest discover -s tests                         # whole suite, about 20 s
+python3 -m unittest tests.test_all.GatesTest                  # one class
+python3 -m unittest tests.test_all.GatesTest.test_label_rule  # one test
+python3 -m unittest discover -s tests -k relabel              # by name substring
+
+# Stage 1 end to end against a fake LLM server and a lexical fake NLI (plumbing only)
+python3 -m atomic.run --dataset asqa --mock --data tests/fixtures/asqa.json --output-dir outputs_debug
+
+# Re-apply the current label rule to a finished stage-2 run, no models needed.
+# Rewrites labels.jsonl / responses.jsonl in place (first originals kept as .bak): run it on the cluster copy too.
+python3 -m atomic.label --relabel --output-dir outputs_pilot_v3
+
+# Score the human annotations against a run
+python3 scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v3
+```
+
+`atomic.label --mock` needs evidence data and stage-1 outputs, which are not on this machine; `LabelCliTest.write` in `tests/test_all.py` shows the minimal directory layout to fake them.
+
+On the cluster everything goes through `scripts/run_job.sh <asqa|eli5|qampari|label> [args]`, which picks GPUs, starts vLLM, and runs `atomic.run` or `atomic.label` (`scripts/submit_pbs.sh` wraps it in a PBS job; `SHARDS=N` runs N vLLM + NLI pairs, stage 1 only). There is no build step and no linter configuration.
+
+## Architecture
+
+### Shared services
+
+- `llm.py` `LLMClient.chat_json(messages, schema, name, ...)`: OpenAI-compatible client on urllib plus a thread pool, with schema-constrained JSON output. `name` identifies the call type: it is the stats key (`llm_calls.<name>`) and the key `mock.py` dispatches on. **A new kind of LLM call needs a schema and prompt in `prompts.py` and a branch in `mock._respond`**, otherwise mock runs and the end-to-end tests get `{}` back.
+- `nli.py` `NLIService`: callers ask about one (premise, hypothesis) pair; a per-model micro-batcher groups concurrent requests into GPU batches, with optional replicas of a model on several GPUs. `entail()` returns one bool per model, `score()` the full verdict (entailment probability, and contradiction probability when the model has one: DeBERTa yes, T5 no).
+- `prompts.py`: every system prompt, few-shot example and JSON schema, for both stages.
+- `config.py`: `configs/default.yaml` ← `--config file.yaml` ← `--set a.b=c`. Tunables belong in the yaml, not in code.
+- One mutable `stats` dict with dotted keys (`unit.passed`, `llm_seconds.decompose`, `fact.arbitrated`) is passed to every component and written out as `stats.json`.
+
+Two error classes drive resume behaviour: `LLMUnprocessable` means the request can never succeed (output hit `max_tokens`, server rejected the prompt), so it is recorded as a final result or replaced by a fallback; any other exception marks the unit / question as an error that the next run retries. In stage 1, `max_consecutive_errors` failures in a row (a dead vLLM) abort the run: the checkpoint is kept, the partial `claims.jsonl` is not published.
+
+### Stage 1: decompose, verify, repair (`run.py`, `pipeline.py`)
+
+`data.iter_samples` normalises several on-disk distributions of each dataset into `Sample`s. `pipeline.build_units` turns a sample into `Unit`s: one per sentence (`segment.py`, deliberately conservative) for ASQA / ELI5, one per answer entity for QAMPARI. `Pipeline._run_unit` asks Qwen for claims, verifies them, and on failure appends the specific issues to the conversation and asks again, up to `max_repair_rounds`.
+
+Checks come in two severities, and the distinction decides the unit status:
+
+- **Hard** (meaning): faithfulness `source ⇒ claim` and completeness `claims ⇒ sentence` by NLI, with Qwen arbitrating when the two NLI models disagree; deterministic number and short-answer checks in `checks.py`. A unit still failing these is `failed`; its claims stay out of `claims` and are kept as `unverified_claims`.
+- **Soft** (form): atomic and self-contained, rule pre-filter then Qwen. A unit failing only these is `warning`; its claims are kept and carry `flags`.
+
+QAMPARI uses no NLI: the claim must contain the answer entity and a Qwen judge checks equivalence with the entity masked. `process_sample` then merges claims across the units of a sample (identical text or mutual NLI entailment).
+
+### Stage 2: three gates (`label.py`, `gates.py`, `evidence.py`, `responses.py`)
+
+`evidence.py` parses the ALCE-style prompt of each training record back into question + numbered documents (the datasets carry no ids or gold answers). `label.select_items` joins those questions to stage-1 `claims.jsonl` by normalised question text, drops questions that occur in the evaluation sets, and picks a deterministic subset per dataset.
+
+`Gates.label_item` then runs, per question:
+
+1. ask-point decomposition in two LLM steps (`readings`: does a name in the question denote several things in the documents, filtered by `valid_readings`; then `ask_points` written from the question and surviving readings only);
+2. fact gate: claim vs each document, NLI scores, Qwen arbitration on disagreement, Qwen confirmation of contradictions;
+3. answer gate: which ask-points the claim (partly) answers;
+4. stability gate: the answer gate repeated on paraphrased questions with reshuffled documents, plus whether the supporting NLI scores were clear-cut.
+
+The label rule itself is pure and lives apart from the model calls: `assign_label`, `fact_summary` and `coverage` in `gates.py`. Records in `labels.jsonl` store the raw gate outcomes (per-document verdicts, hits, flips), so `--relabel` can apply a changed rule without calling a model. Keep it that way: anything the rule reads must be stored in the record.
+
+| Label | Meaning |
+|---|---|
+| `1` | supported by a document, answers an ask-point, stable |
+| `2` | supported, answers no ask-point |
+| `3` | contradicted by a document |
+| `4` | supported and answering, but unstable |
+| `insufficient` | no document supports or contradicts it |
+
+`--responses` (`responses.py`) labels the `chosen` / `rejected` responses of the same questions: citation markers are stripped, the stage-1 `Pipeline` decomposes the text (as dataset `eli5`, i.e. free prose), and the claims go through the same gates with the ask-points and variants stored by the gold-side run. It therefore needs that run's `labels.jsonl` first.
+
+### Resumability conventions
+
+Both stages are built to be killed and restarted with the same command:
+
+- Checkpoint files (`units.jsonl`, `labels.jsonl`, `responses.jsonl`) are append-only; readers take the last record per key and skip a truncated final line.
+- Published files are written as `.tmp` and moved with `os.replace`.
+- Stage 2 skips questions already in `labels.jsonl`, so **a prompt or gate change needs a new `--output-dir`** (hence `outputs_pilot`, `_v2`, `_v3`, ...). Stage 1 reuses a unit when its text is unchanged; `--retry-failed` re-runs failed / warning units.
+- Stage-1 sharding assigns samples by `crc32(sample id) % N`; do not change N between resumes.
+
+## Conventions
+
+- Code, comments and docstrings are English. README, `docs/`, stage-2 console messages, CSV column headers and git commit messages are Chinese.
+- The package runs on the standard library plus PyYAML. `torch`, `transformers`, `pyarrow` and `datasets` are imported lazily inside the functions that need them, so tests and mock runs work without them. Do not add top-level imports of heavy dependencies.
+- All tests live in `tests/test_all.py` (unittest, no pytest). Pipeline and gate tests use in-file stubs (`ScriptedLLM`, `GateLLM`, `TableNLI`) rather than the mock server; the tests import `dataset_stats`, `inspect_prompts`, `export_csv` and `export_annotation` from `scripts/` as modules, so their logic stays in importable functions behind `main(argv=None)`.
+- Evaluation-set hygiene: prompts are tuned on training-side questions only, and few-shot examples are invented rather than taken from annotated or evaluation questions.
