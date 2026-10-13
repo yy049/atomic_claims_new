@@ -38,6 +38,9 @@ python3 -m atomic.label --relabel --output-dir outputs_pilot_v3
 
 # Score the human annotations against a run
 python3 scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v3
+
+# Re-render the target answers of a finished --targets run with the current templates, no models needed
+python3 -m atomic.label --targets --render --output-dir outputs_label_full
 ```
 
 `atomic.label --mock` needs evidence data and stage-1 outputs, which are not on this machine; `LabelCliTest.write` in `tests/test_all.py` shows the minimal directory layout to fake them.
@@ -67,9 +70,9 @@ Checks come in two severities, and the distinction decides the unit status:
 
 QAMPARI uses no NLI: the claim must contain the answer entity and a Qwen judge checks equivalence with the entity masked. `process_sample` then merges claims across the units of a sample (identical text or mutual NLI entailment).
 
-### Stage 2: three gates (`label.py`, `gates.py`, `evidence.py`, `responses.py`)
+### Stage 2: three gates (`label.py`, `gates.py`, `evidence.py`, `responses.py`, `targets.py`)
 
-`evidence.py` parses the ALCE-style prompt of each training record back into question + numbered documents (the datasets carry no ids or gold answers). `label.select_items` joins those questions to stage-1 `claims.jsonl` by normalised question text, drops questions that occur in the evaluation sets, and picks a deterministic subset per dataset.
+`evidence.py` parses the ALCE-style prompt of each training record back into question + numbered documents (the datasets carry no ids or gold answers). `label.select_items` joins those questions to stage-1 `claims.jsonl` by normalised question text, drops questions that occur in the evaluation sets, and picks a deterministic subset per dataset (`--per-dataset 0` = every question; `--all-records` = every record of a question, since the same question ships with different documents). Questions without stage-1 claims are not labelled and go to `missing_gold.jsonl`. Records with the same question and documents (`evidence_key`) are labelled once and share the result.
 
 `Gates.label_item` then runs, per question:
 
@@ -89,6 +92,8 @@ The label rule itself is pure and lives apart from the model calls: `assign_labe
 | `insufficient` | no document supports or contradicts it |
 
 `--responses` (`responses.py`) labels the `chosen` / `rejected` responses of the same questions: citation markers are stripped, the stage-1 `Pipeline` decomposes the text (as dataset `eli5`, i.e. free prose; a QAMPARI response is a bare cited list, so each item goes through the stage-1 QAMPARI path instead and keeps its own citations), and the claims go through the same gates with the ask-points and variants stored by the gold-side run. It therefore needs that run's `labels.jsonl` first.
+
+`--targets` (`targets.py`) writes the fine-tuning target of every record that has both sides labelled: the claims labelled `1` / `4` among the gold claims and the positive response form a pool of facts; the ask-points they hit decide between answer, partial answer and refusal; Qwen writes sentences from the facts alone (a QAMPARI list is assembled without a model); the written text is labelled like a response, and a sentence with an unsupported claim is replaced by its facts verbatim. Pool building, sentence tracing (`settle`), citation choice (`cite`) and `render` are pure functions. The record stores the structure (`pool`, `sentences`) and `render` only adds fixed forms from the config (the mark on uncertain facts, the sentence per unanswered ask-point, the refusal), so `--targets --render` re-renders without a model. Keep it that way, as with `--relabel`.
 
 ### Resumability conventions
 

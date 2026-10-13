@@ -59,6 +59,9 @@ def _respond(name, messages):
     if name == "qampari":
         question = re.search(r"Question: (.*)\nAnswer: (.*)", user)
         return {"claims": [f"{question.group(2)} is an answer to: {question.group(1)}"]}
+    if name == "write_answer":      # one sentence per fact, in the wording of the fact
+        facts = re.findall(r"^(\d+)\. \((?:certain|uncertain)\) (.*)$", user, re.MULTILINE)
+        return {"sentences": [{"text": text, "facts": [int(number)]} for number, text in facts]}
     if name == "entail_judge":
         premise, hypothesis = user.split("\n\nHypothesis:\n")
         return {"entailed": content_tokens(hypothesis) <= content_tokens(premise)}

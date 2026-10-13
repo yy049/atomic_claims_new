@@ -5,19 +5,28 @@ Takes questions from a training-side set that ships the retrieved documents
 same questions (--match, default outputs_full), and labels every claim with the
 three gates of atomic/gates.py.
 
+    python -m atomic.label --per-dataset 0 --all-records --output-dir outputs_label_full
+labels the whole split: every question, and every record of it (the same question
+comes with different documents).
+
 Outputs under <output-dir>/:
-  selection.jsonl   the questions chosen and how many claims each brings
-  labels.jsonl      one line per question: ask-points, labelled claims, coverage
-                    (append-only: a rerun continues where the last one stopped)
-  errors.jsonl      questions that failed in this run, with the reason
+  selection.jsonl     the records chosen and how many claims each brings
+  missing_gold.jsonl  questions of the split stage 1 has no claims for (not labelled)
+  labels.jsonl        one line per record: ask-points, labelled claims, coverage
+                      (append-only: a rerun continues where the last one stopped)
+  errors.jsonl        records that failed in this run, with the reason
+  stats.json          label distribution, coverage and consistency figures
 
     python -m atomic.label --relabel --output-dir outputs_pilot_v3
 applies the current label rule to a finished run without calling any model.
 
     python -m atomic.label --responses --output-dir outputs_pilot_v3
-labels the claims of the positive and negative responses of the same questions
+labels the claims of the positive and negative responses of the same records
 (atomic/responses.py).
-  stats.json        label distribution, coverage and consistency figures
+
+    python -m atomic.label --targets --output-dir outputs_pilot_v3
+writes the target answer of every record from the claims labelled on both sides
+(atomic/targets.py).
 """
 import argparse
 import asyncio
@@ -45,7 +54,11 @@ def parse_args(argv=None):
     parser.add_argument("--source", default="align", help="key under paths.evidence (default align)")
     parser.add_argument("--split", default="train")
     parser.add_argument("--match", default="outputs_full", help="root of the stage-1 outputs")
-    parser.add_argument("--per-dataset", type=int, default=200, help="questions per dataset")
+    parser.add_argument("--per-dataset", type=int, default=200,
+                        help="questions per dataset; 0 = all of them")
+    parser.add_argument("--all-records", action="store_true",
+                        help="label every record of a chosen question (the same question comes "
+                             "with different documents), not only its first one")
     parser.add_argument("--output-dir", default="outputs_pilot")
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--keep-eval-overlap", action="store_true",
@@ -55,6 +68,12 @@ def parse_args(argv=None):
     parser.add_argument("--responses", action="store_true",
                         help="label the positive and negative responses of the questions of a "
                              "finished run in --output-dir (see atomic/responses.py)")
+    parser.add_argument("--targets", action="store_true",
+                        help="write the target answer of every record of --output-dir from its "
+                             "labelled claims (needs both sides labelled; see atomic/targets.py)")
+    parser.add_argument("--render", action="store_true",
+                        help="with --targets: apply the current templates to a finished "
+                             "targets.jsonl (no models needed); the old file is kept as .bak")
     parser.add_argument("--relabel", action="store_true",
                         help="apply the current label rule to the labels.jsonl in --output-dir "
                              "(no models, no datasets needed); the old file is kept as .bak")
@@ -73,10 +92,22 @@ def eval_questions(path):
     return found
 
 
+def evidence_key(question, docs):
+    """Names what a model gets to see: the question and its documents, in their order.
+    Records with the same key get the same labels, so they are labelled once."""
+    parts = [normalize(question)]
+    for doc in docs:
+        title, text = (doc["title"], doc["text"]) if isinstance(doc, dict) else (doc.title, doc.text)
+        parts.append(f"{title}\x00{text}")
+    return hashlib.md5("\x01".join(parts).encode("utf-8")).hexdigest()
+
+
 def stage1_claims(root, wanted, factual_only):
-    """normalised question -> {dataset: {"ids": [...], "claims": [...]}} from the stage-1
-    outputs, for training-split samples whose question is in `wanted`."""
+    """(normalised question -> {dataset: {"ids": [...], "claims": [...]}}, questions that
+    stage 1 only has in another split -> those splits), from the stage-1 outputs, for the
+    questions in `wanted`. Only training-split samples lend their claims."""
     found = collections.defaultdict(dict)
+    elsewhere = collections.defaultdict(set)
     for dataset in DATASETS:
         path = os.path.join(root, dataset, "claims.jsonl")
         if not os.path.exists(path):
@@ -85,17 +116,27 @@ def stage1_claims(root, wanted, factual_only):
             for line in f:
                 sample = json.loads(line)
                 key = normalize(sample["question"])
-                if key not in wanted or sample.get("split") not in ("train", None):
+                if key not in wanted:
+                    continue
+                if sample.get("split") not in ("train", None):
+                    elsewhere[key].add(sample["split"])
                     continue
                 entry = found[key].setdefault(dataset, {"ids": [], "claims": [], "seen": set()})
                 entry["ids"].append(sample["id"])
+                # QAMPARI: a claim is about one item of the answer list (the unit it came from)
+                items = ({unit["idx"]: unit["text"] for unit in sample.get("units") or []}
+                         if dataset == "qampari" else {})
                 for claim in sample["claims"]:
                     text = normalize(claim["text"])
                     if text in entry["seen"] or (factual_only and claim.get("type") == "opinion"):
                         continue
                     entry["seen"].add(text)
-                    entry["claims"].append({"text": claim["text"], "flags": claim.get("flags", [])})
-    return found
+                    kept = {"text": claim["text"], "flags": claim.get("flags", [])}
+                    item = items.get((claim.get("sources") or [None])[0])
+                    if item:
+                        kept["answer"] = item
+                    entry["claims"].append(kept)
+    return found, elsewhere
 
 
 def asqa_references(cfg, ids):
@@ -114,7 +155,9 @@ def asqa_references(cfg, ids):
 
 
 def select_items(cfg, args):
-    """Deterministic choice of `per_dataset` questions per dataset, with evidence and claims."""
+    """(items, missing): a deterministic choice of `per_dataset` questions per dataset (0 =
+    all), each record of them with its evidence and claims, and the questions of the split
+    that cannot be labelled because stage 1 has no claims for them."""
     labeling = cfg["labeling"]
     evidence = cfg["paths"]["evidence"]
     by_question = {}
@@ -124,7 +167,7 @@ def select_items(cfg, args):
             failed += 1
             continue
         parsed += 1
-        by_question.setdefault(normalize(sample.question), sample)     # first record per question
+        by_question.setdefault(normalize(sample.question), []).append(sample)
     print(f"{args.source}/{args.split}: {parsed} 条记录解析成功，{failed} 条失败，"
           f"{len(by_question)} 个不同的问题")
     if not args.keep_eval_overlap:
@@ -133,26 +176,39 @@ def select_items(cfg, args):
             del by_question[key]
         print(f"去掉同时出现在评测集里的问题：{len(overlap)} 个")
 
-    claims = stage1_claims(args.match, set(by_question), labeling["factual_only"])
+    claims, elsewhere = stage1_claims(args.match, set(by_question), labeling["factual_only"])
     pools = collections.defaultdict(list)
-    for key, sample in by_question.items():
+    missing = []
+    for key, samples in by_question.items():
         dataset = next((d for d in DATASETS if claims.get(key, {}).get(d, {}).get("claims")), None)
         if dataset:
-            pools[dataset].append((key, sample))
+            pools[dataset].append((key, samples))
+        else:
+            missing.append({"question": samples[0].question, "records": [s.id for s in samples],
+                            # "none": stage 1 never saw the question; otherwise the splits it
+                            # was in (only training-split claims are used)
+                            "stage1": "/".join(sorted(elsewhere[key])) if key in elsewhere else "none"})
+    if missing:
+        print(f"第一阶段没有可用陈述的问题：{len(missing)} 个"
+              f"（{sum(len(m['records']) for m in missing)} 条记录），不标注，见 missing_gold.jsonl")
     items = []
     for dataset in DATASETS:
-        pool = sorted(pools[dataset], key=lambda pair: _order(pair[1].question))
-        print(f"  {dataset}: 可用 {len(pool)} 题，取 {min(len(pool), args.per_dataset)} 题")
-        for key, sample in pool[:args.per_dataset]:
+        pool = sorted(pools[dataset], key=lambda pair: _order(pair[1][0].question))
+        taken = pool[:args.per_dataset] if args.per_dataset > 0 else pool
+        records = sum(len(samples) if args.all_records else 1 for _, samples in taken)
+        print(f"  {dataset}: 可用 {len(pool)} 题，取 {len(taken)} 题、{records} 条记录")
+        for key, samples in taken:
             entry = claims[key][dataset]
             kept = entry["claims"][:labeling["max_claims"]]
-            items.append({
-                "id": sample.id, "dataset": dataset, "question": sample.question,
-                "docs": sample.docs, "chosen": sample.chosen, "rejected": sample.rejected,
-                "gold_ids": entry["ids"],
-                "truncated_claims": len(entry["claims"]) - len(kept),
-                "claims": [{"cid": f"g{n}", **claim} for n, claim in enumerate(kept)],
-            })
+            for sample in samples if args.all_records else samples[:1]:
+                items.append({
+                    "id": sample.id, "dataset": dataset, "question": sample.question,
+                    "docs": sample.docs, "chosen": sample.chosen, "rejected": sample.rejected,
+                    "evidence_key": evidence_key(sample.question, sample.docs),
+                    "gold_ids": entry["ids"],
+                    "truncated_claims": len(entry["claims"]) - len(kept),
+                    "claims": [{"cid": f"g{n}", **claim} for n, claim in enumerate(kept)],
+                })
     references = asqa_references(cfg, {i for item in items if item["dataset"] == "asqa"
                                        for i in item["gold_ids"]})
     for item in items:
@@ -164,7 +220,7 @@ def select_items(cfg, args):
         item["reference_points"] = list(answers)
         item["reference_in_docs"] = [any(contains_term(evidence_text, alias) for alias in aliases)
                                      for aliases in answers.values()]
-    return items
+    return items, missing
 
 
 def _share(flags):
@@ -184,7 +240,8 @@ def summarize(records):
         supported = [c for c in claims if c["fact"]["status"] == "supported"]
         verdicts = [v for c in claims for v in c["fact"]["docs"]]
         figures = {
-            "questions": len(rows),
+            "questions": len(rows),          # records: a question can come with several document sets
+            "distinct_questions": len({normalize(r["question"]) for r in rows}),
             "claims": len(claims),
             "claims_per_question": round(len(claims) / len(rows), 2),
             "labels": {label: labels[label] for label in LABELS},
@@ -310,6 +367,9 @@ async def run(args):
     if args.relabel:
         return relabel_run(args.output_dir)
     cfg = load_config(args.config, args.set)
+    if args.render:
+        from .targets import rerender
+        return rerender(cfg, args.output_dir)
     mock_server = None
     if args.mock:
         from .mock import start_mock_server
@@ -322,6 +382,9 @@ async def run(args):
         if args.responses:
             from .responses import run as run_responses
             return await run_responses(cfg, args.output_dir)
+        if args.targets:
+            from .targets import run as run_targets
+            return await run_targets(cfg, args.output_dir)
         return await run_gold(cfg, args)
     finally:
         if mock_server:
@@ -329,23 +392,48 @@ async def run(args):
             mock_server.server_close()
 
 
+def _shared(record, item):
+    """The record of another item with the same question and documents: same labels, its
+    own id and responses."""
+    copy = {key: value for key, value in record.items() if key not in ("chosen", "rejected")}
+    copy.update(id=item["id"], same_evidence_as=record.get("same_evidence_as") or record["id"])
+    for side in ("chosen", "rejected"):
+        if item.get(side):
+            copy[side] = item[side]
+    return copy
+
+
 async def run_gold(cfg, args):
     os.makedirs(args.output_dir, exist_ok=True)
     labels_path = os.path.join(args.output_dir, "labels.jsonl")
-    items = select_items(cfg, args)
+    items, missing = select_items(cfg, args)
     with open(os.path.join(args.output_dir, "selection.jsonl"), "w", encoding="utf-8") as f:
         for item in items:
             f.write(json.dumps({"id": item["id"], "dataset": item["dataset"],
                                 "question": item["question"], "claims": len(item["claims"]),
-                                "gold_ids": item["gold_ids"]}, ensure_ascii=False) + "\n")
+                                "gold_ids": item["gold_ids"],
+                                "evidence_key": item["evidence_key"]}, ensure_ascii=False) + "\n")
+    with open(os.path.join(args.output_dir, "missing_gold.jsonl"), "w", encoding="utf-8") as f:
+        for entry in missing:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     if not items:
         print("没有选出任何题目：检查 --match 目录和 paths.evidence 配置。", file=sys.stderr)
         return 1
 
     done = read_records(labels_path)
     todo = [item for item in items if item["id"] not in done]
+    # Records that show the same question with the same documents are labelled once.
+    labelled = {}
+    for record in done.values():
+        labelled.setdefault(record.get("evidence_key") or evidence_key(record["question"], record["docs"]),
+                            record)
+    groups = collections.defaultdict(list)
+    for item in todo:
+        groups[item["evidence_key"]].append(item)
     print(f"选中 {len(items)} 题，共 {sum(len(i['claims']) for i in items)} 条陈述；"
-          f"已完成 {len(items) - len(todo)} 题，待处理 {len(todo)} 题")
+          f"已完成 {len(items) - len(todo)} 题，待处理 {len(todo)} 题"
+          + (f"（其中 {len(todo) - len(groups)} 题与别的记录问题和文档都相同，共用标注）"
+             if len(groups) < len(todo) else ""))
 
     stats = {}
     nli = NLIService(cfg["nli"], stats)
@@ -358,34 +446,42 @@ async def run_gold(cfg, args):
     errors_path = os.path.join(args.output_dir, "errors.jsonl")
     with open(labels_path, "a", encoding="utf-8") as out, \
             open(errors_path, "w", encoding="utf-8") as errors:
-        async def one(item):
+        async def one(key, members):
             nonlocal finished, failed
-            async with slots:
-                try:
-                    record = await gates.label_item(item)
-                except Exception as err:        # the item is retried on the next run
-                    failed += 1
-                    print(f"[error] {item['id']}: {err!r}", file=sys.stderr)
-                    errors.write(json.dumps({"id": item["id"], "dataset": item["dataset"],
-                                             "question": item["question"], "error": repr(err)},
-                                            ensure_ascii=False) + "\n")
-                    errors.flush()
-                    return
-            done[item["id"]] = record
-            out.write(json.dumps(record, ensure_ascii=False) + "\n")
+            record = labelled.get(key)
+            first = None if record else members[0]
+            if first:
+                async with slots:
+                    try:
+                        record = await gates.label_item(first)
+                    except Exception as err:    # the records are retried on the next run
+                        failed += len(members)
+                        print(f"[error] {first['id']}: {err!r}", file=sys.stderr)
+                        for item in members:
+                            errors.write(json.dumps({"id": item["id"], "dataset": item["dataset"],
+                                                     "question": item["question"], "error": repr(err)},
+                                                    ensure_ascii=False) + "\n")
+                        errors.flush()
+                        return
+            for item in members:
+                done[item["id"]] = record if item is first else _shared(record, item)
+                out.write(json.dumps(done[item["id"]], ensure_ascii=False) + "\n")
+                finished += 1
+                if finished % 25 == 0:
+                    print(f"[{time.strftime('%H:%M:%S')}] {finished}/{len(todo)} 题 "
+                          f"({finished / (time.time() - started):.2f}/s)", flush=True)
             out.flush()
-            finished += 1
-            if finished % 25 == 0:
-                print(f"[{time.strftime('%H:%M:%S')}] {finished}/{len(todo)} 题 "
-                      f"({finished / (time.time() - started):.2f}/s)", flush=True)
 
-        await asyncio.gather(*(one(item) for item in todo))
+        await asyncio.gather(*(one(key, members) for key, members in groups.items()))
 
     records = [done[item["id"]] for item in items if item["id"] in done]
     elapsed = time.time() - started
     summary = summarize(records)
     summary["run"] = {
         "seconds": round(elapsed, 1), "items_done_now": finished, "items_failed": failed,
+        "items_sharing_labels": sum(1 for r in records if r.get("same_evidence_as")),
+        "questions_without_stage1_claims": len(missing),
+        "records_without_stage1_claims": sum(len(entry["records"]) for entry in missing),
         **{k: (round(v, 1) if isinstance(v, float) else v) for k, v in sorted(stats.items())}}
     with open(os.path.join(args.output_dir, "stats.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)

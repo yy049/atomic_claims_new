@@ -2,11 +2,12 @@
 
     python -m atomic.label --responses --output-dir outputs_pilot_v3
 
-For every question of a finished gold-side run (<output-dir>/labels.jsonl) the positive
+For every record of a finished gold-side run (<output-dir>/labels.jsonl) the positive
 response of the training data (`chosen`) and the negative one (`rejected`) are split into
 atomic claims by the stage-1 pipeline and sent through the same three gates, against the
 same documents, with the ask-points and question variants the gold-side run stored.
-Refusals have no claims. Citation markers ("[2]") are taken out before the split and
+Refusals have no claims. Records that show the same response to the same question and
+documents share one labelling. Citation markers ("[2]") are taken out before the split and
 kept per sentence, so every claim knows which documents its sentence cited.
 
 QAMPARI responses are bare lists ("Cast Away [2], Big [4]."), not sentences: each item
@@ -38,6 +39,7 @@ SIDES = ("chosen", "rejected")
 _MARK = re.compile(r"\s*\[(\d+)\]")
 _MARKS = re.compile(r"((?:\s*\[\d+\])+)")
 _SEPARATOR = re.compile(r"\s*[,;]\s*(?:and\s+)?")
+_CUT_MARK = re.compile(r"\s*\[\d*$")          # a response that ends inside a citation marker
 # Responses are decomposed like ELI5 answers: free prose in which a sentence may carry
 # no information ("Based on the search results, ...") or an opinion.
 PROSE = "eli5"
@@ -75,8 +77,9 @@ def list_items(text):
     "A [1], B [2][3]." -> [("A", [1]), ("B", [2, 3])].
 
     An item ends at its citation markers, so a name with a comma in it stays whole; what
-    follows the last marker is split at commas. [] when the text is not such a list, that
-    is, when something other than a comma follows a citation."""
+    follows the last marker is split at commas, unless the response was cut off inside the
+    marker of that last item. [] when the text is not such a list, that is, when something
+    other than a comma follows a citation."""
     parts = _MARKS.split(text.strip())
     names, tail = parts[0:-1:2], parts[-1].strip()
     if any(not _SEPARATOR.match(name) for name in names[1:]):
@@ -85,7 +88,10 @@ def list_items(text):
               [int(number) for number in _MARK.findall(marks)]]
              for n, (name, marks) in enumerate(zip(names, parts[1::2]))]
     tail = tail[:-1].strip() if tail.endswith(".") else tail
-    if any(ch.isalnum() for ch in tail):        # items without a citation
+    cut = _CUT_MARK.search(tail)
+    if cut and items:                           # "..., The Good, the Bad and the Ugly ["
+        items.append([tail[:cut.start()].lstrip(",; ").strip(), []])
+    elif any(ch.isalnum() for ch in tail):      # items without a citation
         items += [[name.strip(), []] for name in _SEPARATOR.split(tail.lstrip(",; "))]
     elif tail and items:                        # "Rock On [5]!", "Up (2009 film [2])"
         items[-1][0] += tail
@@ -211,6 +217,16 @@ async def run(cfg, output_dir):
     slots = asyncio.Semaphore(cfg["labeling"]["item_concurrency"])
     started = time.time()
     finished = failed = 0
+    shared = {}                                 # (evidence, side, text) -> the task labelling it
+
+    def labelled(record, side):
+        key = (record.get("evidence_key") or record["id"], side, record.get(side) or "")
+        if key in shared:
+            stats["responses_sharing_labels"] = stats.get("responses_sharing_labels", 0) + 1
+        else:
+            shared[key] = asyncio.ensure_future(
+                label_response(pipeline, gates, record, side, cfg["labeling"]))
+        return shared[key]
 
     with open(out_path, "a", encoding="utf-8") as out, \
             open(os.path.join(output_dir, "responses_errors.jsonl"), "w", encoding="utf-8") as errors:
@@ -221,9 +237,7 @@ async def run(cfg, output_dir):
                     failed += 1
                     return
                 try:
-                    sides = await asyncio.gather(*(
-                        label_response(pipeline, gates, record, side, cfg["labeling"])
-                        for side in SIDES))
+                    sides = await asyncio.gather(*[labelled(record, side) for side in SIDES])
                 except Exception as err:        # the question is retried on the next run
                     failed += 1
                     print(f"[error] {record['id']}: {err!r}", file=sys.stderr)

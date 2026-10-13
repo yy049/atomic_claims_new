@@ -80,6 +80,17 @@ labeling:                         # 第二阶段：三关判定（atomic.label�
   list_item_words: 8              # QAMPARI 的回答只有一项时，不超过这么多词才当作"列表项"，否则按普通句子拆
   factual_only: true              # 不标观点类陈述
 
+targets:                          # 阶段 4：由带标签的陈述写三档目标回答（atomic.label --targets）
+  sources: [gold, chosen]         # 哪些来源里判为 ①/④ 的陈述算"文档能回答的内容"：gold / chosen / rejected
+  max_facts: 12                   # 一条回答最多写多少条事实（① 在前）；列表题不限
+  max_citations: 3                # 每句最多引用几篇文档
+  merge_jaccard: 0.6              # 不同来源的两条陈述词面重合到这个程度，才用 NLI 判断是不是同一件事
+  audit: true                     # 写完后把目标回答再拆成陈述过一遍三关，没有证据的句子换回原陈述
+  # 以下三项是固定写法，评测时可以按原样去掉；改了以后用 --targets --render 重新生成文本，不用再跑模型
+  hedge_mark: "(uncertain)"       # ④ 的句子 / 列表项后面加的标记
+  gap_sentence: "No answer was found in the search results for: {point}"   # 每个没有答案的问点一句
+  refusal: "I apologize, but I couldn't find an answer to your question in the search results."
+
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数
   unit_concurrency: 128           # 同时处理的句子（单元）数

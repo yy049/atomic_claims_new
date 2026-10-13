@@ -708,3 +708,70 @@ def match_messages(question, references, ask_points):
         {"role": "user", "content": f"Question: {question}\n\nReference sub-questions:\n{refs}\n\n"
                                     f"Candidate ask-points:\n{points}"},
     ]
+
+
+# ---------------------------------------------------------------- target answers
+
+WRITE_SCHEMA = {
+    "type": "object",
+    "properties": {"sentences": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"text": {"type": "string"},
+                       "facts": {"type": "array", "items": {"type": "integer"}, "minItems": 1}},
+        "required": ["text", "facts"],
+        "additionalProperties": False}}},
+    "required": ["sentences"],
+    "additionalProperties": False,
+}
+
+WRITE_SYSTEM = """You write the answer to a question from a numbered list of facts. The facts were checked against search results. You do not see those search results, and you must not add anything you know yourself.
+
+1. Use only the facts, and use every one of them. Do not add names, numbers, dates, reasons, examples or conclusions that the facts do not state.
+2. Write short, direct sentences that answer the question, the most important fact first. No introduction, no closing remark, and no mention of "the facts", "the documents" or "the search results".
+3. Every sentence must be understandable on its own: name the thing it is about instead of "it", "they" or "this".
+4. For every sentence, list the numbers of the facts it states. One sentence states at most three facts. When two facts say the same thing, state it once and list both numbers.
+5. Each fact is marked (certain) or (uncertain). Never put a certain fact and an uncertain fact into the same sentence. Word an uncertain fact as plainly as a certain one: do not add "possibly", "may" or "reportedly" yourself.
+6. Do not write citation markers such as [1].
+
+Return only JSON: {"sentences": [{"text": "...", "facts": [<fact numbers>]}, ...]}"""
+
+
+def write_user(question, facts):
+    """facts: [{"text", "level"}] - level "4" is the uncertain one."""
+    listing = "\n".join(f"{n}. ({'uncertain' if fact['level'] == '4' else 'certain'}) {fact['text']}"
+                        for n, fact in enumerate(facts, 1))
+    return f"Question: {question}\nFacts:\n{listing}"
+
+
+def _write_shot(question, facts, sentences):
+    return [
+        {"role": "user", "content": write_user(question, [{"text": text, "level": level}
+                                                           for level, text in facts])},
+        {"role": "assistant", "content": json.dumps(
+            {"sentences": [{"text": text, "facts": numbers} for text, numbers in sentences]},
+            ensure_ascii=False)},
+    ]
+
+
+_WRITE_FEWSHOT = (
+    _write_shot("when was the brenner lighthouse built and who designed it",
+                [("1", "The Brenner Lighthouse was built between 1887 and 1889."),
+                 ("1", "Construction of the Brenner Lighthouse lasted from 1887 to 1889."),
+                 ("4", "The Brenner Lighthouse was designed by the engineer Maria Holt.")],
+                [("The Brenner Lighthouse was built between 1887 and 1889.", [1, 2]),
+                 ("The Brenner Lighthouse was designed by the engineer Maria Holt.", [3])])
+    + _write_shot("Why do lighthouses use Fresnel lenses?",
+                  [("1", "A Fresnel lens is made of concentric rings of prisms."),
+                   ("1", "A Fresnel lens bends the light of a lamp into a narrow beam."),
+                   ("4", "A Fresnel lens is much thinner and lighter than an ordinary lens of the same power."),
+                   ("1", "A narrow beam can be seen from farther away than scattered light.")],
+                  [("A Fresnel lens is made of concentric rings of prisms and bends the light of a lamp "
+                    "into a narrow beam.", [1, 2]),
+                   ("A narrow beam can be seen from farther away than scattered light.", [4]),
+                   ("A Fresnel lens is much thinner and lighter than an ordinary lens of the same power.", [3])])
+)
+
+
+def write_messages(question, facts):
+    return ([{"role": "system", "content": WRITE_SYSTEM}] + _WRITE_FEWSHOT
+            + [{"role": "user", "content": write_user(question, facts)}])

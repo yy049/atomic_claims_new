@@ -20,6 +20,7 @@ from atomic.evidence import Doc, citations, is_refusal, iter_eval_samples, iter_
 from atomic.gates import Gates, assign_label, coverage, relabel, valid_readings
 from atomic.pipeline import Pipeline, Unit, mask_answer
 from atomic.responses import list_items, sentence_citations, strip_citations
+from atomic import targets
 from atomic.segment import locate_spans, split_sentences, window
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -1304,6 +1305,137 @@ class LabelCliTest(unittest.TestCase):
                 chosen = [json.loads(line) for line in f]
             self.assertEqual({c["question"] for c in chosen}, {self.QUESTION, "An evaluation question?"})
 
+    def test_every_record_of_the_split_is_labelled_and_same_evidence_is_shared(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            other_docs = [("Mayflower", "The ship left Plymouth, England, in September 1620.")]
+            with open(os.path.join(root, "align", "train", "data.jsonl"), "a") as f:
+                f.write(json.dumps({"prompt": alce_prompt(self.QUESTION, other_docs),
+                                    "chosen": "It anchored on November 11, 1620 [1].",
+                                    "rejected": "y [1]."}) + "\n")
+            code, text = self.run_cli(root, "--per-dataset", "0", "--all-records")
+            self.assertEqual(code, 0, text)
+            self.assertIn("取 1 题、3 条记录", text)
+            self.assertIn("第一阶段没有可用陈述的问题：2 个（2 条记录）", text)
+            self.assertIn("其中 1 题与别的记录问题和文档都相同", text)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                records = {r["id"]: r for r in map(json.loads, f)}
+            self.assertEqual(sorted(records), ["align/train/0", "align/train/1", "align/train/5"])
+            first, second, third = (records[f"align/train/{n}"] for n in (0, 1, 5))
+            # the same question and documents: the labels of the first record, its own response
+            self.assertEqual((second["same_evidence_as"], second["chosen"]),
+                             ("align/train/0", "A second record of the same question [1]."))
+            self.assertEqual((second["claims"], second["evidence_key"]), (first["claims"], first["evidence_key"]))
+            self.assertNotIn("same_evidence_as", first)
+            # other documents: labelled on its own, and nothing there supports the claims
+            self.assertNotEqual(third["evidence_key"], first["evidence_key"])
+            self.assertEqual(([c["label"] for c in first["claims"]], {c["label"] for c in third["claims"]}),
+                             (["1", "3", "2", "insufficient"], {"insufficient"}))
+            with open(os.path.join(root, "out", "missing_gold.jsonl"), encoding="utf-8") as f:
+                missing = {m["question"]: m for m in map(json.loads, f)}
+            self.assertEqual({q: (m["records"], m["stage1"]) for q, m in missing.items()},
+                             {"A dev-split question?": (["align/train/2"], "dev"),
+                              "Nobody decomposed this?": (["align/train/4"], "none")})
+            with open(os.path.join(root, "out", "stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual((stats["all"]["questions"], stats["all"]["distinct_questions"]), (3, 1))
+            self.assertEqual((stats["run"]["items_sharing_labels"], stats["run"]["items"],
+                              stats["run"]["questions_without_stage1_claims"]), (1, 2, 2))
+
+            # an interrupted run: the record that shares its evidence is filled in from the file
+            labels = os.path.join(root, "out", "labels.jsonl")
+            with open(labels, "w", encoding="utf-8") as f:
+                f.write(json.dumps(first) + "\n" + json.dumps(third) + "\n")
+            code, text = self.run_cli(root, "--per-dataset", "0", "--all-records")
+            self.assertIn("已完成 2 题，待处理 1 题", text)
+            with open(os.path.join(root, "out", "stats.json"), encoding="utf-8") as f:
+                self.assertNotIn("llm_calls.answer_gate", json.load(f)["run"])     # no model was asked
+            with open(labels, encoding="utf-8") as f:
+                again = [json.loads(line) for line in f][-1]
+            self.assertEqual((again["id"], again["same_evidence_as"], again["claims"]),
+                             ("align/train/1", "align/train/0", first["claims"]))
+
+            # response side: the two records with the same evidence differ in their positive
+            # response and share the negative one
+            code, text = self.run_cli(root, "--responses")
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(root, "out", "responses.jsonl"), encoding="utf-8") as f:
+                responses = {r["id"]: r for r in map(json.loads, f)}
+            self.assertEqual(len(responses), 3)
+            self.assertEqual(responses["align/train/1"]["rejected"], responses["align/train/0"]["rejected"])
+            self.assertNotEqual(responses["align/train/1"]["chosen"]["text"],
+                                responses["align/train/0"]["chosen"]["text"])
+            with open(os.path.join(root, "out", "responses_stats.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["run"]["responses_sharing_labels"], 1)
+
+    def test_targets_are_written_from_both_sides_and_rerendered(self):
+        question = "Which tribe was Squanto a member of?"
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            path = os.path.join(root, "align", "train", "data.jsonl")
+            with open(path) as f:
+                rows = [json.loads(line) for line in f]
+            rows[0]["chosen"] = "The Mayflower anchored at Provincetown Harbor on November 11, 1620 [1]."
+            rows.append({"prompt": alce_prompt(question, self.DOCS), "chosen": "Patuxet [2].",
+                         "rejected": "Wampanoag [1]."})
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            os.makedirs(os.path.join(root, "ours", "qampari"))
+            with open(os.path.join(root, "ours", "qampari", "claims.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "p1", "split": "train", "question": question,
+                                    "units": [{"idx": 0, "status": "passed", "text": "Patuxet"},
+                                              {"idx": 1, "status": "passed", "text": "Wampanoag"}],
+                                    "claims": [{"text": "Squanto was a member of the Patuxet tribe.", "type": "factual",
+                                                "flags": [], "sources": [0]},
+                                               {"text": "Squanto was a member of the Wampanoag tribe.", "type": "factual",
+                                                "flags": [], "sources": [1]}]}) + "\n")
+            self.assertEqual(self.run_cli(root, "--targets")[0], 1)         # nothing labelled yet
+            self.assertEqual(self.run_cli(root)[0], 0)
+            self.assertEqual(self.run_cli(root, "--responses")[0], 0)
+            code, text = self.run_cli(root, "--targets")
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                gold = {r["dataset"]: r for r in map(json.loads, f)}
+            # a QAMPARI claim knows which item of the answer list it is about
+            self.assertEqual([c.get("answer") for c in gold["qampari"]["claims"]], ["Patuxet", "Wampanoag"])
+            self.assertNotIn("answer", gold["asqa"]["claims"][0])
+            with open(os.path.join(root, "out", "targets.jsonl"), encoding="utf-8") as f:
+                written = {r["dataset"]: r for r in map(json.loads, f)}
+            prose, listed = written["asqa"], written["qampari"]
+            self.assertEqual((prose["form"], prose["behaviour"], prose["target"]),
+                             ("prose", "answer", "The Mayflower anchored at Provincetown Harbor on November 11, 1620 [1]."))
+            # the gold claim and the claim of the positive response are one fact
+            self.assertEqual([(f["pid"], f["level"], f["docs"], f["origins"]) for f in prose["pool"]],
+                             [("p0", "1", [1], ["g0", "c0"])])
+            self.assertEqual((prose["audit"]["failed_sentences"], [c["label"] for c in prose["audit"]["claims"]],
+                              prose["given"]), ([], ["1"], {"chosen": ["p0"], "rejected": []}))
+            # the list is put together without a model, from the item the supported claim is about
+            self.assertEqual((listed["form"], listed["target"], listed["audit"],
+                              [s["written_by"] for s in listed["sentences"]]), ("list", "Patuxet [2].", None, ["fact"]))
+            self.assertEqual(listed["given"], {"chosen": ["p0"], "rejected": []})
+            with open(os.path.join(root, "out", "targets_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual((stats["all"]["behaviour"], stats["all"]["vs_positive_response"]["agreement"]),
+                             ({"answer": 2}, 1.0))
+            self.assertEqual((stats["all"]["pooled_coverage"]["chosen"]["all_records"],
+                              stats["all"]["pooled_coverage"]["rejected"]["all_records"]), (1.0, 0.0))
+            self.assertEqual((stats["asqa"]["check_supported"], stats["run"]["llm_calls.write_answer"]), (1.0, 1))
+            code, text = self.run_cli(root, "--targets")                    # nothing left to do
+            self.assertIn("已完成 2 条，待处理 0 条", text)
+
+            # changed templates are applied without a model
+            listed["sentences"][0]["hedged"] = True
+            with open(os.path.join(root, "out", "targets.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(prose) + "\n" + json.dumps(listed) + "\n")
+            code, text = self.run_cli(root, "--targets", "--render", "--set", "targets.hedge_mark=(not sure)")
+            self.assertEqual(code, 0)
+            self.assertIn("2 条按当前模板重新生成文本，其中 1 条有变化", text)
+            with open(os.path.join(root, "out", "targets.jsonl"), encoding="utf-8") as f:
+                self.assertEqual([json.loads(line)["target"] for line in f][1], "Patuxet (not sure) [2].")
+            self.assertTrue(os.path.exists(os.path.join(root, "out", "targets.jsonl.bak")))
+            with open(os.path.join(root, "out", "targets_stats.json"), encoding="utf-8") as f:
+                self.assertIn("seconds", json.load(f)["run"])               # the run's own figures stay
+
     def test_responses_are_split_and_labelled_with_the_stored_ask_points(self):
         with tempfile.TemporaryDirectory() as root:
             self.write(root)
@@ -1567,9 +1699,198 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(list_items("Up (2009 film [5])."), [("Up (2009 film)", [5])])
         self.assertEqual(list_items("Rock On [5]!."), [("Rock On!", [5])])
         self.assertEqual(list_items("V.I [1]."), [("V.I", [1])])
+        # a response cut off inside the marker of its last item: that item stays whole
+        self.assertEqual(list_items("Unforgiven [5], The Good, the Bad and the Ugly ["),
+                         [("Unforgiven", [5]), ("The Good, the Bad and the Ugly", [])])
         # sentences are not a list: something other than a comma follows a citation
         self.assertEqual(list_items("He starred in Big [1]. He also made Cast Away [2]."), [])
         self.assertEqual(list_items("[1]."), [])
+
+
+class TargetsTest(unittest.TestCase):
+    TEMPLATES = {"hedge_mark": "(uncertain)", "gap_sentence": "No answer for: {point}", "refusal": "Sorry."}
+
+    @staticmethod
+    def claim(cid, text, label, docs=(), hits=(1,), **more):
+        verdicts = [{"doc": doc, "support": True, "clear": clear} for doc, clear in docs]
+        return {"cid": cid, "text": text, "label": label, "hits": list(hits), "fact": {"docs": verdicts}, **more}
+
+    def test_prose_pool_takes_writable_claims_of_gold_and_positive_response(self):
+        gold = {"claims": [self.claim("g0", "Cohen wrote Hallelujah.", "4", [(2, False), (1, True)]),
+                           self.claim("g1", "Cohen was born in Montreal.", "2", [(1, True)], hits=()),
+                           self.claim("g2", "Cale wrote Hallelujah.", "3")]}
+        response = {"chosen": {"claims": [self.claim("c0", "Cohen wrote 'Hallelujah'", "1", [(3, True)]),
+                                          self.claim("c1", "Hallelujah came out in 1984.", "4", [(3, False)], hits=(2,)),
+                                          self.claim("c2", "It sold well.", "insufficient")]},
+                    "rejected": {"claims": [self.claim("r0", "Buckley covered Hallelujah.", "1", [(1, True)])]}}
+        facts = targets.prose_facts(targets.sourced_claims(gold, response, ["gold", "chosen"]))
+        # the same statement from two sources is one fact, certain when one of them is;
+        # documents that support it clearly come first
+        self.assertEqual([(f["text"], f["level"], f["docs"], f["origins"], f["hits"]) for f in facts],
+                         [("Cohen wrote Hallelujah.", "1", [1, 2, 3], ["g0", "c0"], [1]),
+                          ("Hallelujah came out in 1984.", "4", [3], ["c1"], [2])])
+        pool = targets.number_facts(facts + [{"text": "x", "level": "1", "hits": [1], "docs": [], "origins": ["g9"]}], 2)
+        self.assertEqual([(f["pid"], f["level"]) for f in pool], [("p0", "1"), ("p1", "1")])   # certain first
+        # a refusal brings nothing, and the negative response only counts when asked for
+        refused = {"chosen": {"refusal": True, "claims": []}, "rejected": response["rejected"]}
+        self.assertEqual(len(targets.sourced_claims(gold, refused, ["chosen"])), 0)
+        self.assertEqual(len(targets.sourced_claims(gold, refused, ["chosen", "rejected"])), 1)
+
+    def test_list_pool_keeps_an_item_only_when_the_documents_support_all_a_source_says_about_it(self):
+        gold = {"claims": [
+            self.claim("g0", "Big stars Hanks.", "1", [(1, True)], answer="Big"),
+            self.claim("g1", "Big was directed by Marshall.", "4", [(2, False)], answer="Big"),
+            self.claim("g2", "Splash stars Hanks.", "1", [(1, True)], answer="Splash"),
+            self.claim("g3", "Splash was directed by Marshall.", "insufficient", answer="Splash"),
+            self.claim("g4", "A claim that names no item.", "1", [(1, True)]),
+            # supported, but the answer gate saw no answer in one of the two conditions
+            self.claim("g5", "Punchline stars Hanks.", "1", [(5, True)], answer="Punchline"),
+            self.claim("g6", "Punchline was directed by Seltzer.", "2", [(5, True)], hits=(), answer="Punchline"),
+            self.claim("g7", "Dragnet stars Hanks.", "2", [(5, True)], hits=(), answer="Dragnet")]}
+        response = {"chosen": {"form": "list", "sentences": [{"idx": 0, "text": "big"}, {"idx": 1, "text": "Awakenings"}],
+                               "claims": [self.claim("c0", "Big stars Hanks.", "1", [(3, True)], sources=[0]),
+                                          self.claim("c1", "Awakenings was directed by Marshall.", "4", [(4, False)], sources=[1])]}}
+        facts = targets.list_facts(targets.sourced_claims(gold, response, ["gold", "chosen"]))
+        self.assertEqual([(f["text"], f["level"], f["docs"], f["origins"], f["hits"]) for f in facts],
+                         [("Big", "1", [1, 2, 3], ["g0", "g1", "c0"], [1]),
+                          ("Punchline", "1", [5], ["g5", "g6"], [1]),
+                          ("Awakenings", "4", [4], ["c1"], [1])])
+
+    def test_facts_that_say_the_same_merge_on_mutual_entailment(self):
+        meaning = {"The tower was built in 1889.": 1, "The tower was built in the year 1889.": 1,
+                   "The tower was built in 1889 in Paris.": 2, "The bridge was built in 1889.": 3}
+        asked = []
+
+        async def entails(premise, hypothesis):
+            asked.append((premise, hypothesis))
+            return meaning[premise] == meaning[hypothesis] or (meaning[premise], meaning[hypothesis]) == (2, 1)
+
+        def fact(text, origin, level="4"):
+            return {"text": text, "level": level, "hits": [1], "docs": [1], "origins": [origin]}
+
+        facts = [fact("The tower was built in 1889.", "g0"), fact("The tower was built in the year 1889.", "c0", "1"),
+                 fact("The tower was built in 1889 in Paris.", "g1"), fact("The bridge was built in 1889.", "c1")]
+        merged = asyncio.run(targets.merge_same(facts, entails, 0.6))
+        # the one that says more (in Paris) entails the plain one, but not the other way round
+        self.assertEqual([(f["text"], f["level"], f["origins"]) for f in merged],
+                         [("The tower was built in 1889.", "1", ["g0", "c0"]),
+                          ("The tower was built in 1889 in Paris.", "4", ["g1"]),
+                          ("The bridge was built in 1889.", "4", ["c1"])])
+        # too few words in common: the models are not asked
+        self.assertFalse([pair for pair in asked if "The bridge was built in 1889." in pair])
+
+    POOL = [{"pid": "p0", "text": "Cohen wrote Hallelujah.", "level": "1", "hits": [1], "docs": [1, 2], "origins": ["g0"]},
+            {"pid": "p1", "text": "Hallelujah came out in 1984.", "level": "1", "hits": [1], "docs": [2], "origins": ["g1"]},
+            {"pid": "p2", "text": "Cale covered Hallelujah in 1991.", "level": "4", "hits": [2], "docs": [3], "origins": ["c0"]}]
+
+    def test_written_sentences_are_traced_to_facts_and_rendered(self):
+        written = [{"text": "Cohen wrote Hallelujah, which came out in 1984 [7].", "facts": [1, 2, 2]},
+                   {"text": "It was covered by Cale, and it came out in 1984.", "facts": [3, 2]},   # levels mixed
+                   {"text": "Nothing to back this up.", "facts": [9]}, {"text": " ", "facts": [1]}]
+        sentences, counts = targets.settle(written, self.POOL, 3)
+        self.assertEqual([(s["text"], s["facts"], s["written_by"], s["hedged"], s["citations"]) for s in sentences],
+                         [("Cohen wrote Hallelujah, which came out in 1984.", ["p0", "p1"], "model", False, [2]),
+                          ("Cale covered Hallelujah in 1991.", ["p2"], "fact", True, [3])])
+        self.assertEqual(dict(counts), {"mixed": 1, "untraceable": 2, "left_out": 0})
+        # what the model leaves out is stated in the words of the fact
+        sentences, counts = targets.settle(written[:1], self.POOL, 3)
+        self.assertEqual((sentences[-1]["text"], sentences[-1]["written_by"], counts["left_out"]),
+                         ("Cale covered Hallelujah in 1991.", "fact", 1))
+
+        target = {"form": "prose", "behaviour": "partial", "ask_points": ["Who wrote it?", "Who covered it?", "Why?"],
+                  "unanswered": [3], "sentences": sentences}
+        self.assertEqual(targets.render(target, self.TEMPLATES),
+                         "Cohen wrote Hallelujah, which came out in 1984 [2]. "
+                         "Cale covered Hallelujah in 1991 (uncertain) [3]. No answer for: Why?")
+        self.assertEqual(targets.render(target, self.TEMPLATES, marks=False),
+                         "Cohen wrote Hallelujah, which came out in 1984 [2]. Cale covered Hallelujah in 1991 [3].")
+        items = [{"text": "Big", "hedged": False, "citations": [1, 2]}, {"text": "Awakenings", "hedged": True, "citations": [4]}]
+        self.assertEqual(targets.render({**target, "form": "list", "behaviour": "answer", "unanswered": [],
+                                         "sentences": items}, self.TEMPLATES),
+                         "Big [1][2], Awakenings (uncertain) [4].")
+        # a refusal names the ask-points only when there are several
+        refusal = {**target, "behaviour": "refuse", "sentences": [], "unanswered": [1, 2], "ask_points": ["A?", "B?"]}
+        self.assertEqual(targets.render(refusal, self.TEMPLATES), "Sorry. No answer for: A? No answer for: B?")
+        self.assertEqual(targets.render({**refusal, "ask_points": ["A?"], "unanswered": [1]}, self.TEMPLATES), "Sorry.")
+
+    def test_citations_are_a_small_cover_of_the_facts(self):
+        def fact(*docs):
+            return {"docs": list(docs)}
+        self.assertEqual(targets.cite([fact(1, 2), fact(2), fact(3, 2)], 3), [2])
+        self.assertEqual(targets.cite([fact(4), fact(1, 5), fact(5, 1)], 3), [1, 4])
+        self.assertEqual(targets.cite([fact(4), fact(3), fact(2), fact(1)], 3), [2, 3, 4])    # no more than the limit
+        self.assertEqual(targets.cite([fact()], 3), [])
+
+    def writer(self, written, checked):
+        """A Writer whose model writes `written` and whose check labels the answer as `checked`."""
+        cfg = load_config()
+        cfg["nli"]["backend"] = "mock"
+        stats = {}
+
+        class WriterLLM:
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+                assert name == "write_answer", name
+                return {"sentences": written}
+
+        writer = targets.Writer(cfg, WriterLLM(), NLIService(cfg["nli"], stats), stats)
+
+        async def label_response(pipeline, gates, record, side, labeling):
+            self.checked_text = record[side]
+            return checked
+
+        return writer, label_response
+
+    def test_a_sentence_the_check_does_not_support_is_replaced_by_its_facts(self):
+        gold = {"id": "r1", "dataset": "asqa", "question": "Who wrote and who covered Hallelujah?",
+                "ask_points": ["Who wrote Hallelujah?", "Who covered Hallelujah?", "Who produced Hallelujah?"],
+                "claims": [self.claim("g0", "Cohen wrote Hallelujah.", "1", [(1, True)]),
+                           self.claim("g1", "Hallelujah came out in 1984.", "1", [(2, True)]),
+                           self.claim("g2", "Cale covered Hallelujah in 1991.", "4", [(3, False)], hits=(2,))]}
+        written = [{"text": "Cohen wrote Hallelujah in 1984 in Montreal.", "facts": [1, 2]},
+                   {"text": "Cale covered Hallelujah in 1991.", "facts": [3]}]
+        checked = {"sentences": [{"idx": 0, "text": "Cohen wrote Hallelujah in 1984 in Montreal.", "status": "passed"},
+                                 {"idx": 1, "text": "Cale covered Hallelujah in 1991.", "status": "passed"}],
+                   "claims": [{"text": "Cohen wrote Hallelujah in 1984.", "label": "1", "sources": [0], "cited_support": True},
+                              {"text": "Cohen wrote Hallelujah in Montreal.", "label": "insufficient", "sources": [0], "cited_support": False},
+                              {"text": "Cale covered Hallelujah in 1991.", "label": "2", "sources": [1], "cited_support": True}],
+                   "coverage": {"behaviour": "partial"}}
+        writer, label_response = self.writer(written, checked)
+
+        async def go():
+            original = targets.label_response
+            targets.label_response = label_response
+            try:
+                return await writer.target(gold, {"chosen": {"refusal": True, "claims": []}})
+            finally:
+                targets.label_response = original
+
+        target = asyncio.run(go())
+        # the check saw the answer with its citations and without the marks of the three levels
+        self.assertEqual(self.checked_text, "Cohen wrote Hallelujah in 1984 in Montreal [1][2]. "
+                                            "Cale covered Hallelujah in 1991 [3].")
+        self.assertEqual((target["behaviour"], target["points"], target["unanswered"]),
+                         ("partial", ["covered", "uncertain", "unaddressed"], [3]))
+        self.assertEqual([(s["text"], s["written_by"], s["hedged"], s["citations"]) for s in target["sentences"]],
+                         [("Cohen wrote Hallelujah.", "fact", False, [1]),
+                          ("Hallelujah came out in 1984.", "fact", False, [2]),
+                          ("Cale covered Hallelujah in 1991.", "model", True, [3])])
+        self.assertEqual((target["replaced"], target["audit"]["failed_sentences"]), ({"unsupported": 1}, [0]))
+        self.assertEqual(targets.render(target, load_config()["targets"]),
+                         "Cohen wrote Hallelujah [1]. Hallelujah came out in 1984 [2]. "
+                         "Cale covered Hallelujah in 1991 (uncertain) [3]. "
+                         "No answer was found in the search results for: Who produced Hallelujah?")
+
+    def test_pooled_coverage_counts_the_facts_a_response_gives(self):
+        async def entails(premise, hypothesis):
+            return checks.content_tokens(hypothesis) <= checks.content_tokens(premise)
+
+        side = {"text": "Hallelujah came out in 1984 [2].", "claims": [{"cid": "c0"}]}
+        given = asyncio.run(targets.given_by(side, self.POOL, "prose", entails))
+        self.assertEqual(given, ["p1", "p2"])              # p1 is entailed by the text, p2 is its own claim
+        self.assertEqual(asyncio.run(targets.given_by({"refusal": True, "text": "Sorry."}, self.POOL, "prose", entails)), [])
+        items = [{"pid": "p0", "text": "Big", "origins": ["g0"]}, {"pid": "p1", "text": "Splash", "origins": ["g1"]}]
+        listed = {"text": "Awakenings [1], Big [2].", "claims": [{"cid": "r0"}, {"cid": "r1"}]}
+        self.assertEqual(asyncio.run(targets.given_by(listed, items, "list", entails)), ["p0"])
 
 
 class ExportAnnotationTest(unittest.TestCase):

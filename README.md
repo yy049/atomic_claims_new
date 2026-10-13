@@ -136,15 +136,32 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 `stats.json` 里还有用于估算全量耗时的指标：`rate.units_per_second`（每秒处理的句子数）、`latency.<调用类型>`（各类 LLM 调用的平均耗时）、`rate.completion_tokens_per_second`（生成速度）、`nli_busy_share.<模型>`（NLI 模型的忙碌时间占比，接近 1 说明它是瓶颈）、`nli_mean_batch.<模型>`（平均批大小）、`nli_pairs_per_second.<模型>`（NLI 实际推理速度）。
 
-## 第二阶段：给陈述过三关（试点）
+## 第二阶段：给陈述过三关
 
 研究思路和阶段安排见 `docs/第二阶段项目计划.md`。这一步从带检索文档的训练数据里取题，
 接上第一阶段拆好的原子陈述，给每条陈述判定标签：
 
 ```bash
 python -m atomic.label --mock --per-dataset 5 --output-dir outputs_pilot_debug   # 本地调试需自备小数据
-bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   # 超算
+bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   # 超算，试点：每个数据集 200 题，每题取第一条记录
 ```
+
+全量标注（整个训练集的每一条记录）分三步，都可以中断后用同一条命令续跑：
+
+```bash
+NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --per-dataset 0 --all-records --output-dir outputs_label_full
+AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --responses --output-dir outputs_label_full
+AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --targets --output-dir outputs_label_full
+```
+
+- `--per-dataset 0` 表示不限题数；`--all-records` 表示一个问题的每条记录都标
+  （训练集里同一个问题会配不同的文档，平均每题 4.8 条记录）。
+- 问题和文档都相同的记录只标一次，其余记录共用结果（输出里带 `same_evidence_as`）；
+  回答侧同理，回答文本也相同才共用。
+- 第一阶段没有可用陈述的问题不标，列在 `missing_gold.jsonl` 里（`stage1` 为 `none` 表示第一阶段
+  没见过这个问题，否则是它所在的数据划分——只用训练划分的陈述）。补拆之后用同一条命令重跑，
+  只会处理新增的记录。
+- T5 是速度瓶颈，`NLI_GPU_COUNT=3` 让它在三张卡上各放一份。
 
 1. **问点拆解**，分两步：
    - 找歧义：Qwen 读"问题 + 检索文档"，判断问题类型（`kind`：列表 / 单个事实 / 解释），
@@ -170,9 +187,11 @@ bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   
 | `4` | 有证据支持，也回答了问点，但判定不稳定 |
 | `insufficient` | 证据里既无支持也无矛盾 |
 
-输出在 `<output-dir>/`：`labels.jsonl`（每题一行：问点、每条陈述的标签和各关细节、覆盖度、
-文档原文）、`selection.jsonl`（选中的题）、`stats.json`（标签分布、覆盖度、与训练数据自带的
-"回答 / 拒答"是否一致等）、`errors.jsonl`（本次运行失败的题和原因）。重新运行会跳过已完成的题。
+输出在 `<output-dir>/`：`labels.jsonl`（每条记录一行：问点、每条陈述的标签和各关细节、覆盖度、
+文档原文；QAMPARI 的陈述带 `answer`，即它说的是答案列表里的哪一项）、`selection.jsonl`（选中的记录）、
+`missing_gold.jsonl`（没有第一阶段陈述、因而没标的问题）、`stats.json`（标签分布、覆盖度、与训练
+数据自带的"回答 / 拒答"是否一致等；`questions` 是记录数，`distinct_questions` 是不同的问题数）、
+`errors.jsonl`（本次运行失败的记录和原因）。重新运行会跳过已完成的记录。
 
 标签规则改了以后不用重跑模型，按存下来的各关结果重新贴标签即可（`labels.jsonl` 和
 `responses.jsonl` 都会处理，运行时写下的文件保留为 `.bak`）：
@@ -185,7 +204,7 @@ python -m atomic.label --relabel --output-dir outputs_pilot_v3
 `reference_recall_in_docs` 只统计简短答案出现在这 5 篇文档里的子问题（问点只依据文档拆，
 文档里看不到的理解本来就拆不出来）；`answer_gate_flip_rate_same_ask_point_count` 是
 扰动前后问点个数没变的题上的翻转率，反映回答关本身的波动。
-改过提示词后要换一个输出目录，否则已完成的题不会重算。相关配置在 `configs/default.yaml` 的 `labeling` 一节。
+改过提示词后要换一个输出目录，否则已完成的题不会重算。相关配置在 `configs/default.yaml` 的 `labeling` 和 `targets` 两节。
 
 ### 模型回答侧
 
@@ -202,6 +221,36 @@ bash scripts/run_job.sh label --responses --output-dir outputs_pilot_v3   # 需�
 输出 `responses.jsonl`（每题一行，`chosen` / `rejected` 各自的句子、带标签的陈述、覆盖度；
 每条陈述的 `citations` 是所在句子引用的文档，`cited_support` 表示被引用的文档里有没有支持它的）
 和 `responses_stats.json`（正例与负例的标签分布、引用是否对得上、矛盾类型）。
+
+### 三档目标回答
+
+两侧都标完以后，由带标签的陈述写出每条记录的目标回答（微调用）：
+
+```bash
+bash scripts/run_job.sh label --targets --output-dir outputs_label_full
+python -m atomic.label --targets --render --output-dir outputs_label_full   # 只改了固定写法时：重新生成文本，不跑模型
+```
+
+1. **可回答内容**（`pool`）：标准答案和正例回答里判为 ①/④ 的陈述，说的是同一件事的合并成一条
+   "事实"（词面重合够多且 NLI 互相蕴含）。来源里有一处判 ① 就算确定，否则算不确定。
+   列表题（QAMPARI）一条事实是答案列表里的一项：某个来源关于这一项的陈述全部有证据支持
+   （①/②/④，多条件问题要每个条件都有证据），且至少一条是 ①/④，才保留。
+2. **行为**：每个问点都有事实命中 → 回答；只有一部分 → 部分回答；一个都没有 → 拒答。
+3. **写**：Qwen 只看问题和事实（不看文档）写句子，并标明每句用了哪几条事实；确定和不确定的
+   事实不能写进同一句。模型漏掉的事实、混写的句子，直接用事实原文。列表题不用模型，按条目拼。
+4. **核对**（`targets.audit`）：把写好的回答像模型回答一样拆成陈述、过三关；哪一句里有没证据的
+   陈述，或者引用的文档不支持它，就把这一句换回它所依据的事实原文。
+5. **成文**：每句后面是支持它的文档编号（尽量少：优先选能同时支持多条事实的文档）；
+   不确定的句子 / 条目加 `(uncertain)`；部分回答在末尾为每个没有答案的问点加一句
+   `No answer was found in the search results for: <问点>`；拒答用 Trust-Align 的原句，
+   问点不止一个时同样逐个列出。这三种固定写法在配置的 `targets` 一节，评测时可以原样去掉。
+
+输出 `targets.jsonl`（每条记录一行：`pool`、`behaviour`、`sentences`（每句用了哪些事实、是谁写的、
+是否不确定、引用）、`audit`（核对时拆出的陈述和标签）、`target`（最终文本）、`given`（正例 / 负例
+回答各给出了 `pool` 里的哪几条））和 `targets_stats.json`。后者里的 `pooled_coverage` 是问点内部的
+覆盖度：文档能回答的事实里，一个回答给出了多少；`vs_positive_response` 是我们的"回答 / 拒答"
+与数据集自带决定的对照；`replaced` 是各种原因换回事实原文的次数；`check_supported` 是核对时
+有证据支持的陈述占比。
 
 ### 人工盲标与评分
 
