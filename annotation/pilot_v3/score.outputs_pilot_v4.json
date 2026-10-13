@@ -1,0 +1,237 @@
+{
+  "asqa": {
+    "annotated": 100,
+    "fact_gate": {
+      "accuracy": 0.78,
+      "support_precision": 0.9333,
+      "support_recall": 0.9825,
+      "pipeline_vs_human": {
+        "supported": {
+          "supported": 56,
+          "contradicted": 0,
+          "insufficient": 4
+        },
+        "contradicted": {
+          "supported": 1,
+          "contradicted": 2,
+          "insufficient": 16
+        },
+        "insufficient": {
+          "supported": 0,
+          "contradicted": 1,
+          "insufficient": 20
+        }
+      }
+    },
+    "answer_gate": {
+      "annotated": 100,
+      "accuracy": 0.93,
+      "hit_precision": 1.0,
+      "hit_recall": 0.8986,
+      "pipeline_hit__human_no": 0,
+      "pipeline_no_hit__human_yes": 7
+    },
+    "label_agreement": {
+      "1": {
+        "n": 29,
+        "agree": 1.0
+      },
+      "2": {
+        "n": 19,
+        "agree": 0.7368
+      },
+      "3": {
+        "n": 19,
+        "agree": 0.1053
+      },
+      "4": {
+        "n": 12,
+        "agree": 0.8333
+      },
+      "insufficient": {
+        "n": 21,
+        "agree": 0.9524
+      }
+    },
+    "label_agreement_weighted": 0.8846,
+    "ask_points": {
+      "questions": 35,
+      "reasonable": 0.6857
+    }
+  },
+  "eli5": {
+    "annotated": 100,
+    "fact_gate": {
+      "accuracy": 0.64,
+      "support_precision": 0.7833,
+      "support_recall": 0.8545,
+      "pipeline_vs_human": {
+        "supported": {
+          "supported": 47,
+          "contradicted": 0,
+          "insufficient": 13
+        },
+        "contradicted": {
+          "supported": 5,
+          "contradicted": 1,
+          "insufficient": 14
+        },
+        "insufficient": {
+          "supported": 3,
+          "contradicted": 1,
+          "insufficient": 16
+        }
+      }
+    },
+    "answer_gate": {
+      "annotated": 100,
+      "accuracy": 0.83,
+      "hit_precision": 0.9516,
+      "hit_recall": 0.8082,
+      "pipeline_hit__human_no": 3,
+      "pipeline_no_hit__human_yes": 14
+    },
+    "label_agreement": {
+      "1": {
+        "n": 23,
+        "agree": 0.8261
+      },
+      "2": {
+        "n": 14,
+        "agree": 0.5
+      },
+      "3": {
+        "n": 20,
+        "agree": 0.05
+      },
+      "4": {
+        "n": 23,
+        "agree": 0.6087
+      },
+      "insufficient": {
+        "n": 20,
+        "agree": 0.8
+      }
+    },
+    "label_agreement_weighted": 0.752,
+    "ask_points": {
+      "questions": 37,
+      "reasonable": 0.9459
+    }
+  },
+  "qampari": {
+    "annotated": 100,
+    "fact_gate": {
+      "accuracy": 0.65,
+      "support_precision": 0.8,
+      "support_recall": 0.9362,
+      "pipeline_vs_human": {
+        "supported": {
+          "supported": 44,
+          "contradicted": 0,
+          "insufficient": 11
+        },
+        "contradicted": {
+          "supported": 2,
+          "contradicted": 0,
+          "insufficient": 21
+        },
+        "insufficient": {
+          "supported": 1,
+          "contradicted": 0,
+          "insufficient": 21
+        }
+      }
+    },
+    "answer_gate": {
+      "annotated": 100,
+      "accuracy": 0.84,
+      "hit_precision": 1.0,
+      "hit_recall": 0.84,
+      "pipeline_hit__human_no": 0,
+      "pipeline_no_hit__human_yes": 16
+    },
+    "label_agreement": {
+      "1": {
+        "n": 34,
+        "agree": 0.8824
+      },
+      "2": {
+        "n": 7,
+        "agree": 0.0
+      },
+      "3": {
+        "n": 23,
+        "agree": 0.0
+      },
+      "4": {
+        "n": 14,
+        "agree": 0.7143
+      },
+      "insufficient": {
+        "n": 22,
+        "agree": 0.9545
+      }
+    },
+    "label_agreement_weighted": 0.9147,
+    "ask_points": {
+      "questions": 27,
+      "reasonable": 0.8519
+    }
+  },
+  "all": {
+    "annotated": 300,
+    "fact_gate": {
+      "accuracy": 0.69,
+      "support_precision": 0.84,
+      "support_recall": 0.9245,
+      "pipeline_vs_human": {
+        "supported": {
+          "supported": 147,
+          "contradicted": 0,
+          "insufficient": 28
+        },
+        "contradicted": {
+          "supported": 8,
+          "contradicted": 3,
+          "insufficient": 51
+        },
+        "insufficient": {
+          "supported": 4,
+          "contradicted": 2,
+          "insufficient": 57
+        }
+      }
+    },
+    "answer_gate": {
+      "annotated": 300,
+      "accuracy": 0.8667,
+      "hit_precision": 0.9856,
+      "hit_recall": 0.8471,
+      "pipeline_hit__human_no": 3,
+      "pipeline_no_hit__human_yes": 37
+    },
+    "label_agreement": {
+      "1": {
+        "n": 86,
+        "agree": 0.907
+      },
+      "2": {
+        "n": 40,
+        "agree": 0.525
+      },
+      "3": {
+        "n": 62,
+        "agree": 0.0484
+      },
+      "4": {
+        "n": 49,
+        "agree": 0.6939
+      },
+      "insufficient": {
+        "n": 63,
+        "agree": 0.9048
+      }
+    }
+  }
+}

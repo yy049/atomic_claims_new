@@ -9,6 +9,10 @@ same documents, with the ask-points and question variants the gold-side run stor
 Refusals have no claims. Citation markers ("[2]") are taken out before the split and
 kept per sentence, so every claim knows which documents its sentence cited.
 
+QAMPARI responses are bare lists ("Cast Away [2], Big [4]."), not sentences: each item
+becomes a claim the way stage 1 treats a QAMPARI answer (question + item), and keeps its
+own citations.
+
 Outputs in <output-dir>:
   responses.jsonl        one line per question: {"chosen": {...}, "rejected": {...}}, each
                          with its sentences, labelled claims and coverage (append-only)
@@ -32,6 +36,8 @@ from .pipeline import Pipeline
 
 SIDES = ("chosen", "rejected")
 _MARK = re.compile(r"\s*\[(\d+)\]")
+_MARKS = re.compile(r"((?:\s*\[\d+\])+)")
+_SEPARATOR = re.compile(r"\s*[,;]\s*(?:and\s+)?")
 # Responses are decomposed like ELI5 answers: free prose in which a sentence may carry
 # no information ("Based on the search results, ...") or an opinion.
 PROSE = "eli5"
@@ -64,16 +70,54 @@ def sentence_citations(units, marks):
     return cited
 
 
-async def label_response(pipeline, gates, record, side, labeling):
-    text = record.get(side) or ""
-    out = {"text": text, "refusal": is_refusal(text), "sentences": [], "claims": [], "opinions": 0}
-    if not text.strip() or out["refusal"]:
-        return {**out, "coverage": coverage(record["ask_points"], [])}
+def list_items(text):
+    """The items of a response written as a list, each with the documents it cites:
+    "A [1], B [2][3]." -> [("A", [1]), ("B", [2, 3])].
+
+    An item ends at its citation markers, so a name with a comma in it stays whole; what
+    follows the last marker is split at commas. [] when the text is not such a list, that
+    is, when something other than a comma follows a citation."""
+    parts = _MARKS.split(text.strip())
+    names, tail = parts[0:-1:2], parts[-1].strip()
+    if any(not _SEPARATOR.match(name) for name in names[1:]):
+        return []
+    items = [[_SEPARATOR.sub("", name, count=1).strip() if n else name.strip(),
+              [int(number) for number in _MARK.findall(marks)]]
+             for n, (name, marks) in enumerate(zip(names, parts[1::2]))]
+    tail = tail[:-1].strip() if tail.endswith(".") else tail
+    if any(ch.isalnum() for ch in tail):        # items without a citation
+        items += [[name.strip(), []] for name in _SEPARATOR.split(tail.lstrip(",; "))]
+    elif tail and items:                        # "Rock On [5]!", "Up (2009 film [2])"
+        items[-1][0] += tail
+    return [(name, cited) for name, cited in items if any(ch.isalnum() for ch in name)]
+
+
+async def _decompose(pipeline, record, side, text, labeling):
+    """(form, units, claims of the stage-1 pipeline, unit idx -> cited documents)."""
+    known = range(1, len(record["docs"]) + 1)
+    items = list_items(text) if record["dataset"] == "qampari" else []
+    if len(items) > 1 or (items and len(items[0][0].split()) <= labeling["list_item_words"]):
+        sample = Sample(f"{record['id']}#{side}", "qampari", record["question"],
+                        answers=[{"text": name, "aliases": []} for name, _ in items])
+        result, _ = await pipeline.process_sample(sample, {}, lambda unit: None)
+        cited = {idx: [n for n in dict.fromkeys(numbers) if n in known]
+                 for idx, (_, numbers) in enumerate(items)}
+        return "list", result, cited
     clean, marks = strip_citations(text)
     sample = Sample(f"{record['id']}#{side}", PROSE, record["question"], answer=clean)
     result, _ = await pipeline.process_sample(sample, {}, lambda unit: None)
-    cited = sentence_citations(
-        result["units"], [(at, n) for at, n in marks if 1 <= n <= len(record["docs"])])
+    return "prose", result, sentence_citations(result["units"],
+                                               [(at, n) for at, n in marks if n in known])
+
+
+async def label_response(pipeline, gates, record, side, labeling):
+    text = record.get(side) or ""
+    out = {"text": text, "refusal": is_refusal(text), "sentences": [], "claims": [],
+           "opinions": 0, "claims_left_out": 0}
+    if not text.strip() or out["refusal"]:
+        return {**out, "coverage": coverage(record["ask_points"], [])}
+    out["form"], result, cited = await _decompose(pipeline, record, side, text, labeling)
+    # "sentences" are the units the response was split into: sentences, or list items
     out["sentences"] = [{"idx": unit["idx"], "text": unit["text"], "status": unit["status"],
                          "citations": cited[unit["idx"]]} for unit in result["units"]]
     claims = []
@@ -84,6 +128,7 @@ async def label_response(pipeline, gates, record, side, labeling):
         claims.append({"cid": f"{side[0]}{claim['id']}", "text": claim["text"],
                        "flags": claim["flags"], "sources": claim["sources"],
                        "citations": sorted({n for idx in claim["sources"] for n in cited[idx]})})
+    out["claims_left_out"] = max(0, len(claims) - labeling["max_claims"])
     docs = [Doc(doc["idx"], doc["title"], doc["text"]) for doc in record["docs"]]
     out["claims"] = await gates.label_claims(record["question"], docs, record["ask_points"],
                                              record["variants"], claims[:labeling["max_claims"]])
@@ -115,9 +160,11 @@ def summarize(records):
             figures[side] = {
                 "responses": len(responses),
                 "refusals": sum(r["refusal"] for r in responses),
+                "answers_written_as_list": sum(1 for r in answered if r.get("form") == "list"),
                 "sentences": dict(sentences),
                 "opinions_left_out": sum(r["opinions"] for r in answered),
                 "claims": len(claims),
+                "claims_left_out": sum(r.get("claims_left_out", 0) for r in answered),
                 "claims_per_answer": round(len(claims) / len(answered), 2) if answered else None,
                 "labels": {label: labels[label] for label in LABELS},
                 "label_share": {label: _share(labels[label], len(claims)) for label in LABELS},

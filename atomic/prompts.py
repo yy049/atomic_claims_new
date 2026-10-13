@@ -556,7 +556,8 @@ The claim HITS an ask-point if it gives the answer to that ask-point, or a part 
 - one item of a requested list;
 - for an ask-point with several conditions ("which film stars A and was directed by B"): a statement that an item meets ONE of the conditions, whichever one. Never require the claim to confirm the other conditions as well - other claims do that;
 - for an ask-point that asks why or how something happens, what something is, or whether something is so: one cause, step, mechanism or condition of the explanation, or a fact the explanation rests on;
-- for an ask-point about "the last", "the next", "the new" or "the current" one of something: the requested fact for one particular year, season or edition. The question does not say when it was asked, so any of them may be the one meant.
+- for an ask-point that leaves open which one is meant - it says "the last", "the next", "the new" or "the current" one, or it does not say which year, edition, version, place or level: the requested fact for one particular case. The question does not settle it, so any of them may be the one meant.
+When several ask-points differ only in which thing of the same name they are about, and the claim gives the requested fact without saying which of them it means, it hits every one of those ask-points.
 The claim does not have to repeat the wording of the question, cover the whole ask-point, or be the complete answer. Judge by content: would this statement belong in an answer?
 
 The claim does NOT hit an ask-point if it only gives background: facts about things mentioned along the way, history or detail the ask-point does not ask for, a definition when a name, date or number is asked for, or remarks about the person answering.
@@ -565,6 +566,7 @@ Examples
 Question: Who played the Joker in Batman?
 Ask-points: 1. Who played the Joker in the 1989 film Batman? 2. Who played the Joker in the 2008 film The Dark Knight?
 Claim: Heath Ledger played the Joker in The Dark Knight. -> {"reason": "Names the actor asked for in ask-point 2.", "hits": [2]}
+Claim: Cesar Romero played the Joker in Batman. -> {"reason": "Names an actor for the Joker without saying in which film, so it may answer either ask-point.", "hits": [1, 2]}
 Claim: The Dark Knight was directed by Christopher Nolan. -> {"reason": "The director is not asked for.", "hits": []}
 
 Question: Which film has Tom Hanks as a member of its cast and was directed by Robert Zemeckis?
@@ -577,6 +579,11 @@ Question: when does the new season of the crown start
 Ask-points: 1. When does the new season of The Crown start?
 Claim: Season 4 of The Crown premiered on 15 November 2020. -> {"reason": "Gives the start date of one season, which may be the one meant.", "hits": [1]}
 Claim: The Crown is produced by Left Bank Pictures. -> {"reason": "The producer is not asked for.", "hits": []}
+
+Question: how many seats are there in the senate
+Ask-points: 1. How many seats are there in the Senate?
+Claim: The Senate of Canada has 105 seats. -> {"reason": "Gives the number for one senate, which may be the one meant.", "hits": [1]}
+Claim: Senators in Canada are appointed by the governor general. -> {"reason": "How senators are chosen is not asked for.", "hits": []}
 
 Question: why is the sky blue?
 Ask-points: 1. Why is the sky blue?

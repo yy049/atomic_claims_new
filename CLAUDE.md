@@ -88,7 +88,7 @@ The label rule itself is pure and lives apart from the model calls: `assign_labe
 | `4` | supported and answering, but unstable |
 | `insufficient` | no document supports or contradicts it |
 
-`--responses` (`responses.py`) labels the `chosen` / `rejected` responses of the same questions: citation markers are stripped, the stage-1 `Pipeline` decomposes the text (as dataset `eli5`, i.e. free prose), and the claims go through the same gates with the ask-points and variants stored by the gold-side run. It therefore needs that run's `labels.jsonl` first.
+`--responses` (`responses.py`) labels the `chosen` / `rejected` responses of the same questions: citation markers are stripped, the stage-1 `Pipeline` decomposes the text (as dataset `eli5`, i.e. free prose; a QAMPARI response is a bare cited list, so each item goes through the stage-1 QAMPARI path instead and keeps its own citations), and the claims go through the same gates with the ask-points and variants stored by the gold-side run. It therefore needs that run's `labels.jsonl` first.
 
 ### Resumability conventions
 

@@ -77,6 +77,7 @@ labeling:                         # 第二阶段：三关判定（atomic.label�
   contradiction_threshold: 0.5    # NLI 矛盾分数达到此值时，交给 Qwen 确认是否真的矛盾
   max_ask_points: 6
   max_claims: 40                  # 每题最多标注多少条陈述（QAMPARI 个别问题有上百条）
+  list_item_words: 8              # QAMPARI 的回答只有一项时，不超过这么多词才当作"列表项"，否则按普通句子拆
   factual_only: true              # 不标观点类陈述
 
 pipeline:

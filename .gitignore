@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
 outputs*/
+outputs*.zip
 logs/
 .venv/

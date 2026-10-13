@@ -19,7 +19,7 @@ from atomic.data import Sample
 from atomic.evidence import Doc, citations, is_refusal, iter_eval_samples, iter_prompt_samples, parse_prompt
 from atomic.gates import Gates, assign_label, coverage, relabel, valid_readings
 from atomic.pipeline import Pipeline, Unit, mask_answer
-from atomic.responses import sentence_citations, strip_citations
+from atomic.responses import list_items, sentence_citations, strip_citations
 from atomic.segment import locate_spans, split_sentences, window
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -1357,6 +1357,38 @@ class LabelCliTest(unittest.TestCase):
             self.assertEqual(stats["all"]["chosen"]["labels"]["1"], 1)
             self.assertIn("seconds", stats["run"])                          # the run's own figures stay
 
+    def test_qampari_responses_are_read_as_lists(self):
+        question = "Which place is named in the documents?"
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            with open(os.path.join(root, "align", "train", "data.jsonl"), "a") as f:
+                f.write(json.dumps({"prompt": alce_prompt(question, self.DOCS),
+                                    "chosen": "Provincetown Harbor [1], Patuxet [2][1].",
+                                    "rejected": "The Pilgrims named a place in the documents after their ship [2]."}) + "\n")
+            os.makedirs(os.path.join(root, "ours", "qampari"))
+            with open(os.path.join(root, "ours", "qampari", "claims.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "p1", "split": "train", "question": question, "claims": [
+                    {"text": "Provincetown Harbor is a place named in the documents.", "type": "factual", "flags": []}]}) + "\n")
+            self.assertEqual(self.run_cli(root)[0], 0)
+            code, text = self.run_cli(root, "--responses")
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(root, "out", "responses.jsonl"), encoding="utf-8") as f:
+                record = next(r for r in map(json.loads, f) if r["dataset"] == "qampari")
+            chosen, rejected = record["chosen"], record["rejected"]
+            # one unit per item, each with its own citations and a claim built from question + item
+            self.assertEqual((chosen["form"], [(s["text"], s["citations"]) for s in chosen["sentences"]]),
+                             ("list", [("Provincetown Harbor", [1]), ("Patuxet", [2, 1])]))
+            self.assertEqual([(c["text"], c["citations"]) for c in chosen["claims"]],
+                             [(f"Provincetown Harbor is an answer to: {question}", [1]),
+                              (f"Patuxet is an answer to: {question}", [1, 2])])
+            self.assertTrue(all(c["label"] in ("1", "2", "3", "4", "insufficient") for c in chosen["claims"]))
+            # a sentence is not a list, even in a QAMPARI answer
+            self.assertEqual((rejected["form"], len(rejected["sentences"])), ("prose", 1))
+            with open(os.path.join(root, "out", "responses_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)["qampari"]
+            self.assertEqual((stats["chosen"]["answers_written_as_list"], stats["rejected"]["answers_written_as_list"]),
+                             (1, 0))
+
     def test_refusals_have_no_claims(self):
         with tempfile.TemporaryDirectory() as root:
             self.write(root)
@@ -1523,6 +1555,21 @@ class CitationTest(unittest.TestCase):
         self.assertEqual(sentence_citations(units, marks), {0: [1, 2], 1: [3], 2: [12]})
         self.assertEqual(sentence_citations(units, [(0, 4)]), {0: [4], 1: [], 2: []})
         self.assertEqual(strip_citations("No markers [here]."), ("No markers [here].", []))
+
+    def test_list_items_keep_their_own_citations(self):
+        self.assertEqual(list_items("Cast Away [2], Big [4][1]."), [("Cast Away", [2]), ("Big", [4, 1])])
+        # an item ends at its markers, so a comma inside a name does not split it
+        self.assertEqual(list_items("William Marshal, 1st Earl of Pembroke [1], Sidney Herbert, 14th Earl [2]."),
+                         [("William Marshal, 1st Earl of Pembroke", [1]), ("Sidney Herbert, 14th Earl", [2])])
+        # without markers the commas are all there is; punctuation after the last marker stays
+        self.assertEqual(list_items("A, B, and C."), [("A", []), ("B", []), ("C", [])])
+        self.assertEqual(list_items("A [1], B."), [("A", [1]), ("B", [])])
+        self.assertEqual(list_items("Up (2009 film [5])."), [("Up (2009 film)", [5])])
+        self.assertEqual(list_items("Rock On [5]!."), [("Rock On!", [5])])
+        self.assertEqual(list_items("V.I [1]."), [("V.I", [1])])
+        # sentences are not a list: something other than a comma follows a citation
+        self.assertEqual(list_items("He starred in Big [1]. He also made Cast Away [2]."), [])
+        self.assertEqual(list_items("[1]."), [])
 
 
 class ExportAnnotationTest(unittest.TestCase):

@@ -191,7 +191,9 @@ python -m atomic.label --relabel --output-dir outputs_pilot_v3
 
 训练数据每道题自带一条正例回答（`chosen`）和一条负例回答（`rejected`）。下面的命令把它们
 拆成原子陈述（复用第一阶段的拆分和校验，引用标记 `[2]` 先去掉并按句记录），再用同一批
-文档、同一组问点过三关。拒答没有陈述。
+文档、同一组问点过三关。拒答没有陈述。QAMPARI 的回答是纯列表（`Cast Away [2], Big [4].`），
+按条目拆：每个条目像第一阶段处理 QAMPARI 答案那样结合问题写成陈述，并保留它自己的引用
+（输出里 `form` 为 `list`，`sentences` 是各个条目）。
 
 ```bash
 bash scripts/run_job.sh label --responses --output-dir outputs_pilot_v3   # 需要先有该目录的 labels.jsonl
