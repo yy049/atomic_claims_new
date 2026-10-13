@@ -17,7 +17,7 @@ Development happens on a machine with no GPU, no datasets and no vLLM. The real 
 
 - Locally only the unit tests, `--mock` runs, `--relabel`, and the export / scoring scripts work. For anything else, hand the user the exact command to run on the cluster.
 - The local `outputs_*/` directories are mirrors of cluster results (gitignored, sometimes not writable). Read them freely, and check permissions before writing. A local edit does not reach the cluster copy, so when a result file should change, give the user the command to run there as well.
-- `annotation/` is tracked and holds human annotations. `export_annotation.py` refuses to overwrite a sheet without `--force`; keep it that way.
+- `annotation/` is tracked and holds human annotations. `export_annotation.py` refuses to overwrite a sheet without `--force`; keep it that way. `annotation/标注说明.md` is the rule book the annotators work from: change it together with the sheet columns, and never after a round of annotation has started without telling the user.
 
 ## Commands
 

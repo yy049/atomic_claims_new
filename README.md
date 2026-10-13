@@ -289,6 +289,8 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 
 ### 人工盲标与评分
 
+各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。
+
 ```bash
 python scripts/export_annotation.py outputs_pilot_v3 --out-dir annotation/pilot_v3   # 导出
 python scripts/export_annotation.py --score annotation/pilot_v3                      # 标完后评分
