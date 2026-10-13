@@ -257,37 +257,52 @@ def read_records(path):
     return records
 
 
-def relabel_run(output_dir):
-    """Rewrite labels.jsonl and the figures of stats.json with the current label rule."""
-    labels_path = os.path.join(output_dir, "labels.jsonl")
-    stats_path = os.path.join(output_dir, "stats.json")
-    records = list(read_records(labels_path).values())
-    if not records:
-        print(f"{labels_path} 不存在或是空的。", file=sys.stderr)
-        return 1
-    before = collections.Counter(c["label"] for r in records for c in r["claims"])
+def _claims_of(record):
+    """Every labelled claim of a gold-side record or of a response-side one."""
+    parts = [record] + [record[side] for side in ("chosen", "rejected") if isinstance(record.get(side), dict)]
+    return [claim for part in parts for claim in part.get("claims") or []]
+
+
+def _relabel_file(path, stats_path, summarize_records):
+    """Rewrite one jsonl of labelled records, and the figures of its stats file."""
+    records = list(read_records(path).values())
+    before = collections.Counter(c["label"] for r in records for c in _claims_of(r))
     for record in records:
         relabel(record)
-    after = collections.Counter(c["label"] for r in records for c in r["claims"])
-    backup = labels_path + ".bak"
-    try:
-        if not os.path.exists(backup):          # keep the labels the run itself wrote
-            os.replace(labels_path, backup)
-        with open(labels_path, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except OSError as err:
-        print(f"写不了 {output_dir}（{err}）：检查目录的属主和权限。", file=sys.stderr)
-        return 1
-    summary = summarize(records)
+    after = collections.Counter(c["label"] for r in records for c in _claims_of(r))
+    backup = path + ".bak"
+    if not os.path.exists(backup):              # keep the labels the run itself wrote
+        os.replace(path, backup)
+    with open(path, "w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    summary = summarize_records(records)
     if os.path.exists(stats_path):
         with open(stats_path, encoding="utf-8") as f:
             summary["run"] = json.load(f).get("run", {})
     with open(stats_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
-    print(f"{len(records)} 题按当前规则重新贴标签（原文件保留为 {backup}）")
+    print(f"{os.path.basename(path)}：{len(records)} 题按当前规则重新贴标签（运行时写下的文件保留为 {backup}）")
     for label in LABELS:
         print(f"  {label:13} {before[label]:6} -> {after[label]:6}")
+
+
+def relabel_run(output_dir):
+    """Apply the current label rule to labels.jsonl and, when it is there, responses.jsonl."""
+    from .responses import summarize as summarize_responses
+    labels_path = os.path.join(output_dir, "labels.jsonl")
+    responses_path = os.path.join(output_dir, "responses.jsonl")
+    if not read_records(labels_path):
+        print(f"{labels_path} 不存在或是空的。", file=sys.stderr)
+        return 1
+    try:
+        _relabel_file(labels_path, os.path.join(output_dir, "stats.json"), summarize)
+        if os.path.exists(responses_path):
+            _relabel_file(responses_path, os.path.join(output_dir, "responses_stats.json"),
+                          summarize_responses)
+    except OSError as err:
+        print(f"写不了 {output_dir}（{err}）：检查目录的属主和权限。", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -1030,12 +1030,22 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(assign_label("supported", True, False, False), "2")
 
     def test_relabel_applies_the_current_rule_to_stored_outcomes(self):
+        clear = {"doc": 1, "support": True, "clear": True}
+        shaky = {"doc": 1, "support": True, "clear": False}
+        clash = {"doc": 2, "support": False, "clear": False, "contradicts": True}
         record = {"ask_points": ["a?"], "coverage": None, "claims": [
-            {"label": "4", "hits": [], "flipped": False, "fact": {"status": "supported", "unstable": True}},
-            {"label": "1", "hits": [1], "flipped": True, "fact": {"status": "supported", "unstable": False}}]}
+            {"label": "4", "hits": [], "flipped": False, "fact": {"docs": [shaky]}},
+            {"label": "1", "hits": [1], "flipped": True, "fact": {"docs": [clear]}},
+            # an older rule made this "4" because another document was flagged as contradicting
+            {"label": "4", "hits": [1], "flipped": False, "fact": {"unstable": True, "docs": [clear, clash]}}],
+            "chosen": {"claims": [{"label": "1", "hits": [1], "flipped": False, "fact": {"docs": [clash]}}]}}
         relabel(record)
-        self.assertEqual([c["label"] for c in record["claims"]], ["2", "4"])
-        self.assertEqual(record["coverage"]["points"], ["uncertain"])
+        self.assertEqual([c["label"] for c in record["claims"]], ["2", "4", "1"])
+        self.assertEqual(record["claims"][2]["fact"]["contradicting_docs"], [2])
+        self.assertEqual(record["coverage"]["points"], ["covered"])
+        # the response side of a record is relabelled the same way
+        self.assertEqual((record["chosen"]["claims"][0]["label"], record["chosen"]["coverage"]["behaviour"]),
+                         ("3", "refuse"))
 
     def test_coverage_states(self):
         claims = [{"label": "1", "hits": [1]}, {"label": "4", "hits": [2]}, {"label": "insufficient", "hits": [3]},
@@ -1087,9 +1097,11 @@ class GatesTest(unittest.TestCase):
         result, calls, _ = self.fact({("B", "c"): (0.01, 0.02, 0.3)})
         self.assertEqual((result["status"], calls["conflict_judge"]), ("insufficient", 0))
 
-        # supported by one document, contradicted by another: the evidence disagrees
+        # supported clearly by one document and flagged as contradicted by another: the flag is
+        # kept, but it does not unsettle the support
         result, _, _ = self.fact({("A", "c"): (0.99, 0.99, 0.0), ("B", "c"): (0.01, 0.02, 0.93)})
-        self.assertEqual((result["status"], result["unstable"]), ("supported", True))
+        self.assertEqual((result["status"], result["unstable"], result["contradicting_docs"]),
+                         ("supported", False, [2]))
 
     def item(self, *claims, **extra):
         return {"id": "align/train/7", "dataset": "asqa", "question": "Q?", "docs": self.DOCS,
@@ -1329,6 +1341,22 @@ class LabelCliTest(unittest.TestCase):
             code, text = self.run_cli(root, "--responses")                 # nothing left to do
             self.assertIn("已完成 1 题，待处理 0 题", text)
 
+            # --relabel covers the response side as well
+            record["chosen"]["claims"][0]["label"] = "4"
+            with open(os.path.join(root, "out", "responses.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = asyncio.run(label.run(label.parse_args(
+                    ["--relabel", "--output-dir", os.path.join(root, "out")])))
+            self.assertEqual(code, 0)
+            self.assertIn("responses.jsonl：1 题", out.getvalue())
+            with open(os.path.join(root, "out", "responses.jsonl"), encoding="utf-8") as f:
+                self.assertEqual(json.loads(f.readline())["chosen"]["claims"][0]["label"], "1")
+            with open(os.path.join(root, "out", "responses_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual(stats["all"]["chosen"]["labels"]["1"], 1)
+            self.assertIn("seconds", stats["run"])                          # the run's own figures stay
+
     def test_refusals_have_no_claims(self):
         with tempfile.TemporaryDirectory() as root:
             self.write(root)
@@ -1360,6 +1388,7 @@ class LabelCliTest(unittest.TestCase):
                     ["--relabel", "--output-dir", os.path.join(root, "out")])))
             self.assertEqual(code, 0)
             self.assertIn("4                  1 ->      0", out.getvalue())
+            self.assertNotIn("responses.jsonl", out.getvalue())            # no response-side run here
             with open(labels, encoding="utf-8") as f:
                 self.assertEqual([c["label"] for c in json.loads(f.readline())["claims"]],
                                  ["1", "3", "2", "insufficient"])
@@ -1503,9 +1532,9 @@ class ExportAnnotationTest(unittest.TestCase):
     def record(self, number, labels):
         claims = []
         for n, wanted in enumerate(labels):
-            fact = {"status": self.FACTS[wanted], "unstable": wanted == "4",
-                    "supporting_docs": [1] if self.FACTS[wanted] == "supported" else [],
-                    "contradicting_docs": [2] if wanted == "3" else []}
+            supported = self.FACTS[wanted] == "supported"
+            fact = {"docs": [{"doc": 1, "support": supported, "clear": supported and wanted != "4"},
+                             {"doc": 2, "support": False, "clear": False, "contradicts": wanted == "3"}]}
             claims.append({"cid": f"g{n}", "text": f"Claim {n} of question {number}.", "label": "stale",
                            "hits": [] if wanted == "2" else [1], "flipped": False, "fact": fact})
         return {"id": f"align/train/{number}", "dataset": "asqa", "question": f"= Question {number}?",
@@ -1568,12 +1597,42 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual(code, 0, text)
             with open(os.path.join(sheets, "score.json"), encoding="utf-8") as f:
                 report = json.load(f)["asqa"]
+            with open(path, encoding="utf-8-sig") as f:              # Chinese Excel saves "CSV" as GBK
+                saved = f.read()
+            with open(path, "w", encoding="gbk") as f:
+                f.write(saved)
+            self.assertEqual(self.run_script("--score", sheets)[0], 0)
+            with open(os.path.join(sheets, "score.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["asqa"], report)
             self.assertEqual((report["annotated"], report["fact_gate"]["accuracy"]), (19, round(18 / 19, 4)))
             self.assertEqual(report["fact_gate"]["pipeline_vs_human"]["supported"]["insufficient"], 1)
             self.assertEqual(report["answer_gate"]["accuracy"], 1.0)
             self.assertEqual(report["label_agreement"]["1"], {"n": 4, "agree": 0.75})
             self.assertEqual(report["ask_points"]["reasonable"], 1.0)
             self.assertIn("label_agreement_weighted", report)
+            self.assertEqual((report["fact_gate"]["support_precision"], report["fact_gate"]["support_recall"]),
+                             (round(11 / 12, 4), 1.0))            # 12 judged, one of them wrongly
+            self.assertEqual((report["answer_gate"]["hit_precision"], report["answer_gate"]["hit_recall"]), (1.0, 1.0))
+
+            # the same annotations score a later run of the pipeline: here one in which the
+            # answer gate no longer accepts anything
+            later = os.path.join(root, "later")
+            os.makedirs(later)
+            with open(os.path.join(root, "labels.jsonl"), encoding="utf-8") as f:
+                records = [json.loads(line) for line in f]
+            for record in records:
+                for claim in record["claims"]:
+                    claim["hits"] = []
+            with open(os.path.join(later, "labels.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(record) + "\n" for record in records)
+            code, text = self.run_script("--score", sheets, "--run", later)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "score.later.json"), encoding="utf-8") as f:
+                rescored = json.load(f)["asqa"]
+            self.assertEqual((rescored["annotated"], rescored["answer_gate"]["hit_recall"]), (19, 0.0))
+            self.assertEqual(rescored["label_agreement"]["1"]["n"], 0)          # every supported claim is "2" now
+            with open(os.path.join(sheets, "key.jsonl"), encoding="utf-8") as f:   # the key itself is untouched
+                self.assertEqual({e["row"]: e for e in map(json.loads, f)}, key)
 
 
 if __name__ == "__main__":

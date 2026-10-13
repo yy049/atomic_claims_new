@@ -39,13 +39,43 @@ def assign_label(fact_status, fact_unstable, hit, flipped):
     return "4" if fact_unstable or flipped else "1"
 
 
-def relabel(record):
-    """Recompute the labels and the coverage of a stored record from the gate outcomes it
-    keeps, so a change of the rule needs no new model calls."""
-    for claim in record["claims"]:
+def fact_summary(verdicts):
+    """Fact-gate outcome of a claim from its per-document verdicts."""
+    supporting = [v for v in verdicts if v["support"]]
+    contradicting = [v for v in verdicts if v.get("contradicts")]
+    status = "supported" if supporting else "contradicted" if contradicting else "insufficient"
+    # Support is unstable when no document supports the claim clearly. A document flagged as
+    # contradicting does not unsettle it: against human judgement those flags were wrong for
+    # every supported claim checked (13 of 13), and for 94% of the claims labelled "3".
+    unstable = status == "supported" and not any(v["clear"] for v in supporting)
+    return {
+        "status": status, "unstable": unstable,
+        "supporting_docs": [v["doc"] for v in supporting],
+        "contradicting_docs": [v["doc"] for v in contradicting],
+        "docs": verdicts,
+    }
+
+
+def relabel_claims(claims):
+    for claim in claims:
+        claim["fact"] = fact_summary(claim["fact"]["docs"])
         claim["label"] = assign_label(claim["fact"]["status"], claim["fact"]["unstable"],
                                       bool(claim["hits"]), claim["flipped"])
-    record["coverage"] = coverage(record["ask_points"], record["claims"])
+    return claims
+
+
+def relabel(record):
+    """Recompute the labels and the coverage of a stored record from the gate outcomes it
+    keeps, so a change of the rule needs no new model calls. Works for a gold-side record
+    and for a response-side one (with its "chosen" / "rejected" parts)."""
+    if "claims" in record:
+        relabel_claims(record["claims"])
+        record["coverage"] = coverage(record["ask_points"], record["claims"])
+    for side in ("chosen", "rejected"):
+        part = record.get(side)
+        if isinstance(part, dict) and "claims" in part:
+            relabel_claims(part["claims"])
+            part["coverage"] = coverage(record["ask_points"], part["claims"])
     return record
 
 
@@ -243,18 +273,7 @@ class Gates:
 
     async def fact(self, claim, docs):
         verdicts = await asyncio.gather(*(self._doc_verdict(claim, doc) for doc in docs))
-        supporting = [v for v in verdicts if v["support"]]
-        contradicting = [v for v in verdicts if v.get("contradicts")]
-        status = "supported" if supporting else "contradicted" if contradicting else "insufficient"
-        # Support is unstable when no document supports it clearly, or the evidence disagrees.
-        unstable = status == "supported" and (
-            not any(v["clear"] for v in supporting) or bool(contradicting))
-        return {
-            "status": status, "unstable": unstable,
-            "supporting_docs": [v["doc"] for v in supporting],
-            "contradicting_docs": [v["doc"] for v in contradicting],
-            "docs": verdicts,
-        }
+        return fact_summary(list(verdicts))
 
     # ---------------------------------------------------------- per item
 

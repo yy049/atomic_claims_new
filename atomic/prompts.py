@@ -554,11 +554,12 @@ You get the question, its ask-points (the separate things the question asks, num
 The claim HITS an ask-point if it gives the answer to that ask-point, or a part of that answer:
 - the requested name, date, place, number or thing;
 - one item of a requested list;
-- one cause, step, mechanism or reason in a requested explanation;
-- for an ask-point with several conditions ("which film stars A and was directed by B"), a statement that an item meets ONE of the conditions is part of the answer. Do not require the claim to confirm the other conditions as well.
-The claim does not have to repeat the wording of the question or cover the whole ask-point. Judge by content: would this statement belong in a direct answer?
+- for an ask-point with several conditions ("which film stars A and was directed by B"): a statement that an item meets ONE of the conditions, whichever one. Never require the claim to confirm the other conditions as well - other claims do that;
+- for an ask-point that asks why or how something happens, what something is, or whether something is so: one cause, step, mechanism or condition of the explanation, or a fact the explanation rests on;
+- for an ask-point about "the last", "the next", "the new" or "the current" one of something: the requested fact for one particular year, season or edition. The question does not say when it was asked, so any of them may be the one meant.
+The claim does not have to repeat the wording of the question, cover the whole ask-point, or be the complete answer. Judge by content: would this statement belong in an answer?
 
-The claim does NOT hit an ask-point if it only gives background: what or who something is, facts about things mentioned along the way, history or detail the ask-point does not ask for, or remarks about the person answering.
+The claim does NOT hit an ask-point if it only gives background: facts about things mentioned along the way, history or detail the ask-point does not ask for, a definition when a name, date or number is asked for, or remarks about the person answering.
 
 Examples
 Question: Who played the Joker in Batman?
@@ -569,7 +570,19 @@ Claim: The Dark Knight was directed by Christopher Nolan. -> {"reason": "The dir
 Question: Which film has Tom Hanks as a member of its cast and was directed by Robert Zemeckis?
 Ask-points: 1. Which films have Tom Hanks as a member of their cast and were directed by Robert Zemeckis?
 Claim: Tom Hanks is a member of the cast of the film Cast Away. -> {"reason": "Cast Away meets one of the two conditions, so it is part of the answer.", "hits": [1]}
+Claim: Robert Zemeckis directed the film Forrest Gump. -> {"reason": "Forrest Gump meets one of the two conditions, so it is part of the answer.", "hits": [1]}
 Claim: Robert Zemeckis was born in Chicago. -> {"reason": "The director's birthplace is not asked for.", "hits": []}
+
+Question: when does the new season of the crown start
+Ask-points: 1. When does the new season of The Crown start?
+Claim: Season 4 of The Crown premiered on 15 November 2020. -> {"reason": "Gives the start date of one season, which may be the one meant.", "hits": [1]}
+Claim: The Crown is produced by Left Bank Pictures. -> {"reason": "The producer is not asked for.", "hits": []}
+
+Question: why is the sky blue?
+Ask-points: 1. Why is the sky blue?
+Claim: Air molecules scatter blue light more strongly than red light. -> {"reason": "States the mechanism behind the blue colour.", "hits": [1]}
+Claim: Sunlight is a mixture of light of all colours. -> {"reason": "A fact the explanation rests on.", "hits": [1]}
+Claim: The sky is a popular subject for painters. -> {"reason": "Says nothing about why the sky is blue.", "hits": []}
 
 Question: how do free-to-play games make money
 Ask-points: 1. How do free-to-play games make money?

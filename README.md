@@ -174,7 +174,8 @@ bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   
 文档原文）、`selection.jsonl`（选中的题）、`stats.json`（标签分布、覆盖度、与训练数据自带的
 "回答 / 拒答"是否一致等）、`errors.jsonl`（本次运行失败的题和原因）。重新运行会跳过已完成的题。
 
-标签规则改了以后不用重跑模型，按存下来的各关结果重新贴标签即可（原文件保留为 `.bak`）：
+标签规则改了以后不用重跑模型，按存下来的各关结果重新贴标签即可（`labels.jsonl` 和
+`responses.jsonl` 都会处理，运行时写下的文件保留为 `.bak`）：
 
 ```bash
 python -m atomic.label --relabel --output-dir outputs_pilot_v3
@@ -205,12 +206,16 @@ bash scripts/run_job.sh label --responses --output-dir outputs_pilot_v3   # 需�
 ```bash
 python scripts/export_annotation.py outputs_pilot_v3 --out-dir annotation/pilot_v3   # 导出
 python scripts/export_annotation.py --score annotation/pilot_v3                      # 标完后评分
+python scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v4   # 用同一份标注评新一版
 ```
 
 每个数据集导出约 100 条陈述（五种标签各取相同条数，每题最多 4 条，同一题的行相邻），表里只有
 问题、问点、陈述和文档，没有流水线的任何结论。标注者填三列：`证据判断`（支持 / 矛盾 / 不足）、
 `回答问题`（是 / 否）、`问点合理`（每题第一行填，是 / 否）。`key.jsonl` 是流水线的结论，标注时不要看。
-评分给出事实关的混淆表、回答关的一致率、各标签与人工一致的比例，以及按全量标签分布加权后的一致率。
+评分给出事实关的混淆表、两关各自的准确率和找回率、各标签与人工一致的比例。带 `--run` 时按
+"题目编号 + 陈述编号"把同一批人工标注对到另一次运行的结果上，改完提示词可以直接比较。
+注意：各标签内的抽样偏向已经入选的问题，所以这些数字描述的是被标注的行，不是全量的无偏估计；
+表格可以用 Excel 另存（UTF-8 或 GBK 都能读）。
 已有的表格不会被覆盖（里面可能有标注），确认不要了才加 `--force`。
 
 ## 导出表格供人工检查

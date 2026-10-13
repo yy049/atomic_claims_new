@@ -2,6 +2,7 @@
 
     python scripts/export_annotation.py outputs_pilot_v3 --out-dir annotation/pilot_v3
     python scripts/export_annotation.py --score annotation/pilot_v3
+    python scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v4
 
 Export writes one sheet per dataset, <dataset>_annotate.csv: about 100 claims, one per
 row, each with the question, the ask-points and the documents the pipeline saw - and
@@ -17,15 +18,22 @@ The annotator fills in:
   问点合理    是 / 否              first row of a question only: are the ask-points right?
 
 --score compares the filled sheets with the pipeline, per gate and per label. Rows
-without a 证据判断 are skipped, so a partly annotated sheet can be scored.
+without a 证据判断 are skipped, so a partly annotated sheet can be scored. With --run the
+same annotations are compared with a later run of the pipeline on the same questions
+(claims are matched by question id and claim id), which turns the sheets into a fixed
+development set; the result goes to score.<run>.json.
 
-The files are UTF-8 with a byte-order mark (Excel and WPS show them correctly). An
-existing sheet is never overwritten, because it may hold annotations: pass --force or
+The within-label samples favour questions that already have a claim in the sheet, so the
+figures describe the annotated rows; they are not unbiased estimates for the whole run.
+
+The files are UTF-8 with a byte-order mark (Excel and WPS show them correctly); a sheet
+saved back as plain "CSV" by a Chinese Excel (GBK) is read as well. An existing sheet is never overwritten, because it may hold annotations: pass --force or
 another --out-dir.
 """
 import argparse
 import collections
 import csv
+import io
 import json
 import os
 import random
@@ -167,6 +175,17 @@ def _column(row, name):
     return ""
 
 
+def _read_sheet(path):
+    """Rows of a sheet. Chinese Excel saves plain "CSV" in GBK rather than UTF-8."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("gb18030")
+    return list(csv.DictReader(io.StringIO(text, newline="")))
+
+
 def read_annotations(sheet_dir):
     """row id -> {"fact", "answers", "points_ok"}; values the annotator left empty or wrote
     in a form we do not know are None."""
@@ -174,15 +193,14 @@ def read_annotations(sheet_dir):
     for name in sorted(os.listdir(sheet_dir)):
         if not name.endswith("_annotate.csv"):
             continue
-        with open(os.path.join(sheet_dir, name), encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                fact, answer, points = (_column(row, c) for c in (FACT, ANSWER, POINTS))
-                for value, known in ((fact, FACT_VALUES), (answer, YES_NO), (points, YES_NO)):
-                    if value and value != "—" and value.lower() not in known:
-                        unknown[value] += 1
-                found[_column(row, "编号").lstrip("'")] = {
-                    "fact": FACT_VALUES.get(fact), "answers": YES_NO.get(answer.lower()),
-                    "points_ok": YES_NO.get(points.lower())}
+        for row in _read_sheet(os.path.join(sheet_dir, name)):
+            fact, answer, points = (_column(row, c) for c in (FACT, ANSWER, POINTS))
+            for value, known in ((fact, FACT_VALUES), (answer, YES_NO), (points, YES_NO)):
+                if value and value != "—" and value.lower() not in known:
+                    unknown[value] += 1
+            found[_column(row, "编号").lstrip("'")] = {
+                "fact": FACT_VALUES.get(fact), "answers": YES_NO.get(answer.lower()),
+                "points_ok": YES_NO.get(points.lower())}
     return found, unknown
 
 
@@ -190,6 +208,10 @@ def expected(label):
     """What a human should say about a claim if the pipeline's label is right."""
     return {"1": ("supported", True), "4": ("supported", True), "2": ("supported", False),
             "3": ("contradicted", None), "insufficient": ("insufficient", None)}[label]
+
+
+def _ratio(part, whole):
+    return round(part / whole, 4) if whole else None
 
 
 def score_rows(rows, population=None):
@@ -210,12 +232,20 @@ def score_rows(rows, population=None):
         "fact_gate": {
             "accuracy": round(sum(n for (ours, theirs), n in table.items() if ours == theirs)
                               / len(rows), 4),
+            # of the claims the pipeline calls supported, how many the human does - and back
+            "support_precision": _ratio(table[("supported", "supported")],
+                                        sum(n for (ours, _), n in table.items() if ours == "supported")),
+            "support_recall": _ratio(table[("supported", "supported")],
+                                     sum(n for (_, theirs), n in table.items() if theirs == "supported")),
             "pipeline_vs_human": {ours: {theirs: table[(ours, theirs)] for theirs in FACT_NAMES}
                                   for ours in FACT_NAMES}},
         "answer_gate": {
             "annotated": len(answered),
-            "accuracy": round(sum(ours == theirs for ours, theirs in answered) / len(answered), 4)
-            if answered else None,
+            "accuracy": _ratio(sum(ours == theirs for ours, theirs in answered), len(answered)),
+            "hit_precision": _ratio(sum(ours and theirs for ours, theirs in answered),
+                                    sum(ours for ours, _ in answered)),
+            "hit_recall": _ratio(sum(ours and theirs for ours, theirs in answered),
+                                 sum(theirs for _, theirs in answered)),
             "pipeline_hit__human_no": sum(ours and not theirs for ours, theirs in answered),
             "pipeline_no_hit__human_yes": sum(theirs and not ours for ours, theirs in answered)},
         "label_agreement": per_label,
@@ -229,11 +259,42 @@ def score_rows(rows, population=None):
     return result
 
 
-def score(sheet_dir):
+def key_from_run(key, run_dir):
+    """The key entries with the conclusions of another run on the same questions, and that
+    run's label counts per dataset. Claims the run does not have are left out."""
+    records = {record_id: relabel(record) for record_id, record in read_records(
+        os.path.join(run_dir, "labels.jsonl")).items()}
+    fresh, missing = [], 0
+    for entry in key:
+        record = records.get(entry["id"])
+        claim = next((c for c in record["claims"] if c["cid"] == entry["cid"]), None) if record else None
+        if claim is None or claim["text"] != entry["claim"]:
+            missing += 1
+            continue
+        fact = claim["fact"]
+        fresh.append({**entry, "label": claim["label"], "fact": fact["status"],
+                      "fact_unstable": fact["unstable"], "supporting_docs": fact["supporting_docs"],
+                      "contradicting_docs": fact["contradicting_docs"], "hits": claim["hits"],
+                      "flipped": claim["flipped"]})
+    if missing:
+        print(f"{run_dir} 里找不到 {missing} 条已标注的陈述（题目或陈述不同），已跳过。", file=sys.stderr)
+    population = collections.defaultdict(collections.Counter)
+    for record in records.values():
+        population[record["dataset"]].update(claim["label"] for claim in record["claims"])
+    return fresh, {dataset: {"population": dict(counts)} for dataset, counts in population.items()}
+
+
+def score(sheet_dir, run_dir=None):
     with open(os.path.join(sheet_dir, "key.jsonl"), encoding="utf-8") as f:
         key = [json.loads(line) for line in f]
     with open(os.path.join(sheet_dir, "sampling.json"), encoding="utf-8") as f:
         sampling = json.load(f)["datasets"]
+    target = "score.json"
+    if run_dir:
+        key, sampling = key_from_run(key, run_dir)
+        target = f"score.{os.path.basename(os.path.normpath(run_dir))}.json"
+        for counts in sampling.values():
+            counts["population"] = collections.Counter(counts["population"])
     humans, unknown = read_annotations(sheet_dir)
     rows = [(entry, humans[entry["row"]]) for entry in key
             if humans.get(entry["row"], {}).get("fact")]
@@ -253,32 +314,40 @@ def score(sheet_dir):
             report[dataset]["ask_points"] = {"questions": len(judged),
                                              "reasonable": round(sum(judged) / len(judged), 4)}
     report["all"] = score_rows(rows)
-    with open(os.path.join(sheet_dir, "score.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(sheet_dir, target), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
 
     for name, figures in report.items():
         print(f"\n===== {name}：已标注 {figures['annotated']} 条 =====")
         fact = figures["fact_gate"]
-        print(f"事实关：与人工一致 {fact['accuracy']:.1%}")
+        print(f"事实关：与人工一致 {fact['accuracy']:.1%}；流水线判“支持”的准确率 "
+              f"{_percent(fact['support_precision'])}，人工判“支持”的被找回 {_percent(fact['support_recall'])}")
         print("  流水线＼人工   " + "".join(f"{FACT_NAMES[t]:>6}" for t in FACT_NAMES))
         for ours in FACT_NAMES:
             print(f"  {FACT_NAMES[ours]:<10}" + "".join(
                 f"{fact['pipeline_vs_human'][ours][theirs]:>8}" for theirs in FACT_NAMES))
         answer = figures["answer_gate"]
         if answer["annotated"]:
-            print(f"回答关：与人工一致 {answer['accuracy']:.1%}（{answer['annotated']} 条；"
-                  f"流水线判回答而人工判否 {answer['pipeline_hit__human_no']}，"
+            print(f"回答关：与人工一致 {answer['accuracy']:.1%}（{answer['annotated']} 条）；"
+                  f"流水线判“回答”的准确率 {_percent(answer['hit_precision'])}，"
+                  f"人工判“回答”的被找回 {_percent(answer['hit_recall'])}"
+                  f"（流水线判回答而人工判否 {answer['pipeline_hit__human_no']}，"
                   f"流水线判否而人工判回答 {answer['pipeline_no_hit__human_yes']}）")
         print("各标签与人工一致的比例：" + "  ".join(
             f"{label}={v['agree']:.0%}({v['n']})" for label, v in figures["label_agreement"].items()
             if v["n"]))
         if "label_agreement_weighted" in figures:
-            print(f"按全量标签分布加权后的一致率：{figures['label_agreement_weighted']:.1%}")
+            print(f"按全量标签分布加权后的一致率：{figures['label_agreement_weighted']:.1%}"
+                  "（各标签内的抽样偏向已入选的问题，仅供参考）")
         if "ask_points" in figures:
             print(f"问点合理：{figures['ask_points']['reasonable']:.1%}"
                   f"（{figures['ask_points']['questions']} 个问题）")
-    print(f"\n详细结果 -> {os.path.join(sheet_dir, 'score.json')}")
+    print(f"\n详细结果 -> {os.path.join(sheet_dir, target)}")
     return 0
+
+
+def _percent(value):
+    return "—" if value is None else f"{value:.1%}"
 
 
 def main(argv=None):
@@ -290,9 +359,12 @@ def main(argv=None):
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--force", action="store_true", help="overwrite existing sheets")
     parser.add_argument("--score", metavar="DIR", help="score the filled sheets in DIR")
+    parser.add_argument("--run", metavar="RUN_DIR",
+                        help="with --score: compare the annotations with this run instead of the "
+                             "one the sheets were drawn from")
     args = parser.parse_args(argv)
     if args.score:
-        return score(args.score)
+        return score(args.score, args.run)
     if not args.run_dir:
         parser.error("give a run directory to export from, or --score DIR")
     return export(args)
