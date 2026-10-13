@@ -4,3 +4,4 @@ outputs*/
 outputs*.zip
 logs/
 .venv/
+data_extra/

@@ -165,16 +165,19 @@ AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label -
 
 #### 补拆缺的题
 
-第一阶段拆 ELI5 时只取了 `explainlikeimfive` 子版块，训练集里其余的 ELI5 题因此没有陈述。
-按清单补拆，结果放到另一个目录，再让标注同时读两个目录：
+Trust-Align 训练集里的 ELI5 题取自 `eli5_category`（2017-01 至 2021-06 的帖子，训练 91,772 /
+验证 5,446 + 2,375 / 测试 5,411），第一阶段用的那份 ELI5 只覆盖了其中约三分之一，其余的题因此
+没有陈述。把 `eli5_category` 的四个文件放到超算上（`eli5-category-{train,validation-1,validation-2,test}.json.gz`，
+共约 73 MB，来源是该数据集加载脚本里的地址 `https://jingshensn2.github.io/eli5c/datasets/`；
+本地 `data_extra/eli5_category/` 有一份，不进 git），按清单补拆到另一个目录，再让标注同时读两个目录：
 
 ```bash
-# 1. 先看清单里的题在数据集里有多少、在哪个划分和子版块（不加载模型，登录节点即可）
+# 1. 先看清单里的题在数据集里有多少、在哪个划分（不加载模型，登录节点即可）
 python -m atomic.run --dataset eli5 --list-only --output-dir outputs_extra \
-    --questions outputs_label_full/missing_gold.jsonl --set datasets.eli5.subreddits=null
+    --data /data/t_2014041/datasets/eli5_category --questions outputs_label_full/missing_gold.jsonl
 # 2. 只拆清单里的题（--questions 可以给多个文件，评测集的 json 也可以直接给）
 bash scripts/run_job.sh eli5 --output-dir outputs_extra \
-    --questions outputs_label_full/missing_gold.jsonl --set datasets.eli5.subreddits=null
+    --data /data/t_2014041/datasets/eli5_category --questions outputs_label_full/missing_gold.jsonl
 # 3. 标注时两个目录都读；之后照常跑 --responses 和 --targets
 bash scripts/run_job.sh label --per-dataset 0 --all-records --any-split \
     --match outputs_full outputs_extra --output-dir outputs_label_full
@@ -259,8 +262,11 @@ bash scripts/run_job.sh label --targets --output-dir outputs_label_full
 python -m atomic.label --targets --render --output-dir outputs_label_full   # 只改了固定写法时：重新生成文本，不跑模型
 ```
 
-1. **可回答内容**（`pool`）：标准答案和正例回答里判为 ①/④ 的陈述，说的是同一件事的合并成一条
-   "事实"（词面重合够多且 NLI 互相蕴含）。来源里有一处判 ① 就算确定，否则算不确定。
+1. **可回答内容**（`pool`）：标准答案和正例回答里判为 ①/④ 的陈述，每个意思只留一条"事实"。
+   两条陈述词面重合够多（`targets.merge_overlap`）时用 NLI 比较：互相蕴含的并成一条（两边的
+   文档都算）；只有一边蕴含另一边的，留说得多的那条（"进过第 4、8、9、11 届超级碗"留下，
+   "进过第 9 届超级碗"去掉），但不会为了留一条不确定的而丢掉确定的。
+   来源里有一处判 ① 就算确定，否则算不确定。
    列表题（QAMPARI）一条事实是答案列表里的一项：某个来源关于这一项的陈述全部有证据支持
    （①/②/④，多条件问题要每个条件都有证据），且至少一条是 ①/④，才保留。
 2. **行为**：每个问点都有事实命中 → 回答；只有一部分 → 部分回答；一个都没有 → 拒答。两个开关：
@@ -271,21 +277,30 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 
    两个开关都不影响写句子（有事实的记录都会写），改了以后用 `--targets --render` 重新生成即可。
 3. **写**：Qwen 只看问题和事实（不看文档）写句子，并标明每句用了哪几条事实；确定和不确定的
-   事实不能写进同一句。模型漏掉的事实、混写的句子，直接用事实原文。列表题不用模型，按条目拼。
-4. **核对**（`targets.audit`）：把写好的回答像模型回答一样拆成陈述、过三关；哪一句里有没证据的
-   陈述，或者引用的文档不支持它，就把这一句换回它所依据的事实原文。
+   事实不能写进同一句。混写的句子直接用事实原文。模型没有标出的事实，先用 NLI 看已写的句子
+   是否已经说了它（说了就记在那一句的 `also` 里，不再重复），没说的才用事实原文补上。
+   列表题不用模型，按条目拼。
+4. **核对**（`targets.audit`）：把写好的回答像模型回答一样拆成陈述、过三关。模型改写过的句子里
+   有没证据的陈述，或者引用的文档不支持它，就把这一句换回它所依据的事实原文。句子本身就是
+   事实原文而核对不过的（流水线两次判断不一致），保留原句，在 `sentences[].check` 里标出原因
+   （`unsupported` 陈述没有证据 / `citation` 有证据但不在所引的文档里）。
 5. **成文**：每句后面是支持它的文档编号（尽量少：优先选能同时支持多条事实的文档）；
    不确定的句子 / 条目加 `(uncertain)`；部分回答在末尾为每个没有答案的问点加一句
    `No answer was found in the search results for: <问点>`；拒答用 Trust-Align 的原句，
    问点不止一个时同样逐个列出。这三种固定写法在配置的 `targets` 一节，评测时可以原样去掉。
 
-输出 `targets.jsonl`（每条记录一行：`pool`、`behaviour`、`sentences`（每句用了哪些事实、是谁写的、
-是否不确定、引用）、`audit`（核对时拆出的陈述和标签）、`target`（最终文本）、`given`（正例 / 负例
+输出 `targets.jsonl`（每条记录一行：`pool`、`behaviour`、`sentences`（每句用了哪些事实、顺带说了
+哪些事实 `also`、是谁写的、是否不确定、引用、核对是否不过 `check`）、`audit`（核对时拆出的陈述和标签）、`target`（最终文本）、`given`（正例 / 负例
 回答各给出了 `pool` 里的哪几条））和 `targets_stats.json`。后者里的 `pooled_coverage` 是问点内部的
 覆盖度：文档能回答的事实里，一个回答给出了多少；`vs_positive_response` 是只看证据时我们的
 "回答 / 拒答"与数据集自带决定的对照（不受 `when_dataset_refuses` 影响，记录里对应
-`evidence_behaviour`；`behaviour` 是按开关定下来的最终行为）；`replaced` 是各种原因换回事实原文的次数；`check_supported` 是核对时
-有证据支持的陈述占比。
+`evidence_behaviour`；`behaviour` 是按开关定下来的最终行为）；`replaced` 是写和核对两步里各种情况的次数
+（`left_out` 模型漏掉、用原文补上的事实，`restated` 已有句子说过、没有重复的事实，`mixed` 混写，
+`unsupported` 改写的句子核对不过、换回原文，`check_disagrees_on_fact` 原文句子核对不过、保留）；
+`sentences_failing_check` 和 `failing_check_share` 是最终文本里核对不过的句子数，以及它们在确定 /
+不确定的句子里各占多少；`check_supported` 是核对时有证据支持的陈述占比。
+
+改了写回答的提示词或合并规则后要重写：先把原来的 `targets.jsonl` 改名（`--targets` 会跳过已有的记录）。
 
 ### 人工盲标与评分
 

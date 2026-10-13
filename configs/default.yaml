@@ -85,8 +85,10 @@ targets:                          # 阶段 4：由带标签的陈述写三档目
   sources: [gold, chosen]         # 哪些来源里判为 ①/④ 的陈述算"文档能回答的内容"：gold / chosen / rejected
   max_facts: 12                   # 一条回答最多写多少条事实（① 在前）；列表题不限
   max_citations: 3                # 每句最多引用几篇文档
-  merge_jaccard: 0.6              # 不同来源的两条陈述词面重合到这个程度，才用 NLI 判断是不是同一件事
-  audit: true                     # 写完后把目标回答再拆成陈述过一遍三关，没有证据的句子换回原陈述
+  merge_overlap: 0.5              # 两条陈述里较短那条的实词有这么大比例也出现在另一条里，才用 NLI 比较：
+                                  # 互相蕴含的并成一条；单向蕴含的只留说得多的那条（不会为留不确定的而丢掉确定的）
+  audit: true                     # 写完后把目标回答再拆成陈述过一遍三关：模型改写过的句子不过关就换回原陈述；
+                                  # 本身就是原陈述的句子不过关则保留，并在记录里标出（sentences[].check）
   # 以下两项决定"回答 / 部分回答 / 拒答"，改了以后同样用 --targets --render 重新生成，不用再跑模型
   when_dataset_refuses: evidence  # 数据集正例是拒答、而我们找到了可写的事实时：evidence=照证据回答 |
                                   # certain=至少有一条 ① 才回答 | follow=跟着数据集拒答

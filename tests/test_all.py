@@ -1889,28 +1889,42 @@ class TargetsTest(unittest.TestCase):
                           ("Punchline", "1", [5], ["g5", "g6"], [1]),
                           ("Awakenings", "4", [4], ["c1"], [1])])
 
-    def test_facts_that_say_the_same_merge_on_mutual_entailment(self):
+    def test_the_pool_keeps_every_statement_once(self):
         meaning = {"The tower was built in 1889.": 1, "The tower was built in the year 1889.": 1,
-                   "The tower was built in 1889 in Paris.": 2, "The bridge was built in 1889.": 3}
+                   "The tower was built in 1889 in Paris.": 2, "The bridge was built in 1889.": 3,
+                   "Paris hosted a fair.": 4}
         asked = []
 
         async def entails(premise, hypothesis):
             asked.append((premise, hypothesis))
             return meaning[premise] == meaning[hypothesis] or (meaning[premise], meaning[hypothesis]) == (2, 1)
 
-        def fact(text, origin, level="4"):
-            return {"text": text, "level": level, "hits": [1], "docs": [1], "origins": [origin]}
+        def fact(text, origin, level="4", hits=(1,), docs=(1,)):
+            return {"text": text, "level": level, "hits": list(hits), "docs": list(docs), "origins": [origin]}
 
-        facts = [fact("The tower was built in 1889.", "g0"), fact("The tower was built in the year 1889.", "c0", "1"),
-                 fact("The tower was built in 1889 in Paris.", "g1"), fact("The bridge was built in 1889.", "c1")]
-        merged = asyncio.run(targets.merge_same(facts, entails, 0.6))
-        # the one that says more (in Paris) entails the plain one, but not the other way round
-        self.assertEqual([(f["text"], f["level"], f["origins"]) for f in merged],
-                         [("The tower was built in 1889.", "1", ["g0", "c0"]),
-                          ("The tower was built in 1889 in Paris.", "4", ["g1"]),
-                          ("The bridge was built in 1889.", "4", ["c1"])])
+        def merged(*facts):
+            kept = asyncio.run(targets.merge_same(list(facts), entails, 0.5))
+            return [(f["text"], f["level"], f["origins"], f["hits"], f["docs"]) for f in kept]
+
+        # the same thing in other words: one fact, with the documents and the level of both
+        self.assertEqual(merged(fact("The tower was built in 1889.", "g0"),
+                                fact("The tower was built in the year 1889.", "c0", "1", docs=(2,)),
+                                fact("The bridge was built in 1889.", "c1"), fact("Paris hosted a fair.", "c2")),
+                         [("The tower was built in 1889.", "1", ["g0", "c0"], [1], [1, 2]),
+                          ("The bridge was built in 1889.", "4", ["c1"], [1], [1]),
+                          ("Paris hosted a fair.", "4", ["c2"], [1], [1])])
         # too few words in common: the models are not asked
-        self.assertFalse([pair for pair in asked if "The bridge was built in 1889." in pair])
+        self.assertFalse([pair for pair in asked if "Paris hosted a fair." in pair])
+        # one says more: it stays, in either order, and takes over the ask-points of the other,
+        # but not its documents (they need not support the rest of what it says)
+        plain, more = "The tower was built in 1889.", "The tower was built in 1889 in Paris."
+        self.assertEqual(merged(fact(plain, "g0", hits=(2,), docs=(3,)), fact(more, "c0")),
+                         [(more, "4", ["c0"], [1, 2], [1])])
+        self.assertEqual(merged(fact(more, "c0", "1"), fact(plain, "g0", hits=(2,), docs=(3,))),
+                         [(more, "1", ["c0"], [1, 2], [1])])
+        # a certain fact is not given up for an uncertain one that says more
+        self.assertEqual([text for text, *_ in merged(fact(plain, "g0", "1"), fact(more, "c0"))], [plain, more])
+        self.assertEqual([text for text, *_ in merged(fact(more, "c0"), fact(plain, "g0", "1"))], [more, plain])
 
     POOL = [{"pid": "p0", "text": "Cohen wrote Hallelujah.", "level": "1", "hits": [1], "docs": [1, 2], "origins": ["g0"]},
             {"pid": "p1", "text": "Hallelujah came out in 1984.", "level": "1", "hits": [1], "docs": [2], "origins": ["g1"]},
@@ -1924,7 +1938,7 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual([(s["text"], s["facts"], s["written_by"], s["hedged"], s["citations"]) for s in sentences],
                          [("Cohen wrote Hallelujah, which came out in 1984.", ["p0", "p1"], "model", False, [2]),
                           ("Cale covered Hallelujah in 1991.", ["p2"], "fact", True, [3])])
-        self.assertEqual(dict(counts), {"mixed": 1, "untraceable": 2, "left_out": 0})
+        self.assertEqual({name: n for name, n in counts.items() if n}, {"mixed": 1, "untraceable": 2})
         # what the model leaves out is stated in the words of the fact
         sentences, counts = targets.settle(written[:1], self.POOL, 3)
         self.assertEqual((sentences[-1]["text"], sentences[-1]["written_by"], counts["left_out"]),
@@ -1945,6 +1959,27 @@ class TargetsTest(unittest.TestCase):
         refusal = {**target, "behaviour": "refuse", "sentences": [], "unanswered": [1, 2], "ask_points": ["A?", "B?"]}
         self.assertEqual(targets.render(refusal, self.TEMPLATES), "Sorry. No answer for: A? No answer for: B?")
         self.assertEqual(targets.render({**refusal, "ask_points": ["A?"], "unanswered": [1]}, self.TEMPLATES), "Sorry.")
+
+    def test_a_fact_the_model_did_not_list_is_not_repeated_when_a_sentence_says_it(self):
+        async def entails(premise, hypothesis):
+            return checks.content_tokens(hypothesis) <= checks.content_tokens(premise)
+
+        written = [{"text": "Cohen wrote Hallelujah, which came out in 1984.", "facts": [1]},
+                   {"text": "Cale covered Hallelujah in 1991.", "facts": [3]}]
+        said = asyncio.run(targets.restated(written, self.POOL, entails))
+        self.assertEqual(said, {"p1": 0})                  # only the facts listed nowhere are looked for
+        sentences, counts = targets.settle(written, self.POOL, 3, said)
+        self.assertEqual([(s["text"], s["facts"], s["also"], s["citations"]) for s in sentences],
+                         [("Cohen wrote Hallelujah, which came out in 1984.", ["p0"], ["p1"], [1]),
+                          ("Cale covered Hallelujah in 1991.", ["p2"], [], [3])])
+        self.assertEqual((counts["restated"], counts["left_out"]), (1, 0))
+        # a sentence marked uncertain does not stand in for a certain fact
+        written = [{"text": "Cale covered Hallelujah, which came out in 1984, in 1991.", "facts": [3]},
+                   {"text": "Cohen wrote Hallelujah.", "facts": [1]}]
+        said = asyncio.run(targets.restated(written, self.POOL, entails))
+        sentences, counts = targets.settle(written, self.POOL, 3, said)
+        self.assertEqual((said, [s["text"] for s in sentences][-1], counts["restated"], counts["left_out"]),
+                         ({"p1": 0}, "Hallelujah came out in 1984.", 0, 1))
 
     def test_behaviour_follows_the_ask_points_and_the_two_switches(self):
         certain, shaky = [{"level": "1"}], [{"level": "4"}]
@@ -2034,6 +2069,39 @@ class TargetsTest(unittest.TestCase):
                          "Cohen wrote Hallelujah [1]. Hallelujah came out in 1984 [2]. "
                          "Cale covered Hallelujah in 1991 (uncertain) [3]. "
                          "No answer was found in the search results for: Who produced Hallelujah?")
+
+    def test_a_fact_the_check_does_not_support_stays_and_is_flagged(self):
+        gold = {"id": "r1", "dataset": "asqa", "question": "Who wrote Hallelujah?", "ask_points": ["Who wrote Hallelujah?"],
+                "claims": [self.claim("g0", "Cohen wrote Hallelujah.", "1", [(1, True)]),
+                           self.claim("g1", "Hallelujah came out in 1984.", "4", [(2, True)])]}
+        written = [{"text": "Cohen wrote Hallelujah.", "facts": [1]}, {"text": "Hallelujah came out in 1984.", "facts": [2]}]
+        checked = {"sentences": [{"idx": 0, "text": "Cohen wrote Hallelujah.", "status": "passed"},
+                                 {"idx": 1, "text": "Hallelujah came out in 1984.", "status": "passed"}],
+                   "claims": [{"text": "Cohen wrote Hallelujah.", "label": "1", "sources": [0], "cited_support": False},
+                              {"text": "Hallelujah came out in 1984.", "label": "insufficient", "sources": [1], "cited_support": False}],
+                   "coverage": {"behaviour": "answer"}}
+        writer, label_response = self.writer(written, checked)
+
+        async def go():
+            original = targets.label_response
+            targets.label_response = label_response
+            try:
+                return await writer.target(gold, {"chosen": {"refusal": True, "claims": []}})
+            finally:
+                targets.label_response = original
+
+        target = asyncio.run(go())
+        # both sentences are the facts word for word: there is nothing to put in their place
+        self.assertEqual([(s["text"], s["written_by"], s["check"]) for s in target["sentences"]],
+                         [("Cohen wrote Hallelujah.", "model", "citation"),
+                          ("Hallelujah came out in 1984.", "model", "unsupported")])
+        self.assertEqual((target["replaced"], target["audit"]["failed_sentences"]),
+                         ({"check_disagrees_on_fact": 2}, [0, 1]))
+        figures = targets.summarize([{**target, "dataset": "asqa", "given": {"chosen": [], "rejected": []},
+                                      "refused": {"chosen": True, "rejected": True},
+                                      "target": targets.render(target, load_config()["targets"])}])["asqa"]
+        self.assertEqual((figures["sentences_failing_check"], figures["failing_check_share"]),
+                         ({"citation": 1, "unsupported": 1}, {"certain": 1.0, "uncertain": 1.0}))
 
     def test_pooled_coverage_counts_the_facts_a_response_gives(self):
         async def entails(premise, hypothesis):

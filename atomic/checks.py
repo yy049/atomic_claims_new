@@ -221,6 +221,14 @@ def jaccard(a, b):
     return len(ta & tb) / len(ta | tb)
 
 
+def overlap(a, b):
+    """Share of the content words of the shorter text that the other text has too."""
+    ta, tb = content_tokens(a), content_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / min(len(ta), len(tb))
+
+
 def form_flags(claim, max_words):
     """Reasons why a claim *might* be non-atomic or not self-contained."""
     flags = set()

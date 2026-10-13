@@ -5,18 +5,21 @@
 Needs the labels.jsonl and responses.jsonl of that directory. For every record:
 
   pool     what the documents can answer: the claims labelled "1" or "4" among the gold
-           claims and the claims of the positive response, merged when they say the same
-           thing. On a list question (QAMPARI) a fact is one item of the list, kept only
-           when the documents support every claim a source makes about that item.
+           claims and the claims of the positive response. Claims that say the same thing
+           are one fact, and a claim that another one already contains is left out. On a
+           list question (QAMPARI) a fact is one item of the list, kept only when the
+           documents support every claim a source makes about that item.
   plan     an ask-point is answered when a pool fact hits it: all answered -> answer,
            some -> partial, none -> refuse (`decide`; two config switches say what to do
            when the dataset's own positive response refuses, and whether ask-points that
            are readings of one name are alternatives)
   write    Qwen writes sentences from the facts and says which facts each sentence states;
-           a list answer is put together without a model
+           a fact it does not list is added in its own words, unless a written sentence
+           already says it. A list answer is put together without a model
   check    the written answer is split into claims and labelled like any response
-           (atomic/responses.py); a sentence with a claim the documents do not support is
-           replaced by the facts it was written from, word for word
+           (atomic/responses.py); a sentence the model worded itself that has a claim the
+           documents do not support is replaced by the facts it was written from, word for
+           word. A sentence that is a fact word for word stays and is flagged (`check`)
   render   citations, the mark on uncertain facts, a sentence per unanswered ask-point, the
            refusal. The templates are in the config (`targets`), and a record keeps
            everything they need:
@@ -29,7 +32,7 @@ Each record also says which pool facts the positive and the negative response gi
 Outputs in <output-dir>:
   targets.jsonl         one line per record (append-only)
   targets_stats.json    behaviour against the dataset's own decision, pool sizes, sentences
-                        replaced by the check, pooled coverage of the responses
+                        replaced or flagged by the check, pooled coverage of the responses
   targets_errors.jsonl  records that failed in this run
 """
 import asyncio
@@ -40,7 +43,7 @@ import sys
 import time
 
 from . import prompts
-from .checks import contains_term, jaccard, normalize
+from .checks import contains_term, normalize, overlap
 from .gates import LABELS, Gates, coverage
 from .llm import LLMClient, LLMUnprocessable
 from .nli import NLIService
@@ -122,24 +125,37 @@ def list_facts(sourced):
 
 
 async def merge_same(facts, entails, threshold):
-    """Merge facts that say the same thing in other words: enough words in common, and each
-    entails the other. (Gold claims of several gold answers and the claims of a response
-    were only merged within their own text by stage 1.)"""
+    """Leave every statement in the pool once. Two facts with enough words in common are
+    compared in both directions. When each entails the other they are one fact, with the
+    documents of both. When only one entails the other, the one that says less is left out
+    and the one that says more takes over the ask-points it answers; a certain fact is not
+    given up for an uncertain one. (Gold claims of several gold answers and the claims of a
+    response were only merged within their own text by stage 1.)"""
     kept = []
     for fact in facts:
-        twin = None
+        settled, contained = False, []
         for other in kept:
-            if jaccard(fact["text"], other["text"]) < threshold:
+            if overlap(fact["text"], other["text"]) < threshold:
                 continue
-            forward, backward = await asyncio.gather(entails(other["text"], fact["text"]),
-                                                     entails(fact["text"], other["text"]))
-            if forward and backward:
-                twin = other
-                break
-        if twin:
-            _absorb(twin, fact["level"], fact["hits"], fact["docs"], fact["origins"])
-        else:
-            kept.append(fact)
+            said_by_other, says_other = await asyncio.gather(
+                entails(other["text"], fact["text"]), entails(fact["text"], other["text"]))
+            if said_by_other and says_other:
+                _absorb(other, fact["level"], fact["hits"], fact["docs"], fact["origins"])
+            elif said_by_other and (other["level"], fact["level"]) != ("4", "1"):
+                _absorb(other, other["level"], fact["hits"], [], [])
+            elif says_other and (fact["level"], other["level"]) != ("4", "1"):
+                contained.append(other)
+                continue
+            else:
+                continue
+            settled = True
+            break
+        if settled:
+            continue
+        for other in contained:
+            _absorb(fact, fact["level"], other["hits"], [], [])
+        kept = [other for other in kept if not any(other is gone for gone in contained)]
+        kept.append(fact)
     return kept
 
 
@@ -168,18 +184,52 @@ def cite(facts, limit):
     return sorted(cited)
 
 
-def _sentence(text, facts, written_by, limit):
-    return {"text": text, "facts": [fact["pid"] for fact in facts], "written_by": written_by,
-            "hedged": all(fact["level"] == "4" for fact in facts), "citations": cite(facts, limit)}
+def _sentence(text, facts, written_by, limit, also=()):
+    """`also`: facts the sentence says without the model having listed them. They do not
+    choose the citations; `check` is set later, when the check does not hold the sentence."""
+    return {"text": text, "facts": [fact["pid"] for fact in facts], "also": list(also),
+            "written_by": written_by, "hedged": all(fact["level"] == "4" for fact in facts),
+            "citations": cite(facts, limit), "check": None}
 
 
-def settle(written, pool, limit):
+def _written_text(entry):
+    return " ".join(strip_citations(str(entry.get("text") or ""))[0].split())
+
+
+async def restated(written, pool, entails):
+    """{fact id: index of the entry of `written` that already says it}, for the facts the
+    model listed under no sentence. The model often folds a fact into a sentence that says
+    more ("... in 1958" next to "... on November 17, 1958") and lists only the other one."""
+    listed = {n for entry in written for n in entry.get("facts") or []}
+    texts = [_written_text(entry) for entry in written]
+
+    async def said_in(fact):
+        found = await asyncio.gather(*(entails(text, fact["text"]) if text else _no()
+                                       for text in texts))
+        return next((index for index, yes in enumerate(found) if yes), None)
+
+    unlisted = [fact for number, fact in enumerate(pool, 1) if number not in listed]
+    places = await asyncio.gather(*(said_in(fact) for fact in unlisted))
+    return {fact["pid"]: index for fact, index in zip(unlisted, places) if index is not None}
+
+
+async def _no():
+    return False
+
+
+def settle(written, pool, limit, restated=None):
     """(sentences, counts): what the model wrote, made traceable to the pool.
 
     A sentence is kept when it names facts of one level. Certain and uncertain facts mixed
     in a sentence, and facts the model left out, are stated in the words of the fact
-    itself. `counts` says how often that happened."""
+    itself. A fact left out is not repeated when a kept sentence already says it
+    (`restated`), unless that sentence is marked uncertain and the fact is certain.
+    `counts` says how often each of these happened."""
     by_number = dict(enumerate(pool, 1))
+    said = collections.defaultdict(list)                # entry index -> facts it says unlisted
+    for fact in pool:
+        if fact["pid"] in (restated or {}):
+            said[restated[fact["pid"]]].append(fact)
     sentences, stated, counts = [], set(), collections.Counter()
 
     def verbatim(facts):
@@ -188,8 +238,8 @@ def settle(written, pool, limit):
                 stated.add(fact["pid"])
                 sentences.append(_sentence(fact["text"], [fact], "fact", limit))
 
-    for entry in written:
-        text = " ".join(strip_citations(str(entry.get("text") or ""))[0].split())
+    for index, entry in enumerate(written):
+        text = _written_text(entry)
         numbers = [n for n in dict.fromkeys(entry.get("facts") or []) if n in by_number]
         facts = [by_number[n] for n in numbers]
         if not text or not facts:
@@ -198,8 +248,12 @@ def settle(written, pool, limit):
             counts["mixed"] += 1
             verbatim(facts)
         else:
-            sentences.append(_sentence(text, facts, "model", limit))
-            stated.update(fact["pid"] for fact in facts)
+            hedged = facts[0]["level"] == "4"
+            also = [fact["pid"] for fact in said[index]
+                    if fact["pid"] not in stated and not (hedged and fact["level"] == "1")]
+            sentences.append(_sentence(text, facts, "model", limit, also))
+            stated.update([fact["pid"] for fact in facts] + also)
+            counts["restated"] += len(also)
     left_out = [fact for fact in pool if fact["pid"] not in stated]
     counts["left_out"] += len(left_out)
     verbatim(left_out)
@@ -263,9 +317,10 @@ def render(target, templates, marks=True):
 # ------------------------------------------------------------------ check (models)
 
 async def audit(pipeline, gates, gold, target, templates, labeling):
-    """Label the written answer like a response. Returns (the labelled side, the indices of
-    the sentences that did not hold: a claim without support, or cited documents that do
-    not support it, or a sentence that could not be split)."""
+    """Label the written answer like a response. Returns (the labelled side, {index of a
+    sentence that did not hold: why}): "unsupported" for a claim without support or a
+    sentence that could not be split, "citation" when the documents support every claim
+    but the cited ones do not."""
     text = render({**target, "behaviour": "answer"}, templates, marks=False)
     side = await label_response(pipeline, gates, {**gold, "target": text}, "target", labeling)
     clean = strip_citations(text)[0]
@@ -281,12 +336,15 @@ async def audit(pipeline, gates, gold, target, templates, labeling):
         at = cursor if at < 0 else at
         owner[unit["idx"]] = max((i for i, start in enumerate(starts) if start <= at), default=0)
         cursor = at + 1
-    failed = {owner[unit["idx"]] for unit in side["sentences"]
+    failed = {owner[unit["idx"]]: "unsupported" for unit in side["sentences"]
               if unit["status"] not in ("passed", "warning")}
     for claim in side["claims"]:
-        if claim["label"] in ("3", "insufficient") or claim["cited_support"] is False:
-            failed |= {owner[idx] for idx in claim["sources"]}
-    return side, sorted(failed)
+        if claim["label"] in ("3", "insufficient"):
+            failed.update({owner[idx]: "unsupported" for idx in claim["sources"]})
+        elif claim["cited_support"] is False:
+            for idx in claim["sources"]:
+                failed.setdefault(owner[idx], "citation")
+    return side, dict(sorted(failed.items()))
 
 
 async def given_by(side, pool, form, entails):
@@ -338,7 +396,7 @@ class Writer:
         if form == "list":
             pool = number_facts(list_facts(sourced))
         else:
-            facts = await merge_same(prose_facts(sourced), self.entails, self.cfg["merge_jaccard"])
+            facts = await merge_same(prose_facts(sourced), self.entails, self.cfg["merge_overlap"])
             pool = number_facts(facts, self.cfg["max_facts"])
         plan = coverage(gold["ask_points"], [{"label": fact["level"], "hits": fact["hits"]}
                                              for fact in pool])
@@ -352,29 +410,37 @@ class Writer:
         if form == "list":
             target["sentences"] = [_sentence(fact["text"], [fact], "fact", limit) for fact in pool]
         elif pool:
-            target["sentences"], counts = settle(await self._write(gold["question"], pool), pool, limit)
+            written = await self._write(gold["question"], pool)
+            target["sentences"], counts = settle(
+                written, pool, limit, await restated(written, pool, self.entails))
             if self.cfg["audit"]:
                 side, failed = await audit(self.pipeline, self.gates, gold, target,
                                            self.cfg, self.labeling)
                 by_pid = {fact["pid"]: fact for fact in pool}
                 kept = []
                 for index, sentence in enumerate(target["sentences"]):
-                    if index in failed and sentence["written_by"] == "model":
+                    own = [by_pid[pid] for pid in sentence["facts"] + sentence["also"]]
+                    if index in failed and not _word_for_word(sentence, own):
                         counts["unsupported"] += 1
-                        kept += [_sentence(by_pid[pid]["text"], [by_pid[pid]], "fact", limit)
-                                 for pid in sentence["facts"]]
-                    else:
-                        counts["check_disagrees_on_fact"] += index in failed
+                        kept += [_sentence(fact["text"], [fact], "fact", limit) for fact in own]
+                    else:                       # the fact itself fails: nothing to fall back on
+                        if index in failed:
+                            counts["check_disagrees_on_fact"] += 1
+                            sentence["check"] = failed[index]
                         kept.append(sentence)
                 target["sentences"] = kept
                 target["audit"] = {
-                    "failed_sentences": failed, "behaviour": side["coverage"]["behaviour"],
+                    "failed_sentences": sorted(failed), "behaviour": side["coverage"]["behaviour"],
                     "claims": [{"text": claim["text"], "label": claim["label"],
                                 "sources": claim["sources"], "cited_support": claim["cited_support"]}
                                for claim in side["claims"]]}
             target["replaced"] = {name: n for name, n in counts.items() if n}
         self._count(f"target.{target['behaviour']}")
         return target
+
+
+def _word_for_word(sentence, facts):
+    return len(facts) == 1 and normalize(sentence["text"]) == normalize(facts[0]["text"])
 
 
 def settle_behaviour(target, cfg):
@@ -438,6 +504,12 @@ def summarize(records):
             "sentences_written_by_model": sum(s["written_by"] == "model" for s in sentences),
             "sentences_hedged": _mean([s["hedged"] for s in sentences]),
             "replaced": dict(replaced),
+            # sentences that are a fact word for word and did not hold in the check
+            "sentences_failing_check": dict(collections.Counter(
+                s["check"] for s in sentences if s.get("check"))),
+            "failing_check_share": {
+                name: _mean([bool(s.get("check")) for s in sentences if s["hedged"] == hedged])
+                for name, hedged in (("certain", False), ("uncertain", True))},
             "target_words": _mean([len(r["target"].split()) for r in rows if r["behaviour"] != "refuse"]),
             # of the facts the documents can answer with, the share a response gives
             "pooled_coverage": {

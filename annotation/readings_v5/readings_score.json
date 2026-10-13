@@ -1,0 +1,808 @@
+{
+  "summary": {
+    "all": {
+      "annotated": 45,
+      "right": 4,
+      "no_split": 34,
+      "wrong_split": 7,
+      "right_share": 0.0889
+    },
+    "asqa": {
+      "annotated": 40,
+      "right": 4,
+      "no_split": 29,
+      "wrong_split": 7,
+      "right_share": 0.1
+    },
+    "qampari": {
+      "annotated": 5,
+      "right": 0,
+      "no_split": 5,
+      "wrong_split": 0,
+      "right_share": 0.0
+    }
+  },
+  "rows": [
+    {
+      "row": "r-001",
+      "dataset": "asqa",
+      "id": "align/train/3203",
+      "question": "Who does the voice of batman in the lego movie?",
+      "expression": "batman",
+      "readings": [
+        "Batman (The Lego Movie)",
+        "Batman (The Lego Batman Movie)"
+      ],
+      "ask_points": [
+        "Who does the voice of Batman in The Lego Movie?",
+        "Who does the voice of Batman in The Lego Batman Movie?"
+      ],
+      "judgement": "no_split",
+      "note": "问题已指明、同一对象：题目限定 The Lego Movie；文档3、5说明衍生电影中仍是同一蝙蝠侠角色。"
+    },
+    {
+      "row": "r-002",
+      "dataset": "asqa",
+      "id": "align/train/1419",
+      "question": "When did ready player one come to theaters?",
+      "expression": "ready player one",
+      "readings": [
+        "Ready Player One (novel)",
+        "Ready Player One (film)"
+      ],
+      "ask_points": [
+        "When did the novel Ready Player One come out?",
+        "When did the film Ready Player One come to theaters?"
+      ],
+      "judgement": "no_split",
+      "note": "问题已指明：come to theaters 限定院线上映的电影，小说不适用。"
+    },
+    {
+      "row": "r-003",
+      "dataset": "asqa",
+      "id": "align/train/2114",
+      "question": "Who did the song oh what a night?",
+      "expression": "oh what a night",
+      "readings": [
+        "December, 1963 (Oh, What a Night)",
+        "Oh What a Night (Guano Apes song)"
+      ],
+      "ask_points": [
+        "Who performed the song 'December, 1963 (Oh, What a Night)'?",
+        "Who performed the song 'Oh What a Night' by Guano Apes?"
+      ],
+      "judgement": "wrong_split",
+      "note": "漏列：The Dells 的歌曲 Oh What a Night，见文档2。"
+    },
+    {
+      "row": "r-004",
+      "dataset": "asqa",
+      "id": "align/train/7472",
+      "question": "Who recorded this guys in love with you?",
+      "expression": "this guys in love with you",
+      "readings": [
+        "This Guy's in Love with You",
+        "The Man in Love with You"
+      ],
+      "ask_points": [
+        "Who recorded the song 'This Guy's in Love with You'?",
+        "Who recorded the song 'The Man in Love with You'?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：第2个 The Man in Love with You 与题目中的 This Guy's in Love with You 名称不同。"
+    },
+    {
+      "row": "r-005",
+      "dataset": "asqa",
+      "id": "align/train/155",
+      "question": "When does law and order svu new season start?",
+      "expression": "law and order svu",
+      "readings": [
+        "Law & Order: Special Victims Unit (season 8)",
+        "Law & Order: Special Victims Unit (season 19)",
+        "Law & Order: Special Victims Unit (season 18)"
+      ],
+      "ask_points": [
+        "When does the new season of Law & Order: Special Victims Unit (season 8) start?",
+        "When does the new season of Law & Order: Special Victims Unit (season 19) start?",
+        "When does the new season of Law & Order: Special Victims Unit (season 18) start?"
+      ],
+      "judgement": "no_split",
+      "note": "按届次拆、不是同名对象：列出的是同一剧集的第8、19、18季，问题未指定季数。"
+    },
+    {
+      "row": "r-006",
+      "dataset": "asqa",
+      "id": "align/train/3550",
+      "question": "Who is the mother in how i met your mom?",
+      "expression": "how i met your mom",
+      "readings": [
+        "How I Met Your Mother",
+        "The Mother (How I Met Your Mother)"
+      ],
+      "ask_points": [
+        "Who is the mother character in the TV show How I Met Your Mother?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：第1个是剧集，第2个是剧中母亲角色，不是两部同名作品。"
+    },
+    {
+      "row": "r-007",
+      "dataset": "asqa",
+      "id": "align/train/895",
+      "question": "When did the new season of suits begin?",
+      "expression": "suits",
+      "readings": [
+        "Suits (season 8)",
+        "Suits (South Korean TV series)"
+      ],
+      "ask_points": [
+        "When did the new season 8 of Suits begin?",
+        "When did the new season of Suits (South Korean TV series) begin?"
+      ],
+      "judgement": "wrong_split",
+      "note": "漏列：美版电视剧 Suits，见文档3—5。多列：第1个，只是美版第8季。边界：名单中仅韩版成立，但文档中另有美版整剧，按漏列处理。"
+    },
+    {
+      "row": "r-008",
+      "dataset": "asqa",
+      "id": "align/train/3783",
+      "question": "Who sang the theme song to scooby doo?",
+      "expression": "scooby doo",
+      "readings": [
+        "A Pup Named Scooby-Doo",
+        "Scooby-Doo on Zombie Island"
+      ],
+      "ask_points": [
+        "Who sang the theme song to A Pup Named Scooby-Doo?",
+        "Who sang the theme song to Scooby-Doo on Zombie Island?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：两项分别为 A Pup Named Scooby-Doo 和 Scooby-Doo on Zombie Island，仅名称含 Scooby-Doo。"
+    },
+    {
+      "row": "r-009",
+      "dataset": "asqa",
+      "id": "align/train/180",
+      "question": "Who played michael myers in the rob zombie halloween movie?",
+      "expression": "halloween movie",
+      "readings": [
+        "Halloween II (1981 film)",
+        "Halloween (2018 film)"
+      ],
+      "ask_points": [
+        "Who played Michael Myers in Rob Zombie's Halloween (2018 film)?"
+      ],
+      "judgement": "no_split",
+      "note": "问题已指明、不是同名对象、文档里没有：题目限定 Rob Zombie 的电影；第1个名为 Halloween II，文档也未确认名单中的影片属于题目指定版本。"
+    },
+    {
+      "row": "r-010",
+      "dataset": "asqa",
+      "id": "align/train/317",
+      "question": "Who played penny in inspector gadget the movie?",
+      "expression": "inspector gadget the movie",
+      "readings": [
+        "Inspector Gadget (film)",
+        "Inspector Gadget (1983 TV series)"
+      ],
+      "ask_points": [
+        "Who played Penny in the Inspector Gadget (film)?",
+        "Who played Penny in the Inspector Gadget (1983 TV series)?"
+      ],
+      "judgement": "no_split",
+      "note": "问题已指明：the movie 限定电影，第2个1983年电视剧不在范围内。"
+    },
+    {
+      "row": "r-011",
+      "dataset": "asqa",
+      "id": "align/train/3633",
+      "question": "Who wrote i am a woman in love?",
+      "expression": "i am a woman in love",
+      "readings": [
+        "I Am a Woman: I Am a Woman I Am a Woman is a lesbian pulp fiction novel written in 1959 by Ann Bannon (pseudonym of Ann Weldy). It is the second in a series of pulp fiction novels that eventually came to be known as The Beebo Brinker Chronicles.",
+        "Woman in Love: singer Kati Kovács sang it in English on Top 12 album. British vocalist Rebekah Ryan released a version of the track as a single in 1997, on MCA records. A Finnish-language version of the song, Rakastunut Nainen, was recorded by Arja Koriseva in 1995. The same title had previously been used in Finland for A Woman in Love by Frank Loesser."
+      ],
+      "ask_points": [
+        "Who wrote the novel 'I Am a Woman' by Ann Bannon?",
+        "Who wrote the song 'Woman in Love' sung by Kati Kovács?"
+      ],
+      "judgement": "no_split",
+      "note": "不是对象、不是同名对象：名单把整段文档摘录当成对象，涉及的 I Am a Woman 与 Woman in Love 未被文档确认为两部同名作品。"
+    },
+    {
+      "row": "r-012",
+      "dataset": "asqa",
+      "id": "align/train/10376",
+      "question": "Who played daisy duke on the dukes of hazzard?",
+      "expression": "Daisy Duke",
+      "readings": [
+        "Daisy Duke (The Dukes of Hazzard)",
+        "Daisy Duke (The Dukes of Hazzard: The Beginning)"
+      ],
+      "ask_points": [
+        "Who played Daisy Duke in The Dukes of Hazzard?",
+        "Who played Daisy Duke in The Dukes of Hazzard: The Beginning?"
+      ],
+      "judgement": "no_split",
+      "note": "同一对象：两项均为 Daisy Duke；文档5将不同演员的表演列为同一角色的先后演绎，未给出两个独立同名角色。"
+    },
+    {
+      "row": "r-013",
+      "dataset": "asqa",
+      "id": "align/train/1978",
+      "question": "Who played the leprechaun in the leprechaun movies?",
+      "expression": "leprechaun",
+      "readings": [
+        "Leprechaun (film)",
+        "Leprechaun (film series)"
+      ],
+      "ask_points": [
+        "Who played the leprechaun in the film 'Leprechaun'?",
+        "Who played the leprechaun in the 'Leprechaun' film series?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：第1个是电影，第2个是其所属电影系列，不能作为两个独立同名对象。"
+    },
+    {
+      "row": "r-014",
+      "dataset": "asqa",
+      "id": "align/train/8780",
+      "question": "When did american beauty/american psycho come out?",
+      "expression": "american beauty/american psycho",
+      "readings": [
+        "American Beauty (1999 film)",
+        "American Psycho (film)"
+      ],
+      "ask_points": [
+        "When was the film American Beauty (1999) released?",
+        "When was the film American Psycho released?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象、文档里没有：American Beauty 与 American Psycho 是两个不同名称，文档未提到两部名为 American Beauty/American Psycho 的作品。"
+    },
+    {
+      "row": "r-015",
+      "dataset": "asqa",
+      "id": "align/train/705",
+      "question": "What is the second series of percy jackson called?",
+      "expression": "percy jackson",
+      "readings": [
+        "Percy Jackson and the Olympians",
+        "Percy Jackson: Sea of Monsters"
+      ],
+      "ask_points": [
+        "What is the second series of Percy Jackson and the Olympians called?",
+        "What is the second series of Percy Jackson: Sea of Monsters called?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：列出的是 Percy Jackson and the Olympians 系列及电影续作 Percy Jackson: Sea of Monsters，不是两个同名系列。"
+    },
+    {
+      "row": "r-016",
+      "dataset": "asqa",
+      "id": "align/train/370",
+      "question": "When did the original toy story come out?",
+      "expression": "toy story",
+      "readings": [
+        "Toy Story (franchise)",
+        "Toy Story"
+      ],
+      "ask_points": [
+        "When was the original Toy Story franchise released?",
+        "When was the movie Toy Story released?"
+      ],
+      "judgement": "no_split",
+      "note": "问题已指明、不是同名对象：original 指向首部 Toy Story；第1个是其所属系列。"
+    },
+    {
+      "row": "r-017",
+      "dataset": "asqa",
+      "id": "align/train/1741",
+      "question": "Who played marilla on anne of green gables?",
+      "expression": "anne of green gables",
+      "readings": [
+        "Anne of the Island",
+        "Anne of Avonlea"
+      ],
+      "ask_points": [
+        "Who played Marilla on Anne of the Island?",
+        "Who played Marilla on Anne of Avonlea?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：Anne of the Island 与 Anne of Avonlea 均不叫 Anne of Green Gables。"
+    },
+    {
+      "row": "r-018",
+      "dataset": "asqa",
+      "id": "align/train/1528",
+      "question": "Who played oscar in the odd couple tv show?",
+      "expression": "The Odd Couple",
+      "readings": [
+        "The Odd Couple (1970 TV series)",
+        "The Odd Couple (play)",
+        "The Odd Couple (film)"
+      ],
+      "ask_points": [
+        "Who played Oscar in the 1970 TV series The Odd Couple?",
+        "Who played Oscar in the play The Odd Couple?",
+        "Who played Oscar in the film The Odd Couple?"
+      ],
+      "judgement": "wrong_split",
+      "note": "漏列：2015—2017年播出的电视剧 The Odd Couple，见文档1。多列：第2、3个，戏剧和电影不符合 tv show。边界：名单中仅第1个成立，但文档中另有同名电视剧，按漏列处理。"
+    },
+    {
+      "row": "r-019",
+      "dataset": "asqa",
+      "id": "align/train/200",
+      "question": "When did the united states declare war on germany?",
+      "expression": "united states",
+      "readings": [
+        "United States",
+        "United States Congress"
+      ],
+      "ask_points": [
+        "When did the United States declare war on Germany?",
+        "When did the United States Congress declare war on Germany?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：United States Congress 是美国国会，不是另一个名为 United States 的国家；文档2描述的是国会作出的美国宣战决定。"
+    },
+    {
+      "row": "r-020",
+      "dataset": "asqa",
+      "id": "align/train/1512",
+      "question": "When does pokemon i choose you come out in america?",
+      "expression": "pokemon i choose you",
+      "readings": [
+        "Pokémon, I Choose You!",
+        "Pokémon the Movie: I Choose You!"
+      ],
+      "ask_points": [
+        "When was Pokémon, I Choose You! released in America?",
+        "When was Pokémon the Movie: I Choose You! released in America?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：第2个完整片名为 Pokémon the Movie: I Choose You!，文档4只说明片名引用首集标题。边界：题目可能使用电影简称，但文档未确认两者使用同一名称。"
+    },
+    {
+      "row": "r-021",
+      "dataset": "asqa",
+      "id": "align/train/961",
+      "question": "When is the next series of the dumping ground?",
+      "expression": "the dumping ground",
+      "readings": [
+        "The Dumping Ground (series 7)",
+        "The Dumping Ground"
+      ],
+      "ask_points": [
+        "When is the next series of The Dumping Ground (series 7)?",
+        "When is the next series of The Dumping Ground?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：第1个是 The Dumping Ground 的第7季，第2个是整部剧集，不是两个独立同名对象。"
+    },
+    {
+      "row": "r-022",
+      "dataset": "asqa",
+      "id": "align/train/4346",
+      "question": "Who played galen in planet of the apes?",
+      "expression": "planet of the apes",
+      "readings": [
+        "Planet of the Apes (1968 film)",
+        "Planet of the Apes (2001 film)"
+      ],
+      "ask_points": [
+        "Who played Galen in the 1968 film Planet of the Apes?",
+        "Who played Galen in the 2001 film Planet of the Apes?"
+      ],
+      "judgement": "right",
+      "note": "边界：文档3—5确认1968年与2001年两部同名电影，题目未限定版本；摘录未说明各版是否有 Galen，也未明确排除该角色。"
+    },
+    {
+      "row": "r-023",
+      "dataset": "asqa",
+      "id": "align/train/85",
+      "question": "Where did the song santa claus is coming to town come from?",
+      "expression": "Santa Claus is coming to town",
+      "readings": [
+        "Santa Claus Is Comin' to Town",
+        "Santa Claus Is Comin' to Town (film)"
+      ],
+      "ask_points": [
+        "Where did the song 'Santa Claus Is Comin' to Town' come from?",
+        "Where did the song 'Santa Claus Is Comin' to Town' from the film come from?"
+      ],
+      "judgement": "no_split",
+      "note": "问题已指明：题目明确问 song，第2个是根据该歌曲改编的电视电影，见文档2。"
+    },
+    {
+      "row": "r-024",
+      "dataset": "asqa",
+      "id": "align/train/5817",
+      "question": "Qbasic is the extension of which programming language?",
+      "expression": "Qbasic",
+      "readings": [
+        "QBasic (used to contain strings of text or numeric data. QBasic was intended as a replacement for GW-BASIC.)",
+        "QBasic (short form of Quick Beginners All purpose Symbolic Instruction Code, is an integrated development environment and interpreter for a variety of BASIC programming languages which are based on QuickBASIC.)"
+      ],
+      "ask_points": [
+        "QBasic (used to contain strings of text or numeric data. QBasic was intended as a replacement for GW-BASIC.) is the extension of which programming language?",
+        "QBasic (short form of Quick Beginners All purpose Symbolic Instruction Code, is an integrated development environment and interpreter for a variety of BASIC programming languages which are based on QuickBASIC.) is the extension of which programming language?"
+      ],
+      "judgement": "no_split",
+      "note": "同一对象、不是对象：两项只是 QBasic 的不同文档摘录，文档1、2、5均描述同一个基于 QuickBASIC 的程序。"
+    },
+    {
+      "row": "r-025",
+      "dataset": "asqa",
+      "id": "align/train/556",
+      "question": "How many episodes are there in happy valley?",
+      "expression": "happy valley",
+      "readings": [
+        "Happy Valley (TV series)",
+        "The Happy Valley"
+      ],
+      "ask_points": [
+        "How many episodes are there in the TV series Happy Valley?",
+        "How many episodes are there in The Happy Valley?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象、文档里没有：第2个名为 The Happy Valley；文档2只说明首播日期，未确认它是分集剧集。边界：即使忽略冠词 The，摘录也不足以确认集数问题适用。"
+    },
+    {
+      "row": "r-026",
+      "dataset": "asqa",
+      "id": "align/train/6276",
+      "question": "Where was the first season of love island filmed?",
+      "expression": "love island",
+      "readings": [
+        "Love Island (series 1)",
+        "Love Island (2005 TV series)"
+      ],
+      "ask_points": [
+        "Where was the first season of Love Island (series 1) filmed?",
+        "Where was the first season of Love Island (2005 TV series) filmed?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：第1个是 Love Island 的单季，第2个是整部节目；文档5还说明2015年这季为复播后的首季、整体第3季。"
+    },
+    {
+      "row": "r-027",
+      "dataset": "asqa",
+      "id": "align/train/486",
+      "question": "Dads name in how to train your dragon?",
+      "expression": "How to Train Your Dragon",
+      "readings": [
+        "How to Train Your Dragon (franchise)",
+        "How to Train Your Dragon 2"
+      ],
+      "ask_points": [
+        "What is the dad's name in the How to Train Your Dragon franchise?",
+        "What is the dad's name in How to Train Your Dragon 2?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：第1个是所属系列，第2个是续作 How to Train Your Dragon 2，不是两个独立同名作品。"
+    },
+    {
+      "row": "r-028",
+      "dataset": "asqa",
+      "id": "align/train/1443",
+      "question": "When did alvin and the chipmunks come out?",
+      "expression": "alvin and the chipmunks",
+      "readings": [
+        "Alvin and the Chipmunks (video game)",
+        "Alvin and the Chipmunks"
+      ],
+      "ask_points": [
+        "When was Alvin and the Chipmunks (video game) released?",
+        "When did Alvin and the Chipmunks first appear?"
+      ],
+      "judgement": "wrong_split",
+      "note": "漏列：2007年电影 Alvin and the Chipmunks，文档1明确提到该片于2007年12月上映。"
+    },
+    {
+      "row": "r-029",
+      "dataset": "asqa",
+      "id": "align/train/204",
+      "question": "Who is the owner of tom and jerry?",
+      "expression": "tom and jerry",
+      "readings": [
+        "Tom and Jerry (Van Beuren)",
+        "Tom and Jerry"
+      ],
+      "ask_points": [
+        "Who is the owner of Tom and Jerry (Van Beuren)?",
+        "Who is the owner of Tom and Jerry?"
+      ],
+      "judgement": "right",
+      "note": "文档2的 Van Beuren 作品与文档1、4、5的 MGM 作品同名，属于不同作品；题目未限定版本。"
+    },
+    {
+      "row": "r-030",
+      "dataset": "asqa",
+      "id": "align/train/8892",
+      "question": "Who plays dorthy in the wizard of oz?",
+      "expression": "the wizard of oz",
+      "readings": [
+        "The Wizard of Oz (1939 film)",
+        "The Wizard of Oz (musical)"
+      ],
+      "ask_points": [
+        "Who plays Dorothy in the 1939 film The Wizard of Oz?",
+        "Who plays Dorothy in the musical The Wizard of Oz?"
+      ],
+      "judgement": "right",
+      "note": "电影与同名舞台作品均在文档中出现，问题未限定媒介。边界：文档提到多场舞台制作，但未明确它们是否为彼此独立的音乐剧作品，按名单中的音乐剧一项处理。"
+    },
+    {
+      "row": "r-031",
+      "dataset": "asqa",
+      "id": "align/train/566",
+      "question": "Who voices spider man in the animated series?",
+      "expression": "Spider Man",
+      "readings": [
+        "Peter Parker/Spider-Man (1981 animated series)",
+        "Spider-Man (various video games)",
+        "Spider-Man (1960s animated series)"
+      ],
+      "ask_points": [
+        "Who voices Spider-Man in the 1981 animated series?",
+        "Who voices Spider-Man in various video games?",
+        "Who voices Spider-Man in the 1960s animated series?"
+      ],
+      "judgement": "wrong_split",
+      "note": "名称不对：不明确的是所指动画剧集，文档中的 Spider-Man 是角色；名单按演出载体拆角色，第2个电子游戏还超出 animated series 的范围。"
+    },
+    {
+      "row": "r-032",
+      "dataset": "asqa",
+      "id": "align/train/1008",
+      "question": "When did the united states became a country?",
+      "expression": "united states",
+      "readings": [
+        "United States",
+        "History of the United States"
+      ],
+      "ask_points": [
+        "When did the United States become a country?",
+        "When did the United States become a country in the context of its history?"
+      ],
+      "judgement": "no_split",
+      "note": "同一对象、不是同名对象：History of the United States 是同一美国的历史介绍，不是另一个国家。"
+    },
+    {
+      "row": "r-033",
+      "dataset": "asqa",
+      "id": "align/train/8469",
+      "question": "What kind of car is in national lampoon's vacation?",
+      "expression": "national lampoon's vacation",
+      "readings": [
+        "National Lampoon's Vacation",
+        "Vegas Vacation"
+      ],
+      "ask_points": [
+        "What kind of car is featured in National Lampoon's Vacation?",
+        "What kind of car is featured in Vegas Vacation?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：Vegas Vacation 与 National Lampoon's Vacation 名称不同。"
+    },
+    {
+      "row": "r-034",
+      "dataset": "asqa",
+      "id": "align/train/3791",
+      "question": "Who played pugsley in the addams family tv show?",
+      "expression": "the addams family tv show",
+      "readings": [
+        "The Addams Family (1960s series)",
+        "The New Addams Family (1998 series)"
+      ],
+      "ask_points": [
+        "Who played Pugsley in the 1960s series of The Addams Family?",
+        "Who played Pugsley in the 1998 series of The New Addams Family?"
+      ],
+      "judgement": "wrong_split",
+      "note": "漏列：文档4描述的动画电视版 The Addams Family，Pugsley 由 Jodie Foster 配音。多列：第2个，名为 The New Addams Family。边界：动画版名称依据文档标题，正文未再写出全名。"
+    },
+    {
+      "row": "r-035",
+      "dataset": "asqa",
+      "id": "align/train/3290",
+      "question": "How many seasons are there in last man standing?",
+      "expression": "last man standing",
+      "readings": [
+        "Last Man Standing (U.S. TV series)",
+        "Last Man Standing (NCIS)",
+        "Last Man Standing (Australian TV series)"
+      ],
+      "ask_points": [
+        "How many seasons are there in the U.S. TV series Last Man Standing?",
+        "How many seasons are there in the NCIS episode titled Last Man Standing?",
+        "How many seasons are there in the Australian TV series Last Man Standing?"
+      ],
+      "judgement": "wrong_split",
+      "note": "多列：第2个。文档2说明它只是 NCIS 的一集，不能问有多少季；第1、3个同名电视剧均成立。"
+    },
+    {
+      "row": "r-036",
+      "dataset": "asqa",
+      "id": "align/train/6850",
+      "question": "Who played lina in singing in the rain?",
+      "expression": "Singing in the rain",
+      "readings": [
+        "Singin' in the Rain",
+        "Singin' in the Rain (musical)"
+      ],
+      "ask_points": [
+        "Who played Lina in the film Singin' in the Rain?",
+        "Who played Lina in the musical Singin' in the Rain?"
+      ],
+      "judgement": "right",
+      "note": "文档1、3、5为电影，文档2、4为同名音乐剧，两种作品均有 Lina 角色，题目未限定版本。"
+    },
+    {
+      "row": "r-037",
+      "dataset": "asqa",
+      "id": "align/train/3278",
+      "question": "Who's the actress that plays in tomb raider?",
+      "expression": "tomb raider",
+      "readings": [
+        "Tomb Raider (video game series)",
+        "Lara Croft: Tomb Raider (2001 film)",
+        "Lara Croft: Tomb Raider (2018 film)"
+      ],
+      "ask_points": [
+        "Who is the actress that plays in the Tomb Raider video game series?",
+        "Who is the actress that plays in the 2001 film Lara Croft: Tomb Raider?",
+        "Who is the actress that plays in the 2018 film Lara Croft: Tomb Raider?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象、文档里没有：第1个是游戏系列；第2部电影明确又称 Tomb Raider，但摘录未确认第3个所写的2018年电影名称。边界：文档5提到2018年电影，却没有给出其片名。"
+    },
+    {
+      "row": "r-038",
+      "dataset": "asqa",
+      "id": "align/train/240",
+      "question": "Who plays the human beast in beauty and the beast?",
+      "expression": "human beast",
+      "readings": [
+        "Gaston (Beauty and the Beast)",
+        "Beast (Beauty and the Beast)"
+      ],
+      "ask_points": [
+        "Who plays Gaston in Beauty and the Beast?",
+        "Who plays the Beast in Beauty and the Beast?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象：文档2明确把 Gaston 与 Beast 列为两个不同角色，未把 Gaston 称作题目中的 human beast。"
+    },
+    {
+      "row": "r-039",
+      "dataset": "asqa",
+      "id": "align/train/263",
+      "question": "Who was the captain of the flying dutchman?",
+      "expression": "the flying dutchman",
+      "readings": [
+        "Flying Dutchman: Warship Battle:3D",
+        "Flying Dutchman: 1821",
+        "Flying Dutchman: in Pandora"
+      ],
+      "ask_points": [
+        "Who was the captain of the Flying Dutchman in Warship Battle:3D?",
+        "Who was the captain of the Flying Dutchman in 1821?",
+        "Who was the captain of the Flying Dutchman in Pandora?"
+      ],
+      "judgement": "no_split",
+      "note": "不是对象、文档里没有：三项分别取自文档3—5的开头残句或年份，摘录未将它们明确为三个独立的同名船只。"
+    },
+    {
+      "row": "r-040",
+      "dataset": "asqa",
+      "id": "align/train/2362",
+      "question": "When did the song the fighter come out?",
+      "expression": "the fighter",
+      "readings": [
+        "Fighter (Manafest album)",
+        "Fighter (song)"
+      ],
+      "ask_points": [
+        "When did the Manafest album 'Fighter' come out?",
+        "When did the song 'Fighter' come out?"
+      ],
+      "judgement": "no_split",
+      "note": "问题已指明：题目明确问 song，第1个是专辑；5篇文档未给出第二首成立的同名歌曲。"
+    },
+    {
+      "row": "r-041",
+      "dataset": "qampari",
+      "id": "align/train/2245",
+      "question": "A film with Florence Reed as a cast member published in what year?",
+      "expression": "Florence Reed",
+      "readings": [
+        "Florence Reed (January 10, 1883 – November 21, 1967) was an American stage and film actress.",
+        "New York (1916 film) New York is a lost 1916 American silent comedy drama film directed by George Fitzmaurice and starring Florence Reed."
+      ],
+      "ask_points": [
+        "In what year was the film featuring Florence Reed (January 10, 1883 – November 21, 1967) as a cast member published?",
+        "In what year was the film 'New York' (1916 film) published, which starred Florence Reed?"
+      ],
+      "judgement": "no_split",
+      "note": "不是同名对象、不是对象：名单混入人物介绍和电影介绍；第1个是演员 Florence Reed，第2个是她出演的电影 New York，不是两个同名人物。"
+    },
+    {
+      "row": "r-042",
+      "dataset": "qampari",
+      "id": "align/train/248",
+      "question": "Which spatial entity is located in Enfield?",
+      "expression": "Enfield",
+      "readings": [
+        "Enfield, Connecticut",
+        "Enfield, South Australia",
+        "Enfield Square",
+        "Enfield Chase"
+      ],
+      "ask_points": [
+        "Which spatial entity is located in Enfield, Connecticut?",
+        "Which spatial entity is located in Enfield, South Australia?",
+        "Which spatial entity is located in Enfield Square?",
+        "Which spatial entity is located in Enfield Chase?"
+      ],
+      "judgement": "no_split",
+      "note": "列表题、不是同名对象：题目要列出位于 Enfield 的地点，应保留开放问点；第3、4个分别是 Enfield Square 商场和 Enfield Chase 区域，并非另两个名为 Enfield 的地点。"
+    },
+    {
+      "row": "r-043",
+      "dataset": "qampari",
+      "id": "align/train/4688",
+      "question": "Which building is a part of Palmyra?",
+      "expression": "Palmyra",
+      "readings": [
+        "Palmyra",
+        "Palmyra Castle"
+      ],
+      "ask_points": [
+        "Which building is a part of Palmyra?",
+        "Which building is a part of Palmyra Castle?"
+      ],
+      "judgement": "no_split",
+      "note": "列表题、不是同名对象：题目要列出 Palmyra 的建筑；Palmyra Castle 是当地城堡，不是另一个名为 Palmyra 的对象。"
+    },
+    {
+      "row": "r-044",
+      "dataset": "qampari",
+      "id": "align/train/636",
+      "question": "Who received the award Miss USA?",
+      "expression": "Miss USA",
+      "readings": [
+        "Miss USA 2016",
+        "Miss USA 2004",
+        "Miss USA 2012"
+      ],
+      "ask_points": [
+        "Who received the award for Miss USA 2016?",
+        "Who received the award for Miss USA 2004?",
+        "Who received the award for Miss USA 2012?"
+      ],
+      "judgement": "no_split",
+      "note": "列表题、按届次拆：题目问 Miss USA 获奖者，未限定年份，不应拆成2016、2004、2012三届。"
+    },
+    {
+      "row": "r-045",
+      "dataset": "qampari",
+      "id": "align/train/4085",
+      "question": "Which fictional character is present in the work Twelfth Night?",
+      "expression": "Twelfth Night",
+      "readings": [
+        "Twelfth Night (play)",
+        "Twelfth Night (film)"
+      ],
+      "ask_points": [
+        "Which fictional character is present in the play Twelfth Night?",
+        "Which fictional character is present in the film Twelfth Night?"
+      ],
+      "judgement": "no_split",
+      "note": "列表题：题目要列出 Twelfth Night 中的角色，按规则保留一个开放问点，不按戏剧和电影拆分。"
+    }
+  ]
+}

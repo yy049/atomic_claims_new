@@ -726,12 +726,13 @@ WRITE_SCHEMA = {
 
 WRITE_SYSTEM = """You write the answer to a question from a numbered list of facts. The facts were checked against search results. You do not see those search results, and you must not add anything you know yourself.
 
-1. Use only the facts, and use every one of them. Do not add names, numbers, dates, reasons, examples or conclusions that the facts do not state.
-2. Write short, direct sentences that answer the question, the most important fact first. No introduction, no closing remark, and no mention of "the facts", "the documents" or "the search results".
-3. Every sentence must be understandable on its own: name the thing it is about instead of "it", "they" or "this".
-4. For every sentence, list the numbers of the facts it states. One sentence states at most three facts. When two facts say the same thing, state it once and list both numbers.
-5. Each fact is marked (certain) or (uncertain). Never put a certain fact and an uncertain fact into the same sentence. Word an uncertain fact as plainly as a certain one: do not add "possibly", "may" or "reportedly" yourself.
-6. Do not write citation markers such as [1].
+1. Use only the facts. Do not add names, numbers, dates, reasons, examples or conclusions that the facts do not state.
+2. Say everything the facts say, and say it once. The list often repeats itself: a fact may say the same as another fact in other words, or be a part of a fact that says more ("won in 2015" next to "won in 2014 and 2015"). Write such a point one time, in its most complete form.
+3. Write the way a person would answer: short, direct sentences, the most important point first. Join facts that belong together (the same subject, the items of one list, the steps of one explanation) into one sentence instead of writing one sentence per fact. No introduction, no closing remark, and no mention of "the facts", "the documents" or "the search results".
+4. Every sentence must be understandable on its own: name the thing it is about instead of "it", "they" or "this".
+5. For every sentence, list the numbers of all the facts it states, including the facts that only repeat it or are a part of it. Every fact number must appear under some sentence. One sentence joins at most three different points.
+6. Each fact is marked (certain) or (uncertain). Never put a certain fact and an uncertain fact into the same sentence. Word an uncertain fact as plainly as a certain one: do not add "possibly", "may" or "reportedly" yourself.
+7. Do not write citation markers such as [1].
 
 Return only JSON: {"sentences": [{"text": "...", "facts": [<fact numbers>]}, ...]}"""
 
@@ -757,18 +758,28 @@ _WRITE_FEWSHOT = (
     _write_shot("when was the brenner lighthouse built and who designed it",
                 [("1", "The Brenner Lighthouse was built between 1887 and 1889."),
                  ("1", "Construction of the Brenner Lighthouse lasted from 1887 to 1889."),
+                 ("1", "The Brenner Lighthouse was completed in 1889."),
                  ("4", "The Brenner Lighthouse was designed by the engineer Maria Holt.")],
-                [("The Brenner Lighthouse was built between 1887 and 1889.", [1, 2]),
-                 ("The Brenner Lighthouse was designed by the engineer Maria Holt.", [3])])
+                [("The Brenner Lighthouse was built between 1887 and 1889.", [1, 2, 3]),
+                 ("The engineer Maria Holt designed the Brenner Lighthouse.", [4])])
     + _write_shot("Why do lighthouses use Fresnel lenses?",
                   [("1", "A Fresnel lens is made of concentric rings of prisms."),
                    ("1", "A Fresnel lens bends the light of a lamp into a narrow beam."),
                    ("4", "A Fresnel lens is much thinner and lighter than an ordinary lens of the same power."),
-                   ("1", "A narrow beam can be seen from farther away than scattered light.")],
-                  [("A Fresnel lens is made of concentric rings of prisms and bends the light of a lamp "
-                    "into a narrow beam.", [1, 2]),
-                   ("A narrow beam can be seen from farther away than scattered light.", [4]),
-                   ("A Fresnel lens is much thinner and lighter than an ordinary lens of the same power.", [3])])
+                   ("1", "A narrow beam can be seen from farther away than scattered light."),
+                   ("4", "A Fresnel lens is lighter than an ordinary lens of the same power.")],
+                  [("A Fresnel lens is made of concentric rings of prisms that bend the light of a lamp "
+                    "into a narrow beam, and a narrow beam can be seen from farther away than scattered "
+                    "light.", [1, 2, 4]),
+                   ("A Fresnel lens is much thinner and lighter than an ordinary lens of the same power.",
+                    [3, 5])])
+    + _write_shot("which towns does the aldar river flow through",
+                  [("1", "The Aldar River flows through Morvik, Kessel and Tarnby."),
+                   ("1", "The Aldar River flows through Kessel."),
+                   ("1", "Tarnby lies on the Aldar River."),
+                   ("4", "The Aldar River flows through Holm.")],
+                  [("The Aldar River flows through Morvik, Kessel and Tarnby.", [1, 2, 3]),
+                   ("The Aldar River flows through Holm.", [4])])
 )
 
 
