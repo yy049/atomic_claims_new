@@ -14,6 +14,7 @@ import sys
 import time
 import zlib
 
+from .checks import normalize
 from .config import load_config
 from .data import iter_samples
 from .llm import LLMClient
@@ -28,6 +29,13 @@ def parse_args(argv=None):
     parser.add_argument("--data", help="dataset file or directory (overrides paths.datasets)")
     parser.add_argument("--output-dir", help="overrides paths.output_dir")
     parser.add_argument("--limit", type=int, help="only process the first N samples")
+    parser.add_argument("--questions", nargs="+", metavar="FILE",
+                        help="only process samples whose question is listed in one of these files: "
+                             "records with a \"question\" field, as jsonl or as one JSON array (such "
+                             "as missing_gold.jsonl of atomic.label), or one question per line")
+    parser.add_argument("--list-only", action="store_true",
+                        help="with --questions: only report which of the listed questions the "
+                             "dataset has, by split and subreddit; no model is loaded")
     parser.add_argument("--shard", default="0/1", help="I/N: process shard I of N (by sample id)")
     parser.add_argument("--merge-shards", type=int, metavar="N",
                         help="only merge the outputs of a finished N-shard run, then exit")
@@ -53,6 +61,56 @@ def load_checkpoint(path, retry_failed):
                 records[record["key"]] = record
     reusable = ("passed", "non_content") if retry_failed else OK_STATUSES + ("failed",)
     return {k: r for k, r in records.items() if r["status"] in reusable}
+
+
+def read_questions(paths):
+    """normalised question -> the question as listed. Each file holds records with a
+    "question" field (one JSON array, or one record per line) or one question per line."""
+    wanted = {}
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if text.lstrip().startswith("["):           # a JSON array, like the evaluation files
+            entries = json.loads(text)
+        else:
+            entries = []
+            for line in filter(None, map(str.strip, text.splitlines())):
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    entries.append(line)
+        for entry in entries:
+            question = entry.get("question") if isinstance(entry, dict) else entry
+            if isinstance(question, str) and normalize(question):
+                wanted.setdefault(normalize(question), question)
+    return wanted
+
+
+def _report_questions(wanted, found, out_dir, suffix=""):
+    """Say which of the listed questions the dataset does not have, and write them down."""
+    absent = [question for key, question in wanted.items() if key not in found]
+    path = os.path.join(out_dir, f"questions_not_found{suffix}.jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        for question in absent:
+            f.write(json.dumps({"question": question}, ensure_ascii=False) + "\n")
+    print(f"questions listed: {len(wanted)}, found in the dataset: {len(found)}, "
+          f"not found: {len(absent)} -> {path}")
+
+
+def list_questions(args, data_path, dataset_cfg, out_dir):
+    """--list-only: where the listed questions are in the dataset, without running anything."""
+    wanted = read_questions(args.questions)
+    found, where = set(), {}
+    for sample in iter_samples(args.dataset, data_path, dataset_cfg):
+        key = normalize(sample.question)
+        if key in wanted:
+            found.add(key)
+            place = (str(sample.meta.get("split")), str(sample.meta.get("subreddit")))
+            where[place] = where.get(place, 0) + 1
+    for (split, subreddit), count in sorted(where.items()):
+        print(f"  split={split} subreddit={subreddit}: {count} samples")
+    _report_questions(wanted, found, out_dir)
+    return 0
 
 
 def derived_rates(stats, seconds):
@@ -158,6 +216,11 @@ async def run(args):
     os.makedirs(out_dir, exist_ok=True)
     if args.merge_shards:
         return merge_shards(out_dir, args.merge_shards)
+    if args.list_only:
+        if not args.questions:
+            print("--list-only needs --questions", file=sys.stderr)
+            return 1
+        return list_questions(args, data_path, cfg["datasets"].get(args.dataset, {}), out_dir)
     units_path = os.path.join(out_dir, f"units{suffix}.jsonl")
     claims_path = os.path.join(out_dir, f"claims{suffix}.jsonl")
     failed_path = os.path.join(out_dir, f"failed{suffix}.jsonl")
@@ -204,8 +267,14 @@ async def run(args):
                 slots.release()
 
         seen = 0
+        wanted = read_questions(args.questions) if args.questions else None
+        found = set()
         dataset_cfg = cfg["datasets"].get(args.dataset, {})
         for sample in iter_samples(args.dataset, data_path, dataset_cfg):
+            if wanted is not None:
+                if normalize(sample.question) not in wanted:
+                    continue
+                found.add(normalize(sample.question))
             if not in_shard(sample.id, shard_index, shard_total):
                 continue
             if pipeline.aborted or (args.limit is not None and seen >= args.limit):
@@ -229,6 +298,9 @@ async def run(args):
     os.replace(claims_path + ".tmp", claims_path)
     os.replace(failed_path + ".tmp", failed_path)
     elapsed = time.time() - started
+    if wanted is not None:
+        stats["questions_listed"], stats["questions_found"] = len(wanted), len(found)
+        _report_questions(wanted, found, out_dir, suffix)
     stats["samples"] = seen
     stats["seconds"] = round(elapsed, 1)
     stats.update(derived_rates(stats, elapsed))

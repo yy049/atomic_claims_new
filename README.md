@@ -159,11 +159,31 @@ AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label -
 - 问题和文档都相同的记录只标一次，其余记录共用结果（输出里带 `same_evidence_as`）；
   回答侧同理，回答文本也相同才共用。
 - 第一阶段没有可用陈述的问题不标，列在 `missing_gold.jsonl` 里（`stage1` 为 `none` 表示第一阶段
-  没见过这个问题，否则是它所在的数据划分——只用训练划分的陈述）。补拆之后用同一条命令重跑，
-  只会处理新增的记录。
+  没见过这个问题，否则是它所在的数据划分——默认只用训练划分的陈述，加 `--any-split` 则都用）。
+  补拆之后用同一条命令重跑，只会处理新增的记录（见下面"补拆缺的题"）。
 - T5 是速度瓶颈，`NLI_GPU_COUNT=3` 让它在三张卡上各放一份。
 
-1. **问点拆解**，分两步：
+#### 补拆缺的题
+
+第一阶段拆 ELI5 时只取了 `explainlikeimfive` 子版块，训练集里其余的 ELI5 题因此没有陈述。
+按清单补拆，结果放到另一个目录，再让标注同时读两个目录：
+
+```bash
+# 1. 先看清单里的题在数据集里有多少、在哪个划分和子版块（不加载模型，登录节点即可）
+python -m atomic.run --dataset eli5 --list-only --output-dir outputs_extra \
+    --questions outputs_label_full/missing_gold.jsonl --set datasets.eli5.subreddits=null
+# 2. 只拆清单里的题（--questions 可以给多个文件，评测集的 json 也可以直接给）
+bash scripts/run_job.sh eli5 --output-dir outputs_extra \
+    --questions outputs_label_full/missing_gold.jsonl --set datasets.eli5.subreddits=null
+# 3. 标注时两个目录都读；之后照常跑 --responses 和 --targets
+bash scripts/run_job.sh label --per-dataset 0 --all-records --any-split \
+    --match outputs_full outputs_extra --output-dir outputs_label_full
+```
+
+`--questions` 的文件每行一条带 `question` 字段的记录（或一行一个问题）；找不到的题写在
+`<输出目录>/eli5/questions_not_found.jsonl`。两个目录里都有的样本只取前一个目录的。
+
+1. **问点拆解**，分两步（`labeling.readings: false` 时跳过第一步，问点只来自问题本身）：
    - 找歧义：Qwen 读"问题 + 检索文档"，判断问题类型（`kind`：列表 / 单个事实 / 解释），
      并找出问题里的某个名称（`expression`）在文档中是否对应多个不同对象（`readings`，
      比如同名的两部电影）。程序再过滤一遍：列表类问题不要对象；名称必须出自问题原文；
@@ -192,6 +212,14 @@ AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label -
 `missing_gold.jsonl`（没有第一阶段陈述、因而没标的问题）、`stats.json`（标签分布、覆盖度、与训练
 数据自带的"回答 / 拒答"是否一致等；`questions` 是记录数，`distinct_questions` 是不同的问题数）、
 `errors.jsonl`（本次运行失败的记录和原因）。重新运行会跳过已完成的记录。
+
+要把"找歧义"这一步关掉、又不想整个重跑时：先去掉用到这一步的记录（问题本身或换问法时拆出过
+对象的，试点里约一成），再用原来的命令续跑，就只重标这些记录。不要在标注作业还在写文件时执行。
+
+```bash
+python -m atomic.label --forget-readings --output-dir outputs_label_full      # 原文件保留为 *.with_readings
+bash scripts/run_job.sh label --per-dataset 0 --all-records --set labeling.readings=false --output-dir outputs_label_full
+```
 
 标签规则改了以后不用重跑模型，按存下来的各关结果重新贴标签即可（`labels.jsonl` 和
 `responses.jsonl` 都会处理，运行时写下的文件保留为 `.bak`）：
@@ -235,7 +263,13 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
    "事实"（词面重合够多且 NLI 互相蕴含）。来源里有一处判 ① 就算确定，否则算不确定。
    列表题（QAMPARI）一条事实是答案列表里的一项：某个来源关于这一项的陈述全部有证据支持
    （①/②/④，多条件问题要每个条件都有证据），且至少一条是 ①/④，才保留。
-2. **行为**：每个问点都有事实命中 → 回答；只有一部分 → 部分回答；一个都没有 → 拒答。
+2. **行为**：每个问点都有事实命中 → 回答；只有一部分 → 部分回答；一个都没有 → 拒答。两个开关：
+   - `targets.readings_as_alternatives`（默认开）：问点是同一名称的几种理解时，答出其中一种就算
+     回答，不为其余几种写"没有答案"。问题自己问了几件事的，仍按"部分回答"处理。
+   - `targets.when_dataset_refuses`：数据集自带的正例是拒答、而我们找到了可写的事实时怎么办——
+     `evidence`（默认）照证据回答，`certain` 至少有一条 ① 才回答，`follow` 跟着数据集拒答。
+
+   两个开关都不影响写句子（有事实的记录都会写），改了以后用 `--targets --render` 重新生成即可。
 3. **写**：Qwen 只看问题和事实（不看文档）写句子，并标明每句用了哪几条事实；确定和不确定的
    事实不能写进同一句。模型漏掉的事实、混写的句子，直接用事实原文。列表题不用模型，按条目拼。
 4. **核对**（`targets.audit`）：把写好的回答像模型回答一样拆成陈述、过三关；哪一句里有没证据的
@@ -248,8 +282,9 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 输出 `targets.jsonl`（每条记录一行：`pool`、`behaviour`、`sentences`（每句用了哪些事实、是谁写的、
 是否不确定、引用）、`audit`（核对时拆出的陈述和标签）、`target`（最终文本）、`given`（正例 / 负例
 回答各给出了 `pool` 里的哪几条））和 `targets_stats.json`。后者里的 `pooled_coverage` 是问点内部的
-覆盖度：文档能回答的事实里，一个回答给出了多少；`vs_positive_response` 是我们的"回答 / 拒答"
-与数据集自带决定的对照；`replaced` 是各种原因换回事实原文的次数；`check_supported` 是核对时
+覆盖度：文档能回答的事实里，一个回答给出了多少；`vs_positive_response` 是只看证据时我们的
+"回答 / 拒答"与数据集自带决定的对照（不受 `when_dataset_refuses` 影响，记录里对应
+`evidence_behaviour`；`behaviour` 是按开关定下来的最终行为）；`replaced` 是各种原因换回事实原文的次数；`check_supported` 是核对时
 有证据支持的陈述占比。
 
 ### 人工盲标与评分
@@ -259,6 +294,17 @@ python scripts/export_annotation.py outputs_pilot_v3 --out-dir annotation/pilot_
 python scripts/export_annotation.py --score annotation/pilot_v3                      # 标完后评分
 python scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v4   # 用同一份标注评新一版
 ```
+
+按同名对象拆分的问点另有一张表，一题一行，用来判断拆得对不对：
+
+```bash
+python scripts/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5   # 导出 readings.csv
+python scripts/export_annotation.py --score annotation/readings_v5                                 # 标完后统计
+```
+
+`拆分判断` 一列填：`合理`（这几个对象确实是同一个名称指的不同东西，问题对每一个都问得通）、
+`不该拆`（问题其实只问一件事：问题自己已经说明了是哪一个，或列出来的只是同一个东西的别称、
+一部分、续集，保留原问题一个问点更好）、`拆错了`（问题确实有歧义、应该拆，但对象列得不对）。
 
 每个数据集导出约 100 条陈述（五种标签各取相同条数，每题最多 4 条，同一题的行相邻），表里只有
 问题、问点、陈述和文档，没有流水线的任何结论。标注者填三列：`证据判断`（支持 / 矛盾 / 不足）、

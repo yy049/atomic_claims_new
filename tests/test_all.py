@@ -775,6 +775,35 @@ class EndToEndMockTest(unittest.TestCase):
                              ["passed", "passed", "non_content"])
             self.assertEqual(by_id["e1#a0"]["coverage"]["non_content"], 1)
 
+    def test_only_listed_questions_are_decomposed(self):
+        with tempfile.TemporaryDirectory() as out:
+            listed = os.path.join(out, "missing_gold.jsonl")
+            with open(listed, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"question": "why do we sleep", "records": ["align/train/7"]}) + "\n")
+                f.write("Why is the ocean salty?\n")                    # a plain line works as well
+                f.write(json.dumps({"question": "Why is glass transparent?"}) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                code = self.run_cli(out, "--dataset", "eli5", "--data", os.path.join(FIXTURES, "eli5.jsonl"),
+                                    "--questions", listed)
+            self.assertEqual(code, 0)
+            self.assertIn("questions listed: 3, found in the dataset: 2, not found: 1", text.getvalue())
+            samples = self.read(os.path.join(out, "eli5", "claims.jsonl"))
+            self.assertEqual(sorted(s["question"] for s in samples), ["Why do we sleep?", "Why is the ocean salty?"])
+            self.assertEqual(self.read(os.path.join(out, "eli5", "questions_not_found.jsonl")),
+                             [{"question": "Why is glass transparent?"}])
+
+            # --list-only reports the same without a model; an evaluation file is one JSON array
+            array = os.path.join(out, "eval.json")
+            with open(array, "w", encoding="utf-8") as f:
+                json.dump([{"question": "Why is the sky blue?", "docs": []}], f)
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                code = self.run_cli(os.path.join(out, "check"), "--dataset", "eli5", "--data",
+                                    os.path.join(FIXTURES, "eli5.jsonl"), "--questions", listed, array, "--list-only")
+            self.assertEqual(code, 0)
+            self.assertIn("questions listed: 4, found in the dataset: 3, not found: 1", text.getvalue())
+            self.assertIn("split=None subreddit=None: 3 samples", text.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(out, "check", "eli5", "claims.jsonl")))
+
     def test_sharding_partitions_samples(self):
         with tempfile.TemporaryDirectory() as out:
             data = ("--dataset", "asqa", "--data", os.path.join(FIXTURES, "asqa.json"))
@@ -1178,6 +1207,19 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(llm.ask_inputs[0], "Question: Q?\nReadings: none")
         self.assertEqual((stats["readings.rejected"], stats["readings.kind.list"]), (3, 3))
 
+    def test_readings_can_be_switched_off(self):
+        async def go():
+            llm = GateLLM(["Q?"], {"answers": [1]}, kind="fact")
+            gates, stats = self.gates(llm, {("A", "answers"): (0.99, 0.99, 0.0)}, readings=False)
+            return await gates.label_item(self.item("answers")), llm, stats
+        record, llm, stats = asyncio.run(go())
+        # the documents are not asked what a name may stand for, here or in the reworded variants
+        self.assertNotIn("readings", llm.calls)
+        self.assertEqual((record["readings"], record["rejected_readings"], record["kind"]), ([], [], ""))
+        self.assertEqual([v["readings"] for v in record["variants"]], [[], []])
+        self.assertEqual((record["ask_points"], record["claims"][0]["label"]), (["Q?"], "1"))
+        self.assertTrue(all(text.endswith("Readings: none") for text in llm.ask_inputs))
+
     def test_reference_recall_counts_what_the_evidence_can_show(self):
         async def go():
             gates, _ = self.gates(GateLLM(["p1?"], {}), {})
@@ -1368,6 +1410,82 @@ class LabelCliTest(unittest.TestCase):
             with open(os.path.join(root, "out", "responses_stats.json"), encoding="utf-8") as f:
                 self.assertEqual(json.load(f)["run"]["responses_sharing_labels"], 1)
 
+    def test_questions_decomposed_later_are_picked_up_from_a_second_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            full = ("--per-dataset", "0", "--all-records")
+            self.assertEqual(self.run_cli(root, *full)[0], 0)
+            with open(os.path.join(root, "out", "missing_gold.jsonl"), encoding="utf-8") as f:
+                self.assertEqual(len(f.readlines()), 2)
+            # stage 1 is run again for the questions it left out, into a directory of its own
+            os.makedirs(os.path.join(root, "extra", "eli5"))
+            with open(os.path.join(root, "extra", "eli5", "claims.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "e9#a0", "split": "train", "question": "Nobody decomposed this?", "claims": [
+                    {"text": "Squanto was a member of the Patuxet tribe.", "type": "factual", "flags": []}]}) + "\n")
+            roots = ("--match", os.path.join(root, "ours"), os.path.join(root, "extra"))
+            code, text = self.run_cli(root, *full, *roots)
+            self.assertEqual(code, 0, text)
+            self.assertIn("已完成 2 题，待处理 1 题", text)                 # only the new record is labelled
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                records = [json.loads(line) for line in f]
+            self.assertEqual([(r["id"], r["dataset"], r["gold_ids"]) for r in records][-1],
+                             ("align/train/4", "eli5", ["e9#a0"]))
+            with open(os.path.join(root, "out", "missing_gold.jsonl"), encoding="utf-8") as f:
+                self.assertEqual([json.loads(line)["stage1"] for line in f], ["dev"])
+            # the question stage 1 only has in its dev split joins in when that is allowed;
+            # a sample that the second root decomposed again is not taken twice
+            with open(os.path.join(root, "ours", "asqa", "claims.jsonl")) as f:
+                again = [line for line in f if '"q2#a0"' in line]
+            os.makedirs(os.path.join(root, "extra", "asqa"))
+            with open(os.path.join(root, "extra", "asqa", "claims.jsonl"), "w") as f:
+                f.writelines(again)
+            code, text = self.run_cli(root, *full, *roots, "--any-split")
+            self.assertIn("已完成 3 题，待处理 1 题", text)
+            self.assertEqual(os.path.getsize(os.path.join(root, "out", "missing_gold.jsonl")), 0)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                last = [json.loads(line) for line in f][-1]
+            self.assertEqual((last["question"], last["gold_ids"], len(last["claims"])),
+                             ("A dev-split question?", ["q2#a0"], 4))
+
+    def test_records_built_from_readings_can_be_labelled_again(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            other_docs = [("Mayflower", "The ship left Plymouth, England, in September 1620.")]
+            with open(os.path.join(root, "align", "train", "data.jsonl"), "a") as f:
+                f.write(json.dumps({"prompt": alce_prompt(self.QUESTION, other_docs), "chosen": "x [1].",
+                                    "rejected": "y [1]."}) + "\n")
+            full = ("--per-dataset", "0", "--all-records")
+            for step in ((), ("--responses",), ("--targets",)):
+                self.assertEqual(self.run_cli(root, *full, *step)[0], 0)
+            out = os.path.join(root, "out")
+            code, text = self.run_cli(root, "--forget-readings")
+            self.assertEqual(code, 0)
+            self.assertIn("其中 0 条的问点用到了按同名对象的拆分", text)
+            self.assertFalse(os.path.exists(os.path.join(out, "labels.jsonl.with_readings")))
+
+            # as if two of the three records had been split by readings: one in the question
+            # itself, one only in a reworded variant
+            with open(os.path.join(out, "labels.jsonl"), encoding="utf-8") as f:
+                records = [json.loads(line) for line in f]
+            records[0]["readings"] = ["Mayflower (ship)", "Mayflower (film)"]
+            records[2]["variants"][1]["readings"] = ["Mayflower (ship)", "Mayflower (film)"]
+            with open(os.path.join(out, "labels.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(record) + "\n" for record in records)
+            code, text = self.run_cli(root, "--forget-readings")
+            self.assertIn("3 条记录，其中 2 条", text)
+            for name in ("labels.jsonl", "responses.jsonl", "targets.jsonl"):
+                with open(os.path.join(out, name), encoding="utf-8") as f:
+                    self.assertEqual([json.loads(line)["id"] for line in f], [records[1]["id"]], name)
+                with open(os.path.join(out, name + ".with_readings"), encoding="utf-8") as f:
+                    self.assertEqual(len(f.readlines()), 3, name)
+            # the usual commands then label exactly these records again
+            code, text = self.run_cli(root, *full, "--set", "labeling.readings=false")
+            self.assertIn("已完成 1 题，待处理 2 题", text)
+            with open(os.path.join(out, "stats.json"), encoding="utf-8") as f:
+                self.assertNotIn("llm_calls.readings", json.load(f)["run"])
+            code, text = self.run_cli(root, "--responses")
+            self.assertIn("已完成 1 题，待处理 2 题", text)
+
     def test_targets_are_written_from_both_sides_and_rerendered(self):
         question = "Which tribe was Squanto a member of?"
         with tempfile.TemporaryDirectory() as root:
@@ -1435,6 +1553,21 @@ class LabelCliTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(root, "out", "targets.jsonl.bak")))
             with open(os.path.join(root, "out", "targets_stats.json"), encoding="utf-8") as f:
                 self.assertIn("seconds", json.load(f)["run"])               # the run's own figures stay
+
+            # so is another rule for the records where the dataset itself refuses
+            listed["chosen_refuses"] = True
+            with open(os.path.join(root, "out", "targets.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(prose) + "\n" + json.dumps(listed) + "\n")
+            self.run_cli(root, "--targets", "--render", "--set", "targets.when_dataset_refuses=follow")
+            with open(os.path.join(root, "out", "targets.jsonl"), encoding="utf-8") as f:
+                again = [json.loads(line) for line in f][1]
+            self.assertEqual((again["behaviour"], again["evidence_behaviour"], again["target"]),
+                             ("refuse", "answer", load_config()["targets"]["refusal"]))
+            self.assertEqual(len(again["sentences"]), 1)                    # kept for the other rules
+            with open(os.path.join(root, "out", "targets_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)["qampari"]
+            self.assertEqual((stats["behaviour"], stats["vs_positive_response"]["dataset_refuses__ours_answer"],
+                              stats["dataset_refuses__certain_facts"]), ({"refuse": 1}, 1, 1))
 
     def test_responses_are_split_and_labelled_with_the_stored_ask_points(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1813,6 +1946,28 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(targets.render(refusal, self.TEMPLATES), "Sorry. No answer for: A? No answer for: B?")
         self.assertEqual(targets.render({**refusal, "ask_points": ["A?"], "unanswered": [1]}, self.TEMPLATES), "Sorry.")
 
+    def test_behaviour_follows_the_ask_points_and_the_two_switches(self):
+        certain, shaky = [{"level": "1"}], [{"level": "4"}]
+
+        def decide(points, readings=(), refuses=False, pool=certain, **cfg):
+            return targets.decide(points, list(readings), refuses, pool, cfg)
+
+        self.assertEqual(decide(["covered", "uncertain"]), ("answer", []))
+        self.assertEqual(decide(["covered", "unaddressed", "uncertain"]), ("partial", [2]))
+        self.assertEqual(decide(["unaddressed", "no_evidence"]), ("refuse", [1, 2]))
+        # the readings of one name are alternatives: one of them answered is an answer
+        films = ["Batman (1989 film)", "Batman (1966 film)"]
+        self.assertEqual(decide(["covered", "unaddressed"], films), ("partial", [2]))
+        self.assertEqual(decide(["covered", "unaddressed"], films, readings_as_alternatives=True), ("answer", []))
+        self.assertEqual(decide(["unaddressed", "unaddressed"], films, readings_as_alternatives=True), ("refuse", []))
+        # ... but several things asked by the question itself are parts
+        self.assertEqual(decide(["covered", "unaddressed"], [], readings_as_alternatives=True), ("partial", [2]))
+        # the dataset refuses although there are facts to write
+        for rule, pool, wanted in (("evidence", shaky, "answer"), ("certain", shaky, "refuse"),
+                                   ("certain", certain, "answer"), ("follow", certain, "refuse")):
+            self.assertEqual(decide(["covered"], refuses=True, pool=pool, when_dataset_refuses=rule)[0], wanted, rule)
+        self.assertEqual(decide(["covered"], refuses=False, pool=shaky, when_dataset_refuses="follow")[0], "answer")
+
     def test_citations_are_a_small_cover_of_the_facts(self):
         def fact(*docs):
             return {"docs": list(docs)}
@@ -1914,6 +2069,40 @@ class ExportAnnotationTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             code = export_annotation.main(list(argv))
         return code, out.getvalue() + err.getvalue()
+
+    def test_reading_splits_are_exported_and_counted(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for number in range(5):
+                    record = self.record(number, ["1"])
+                    if number < 3:                              # question 1 is a second record of question 0
+                        record.update(expression="Batman", readings=["Batman (1989 film)", "Batman (1966 film)"],
+                                      ask_points=["Who played the Joker in the 1989 film?", "... in the 1966 film?"],
+                                      question="Who played the Joker in Batman?" if number < 2 else "= Another?")
+                    f.write(json.dumps(record) + "\n")
+            sheets = os.path.join(root, "sheets")
+            code, text = self.run_script(root, "--readings", "--out-dir", sheets)
+            self.assertEqual(code, 0, text)
+            path = os.path.join(sheets, "readings.csv")
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            # only the questions that were split, the same question with the same split once
+            self.assertEqual(sorted(row["问题"] for row in rows), ["'= Another?", "Who played the Joker in Batman?"])
+            self.assertEqual((rows[0]["有歧义的名称"], rows[0]["拆出的对象"], rows[0]["文档1"]),
+                             ("Batman", "1. Batman (1989 film)\n2. Batman (1966 film)", "[1] T1\ntext one"))
+            self.assertEqual(self.run_script(root, "--readings", "--out-dir", sheets)[0], 1)    # not overwritten
+            self.assertEqual(self.run_script("--score", sheets)[0], 1)                          # nothing filled in
+            rows[0][export_annotation.SPLIT], rows[1][export_annotation.SPLIT] = "不该拆", "合理"
+            with open(path, "w", encoding="gbk", newline="") as f:      # as a Chinese Excel saves it
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            code, text = self.run_script("--score", sheets)
+            self.assertEqual(code, 0, text)
+            self.assertIn("已标注 2 道题  合理 1  不该拆 1  拆错了 0  （合理占 50.0%）", text)
+            with open(os.path.join(sheets, "readings_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            self.assertEqual((report["summary"]["all"]["no_split"], len(report["rows"])), (1, 2))
 
     def test_blind_sheet_and_score(self):
         with tempfile.TemporaryDirectory() as root:

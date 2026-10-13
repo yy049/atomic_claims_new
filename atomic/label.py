@@ -53,7 +53,12 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", default="align", help="key under paths.evidence (default align)")
     parser.add_argument("--split", default="train")
-    parser.add_argument("--match", default="outputs_full", help="root of the stage-1 outputs")
+    parser.add_argument("--match", nargs="+", default=["outputs_full"], metavar="DIR",
+                        help="roots of the stage-1 outputs (several: a later run that decomposed "
+                             "questions the first one left out)")
+    parser.add_argument("--any-split", action="store_true",
+                        help="also use stage-1 claims of questions that the original dataset has "
+                             "in its validation / test split (default: training split only)")
     parser.add_argument("--per-dataset", type=int, default=200,
                         help="questions per dataset; 0 = all of them")
     parser.add_argument("--all-records", action="store_true",
@@ -74,6 +79,10 @@ def parse_args(argv=None):
     parser.add_argument("--render", action="store_true",
                         help="with --targets: apply the current templates to a finished "
                              "targets.jsonl (no models needed); the old file is kept as .bak")
+    parser.add_argument("--forget-readings", action="store_true",
+                        help="take the records whose ask-points were built from readings out of "
+                             "labels.jsonl / responses.jsonl / targets.jsonl of --output-dir (no "
+                             "models needed), so that the next runs label them again")
     parser.add_argument("--relabel", action="store_true",
                         help="apply the current label rule to the labels.jsonl in --output-dir "
                              "(no models, no datasets needed); the old file is kept as .bak")
@@ -102,14 +111,16 @@ def evidence_key(question, docs):
     return hashlib.md5("\x01".join(parts).encode("utf-8")).hexdigest()
 
 
-def stage1_claims(root, wanted, factual_only):
+def stage1_claims(roots, wanted, factual_only, any_split=False):
     """(normalised question -> {dataset: {"ids": [...], "claims": [...]}}, questions that
-    stage 1 only has in another split -> those splits), from the stage-1 outputs, for the
-    questions in `wanted`. Only training-split samples lend their claims."""
+    stage 1 only has in another split -> those splits), from the stage-1 outputs under
+    `roots`, for the questions in `wanted`. Only training-split samples lend their claims,
+    unless `any_split`."""
     found = collections.defaultdict(dict)
     elsewhere = collections.defaultdict(set)
-    for dataset in DATASETS:
-        path = os.path.join(root, dataset, "claims.jsonl")
+    paths = [(dataset, os.path.join(root, dataset, "claims.jsonl"))
+             for dataset in DATASETS for root in ([roots] if isinstance(roots, str) else roots)]
+    for dataset, path in paths:
         if not os.path.exists(path):
             continue
         with open(path, encoding="utf-8") as f:
@@ -118,10 +129,12 @@ def stage1_claims(root, wanted, factual_only):
                 key = normalize(sample["question"])
                 if key not in wanted:
                     continue
-                if sample.get("split") not in ("train", None):
+                if sample.get("split") not in ("train", None) and not any_split:
                     elsewhere[key].add(sample["split"])
                     continue
                 entry = found[key].setdefault(dataset, {"ids": [], "claims": [], "seen": set()})
+                if sample["id"] in entry["ids"]:    # decomposed again under a later root
+                    continue
                 entry["ids"].append(sample["id"])
                 # QAMPARI: a claim is about one item of the answer list (the unit it came from)
                 items = ({unit["idx"]: unit["text"] for unit in sample.get("units") or []}
@@ -176,7 +189,8 @@ def select_items(cfg, args):
             del by_question[key]
         print(f"去掉同时出现在评测集里的问题：{len(overlap)} 个")
 
-    claims, elsewhere = stage1_claims(args.match, set(by_question), labeling["factual_only"])
+    claims, elsewhere = stage1_claims(args.match, set(by_question), labeling["factual_only"],
+                                      args.any_split)
     pools = collections.defaultdict(list)
     missing = []
     for key, samples in by_question.items():
@@ -186,7 +200,7 @@ def select_items(cfg, args):
         else:
             missing.append({"question": samples[0].question, "records": [s.id for s in samples],
                             # "none": stage 1 never saw the question; otherwise the splits it
-                            # was in (only training-split claims are used)
+                            # was in (training-split claims only, unless --any-split)
                             "stage1": "/".join(sorted(elsewhere[key])) if key in elsewhere else "none"})
     if missing:
         print(f"第一阶段没有可用陈述的问题：{len(missing)} 个"
@@ -363,9 +377,47 @@ def relabel_run(output_dir):
     return 0
 
 
+def forget_readings(output_dir):
+    """Take the records whose ask-points were built from readings - of the question or of one
+    of its reworded variants - out of labels.jsonl, and the same records out of
+    responses.jsonl and targets.jsonl. The next runs then label them again under the current
+    config. Not while a run is writing to these files."""
+    labels = read_records(os.path.join(output_dir, "labels.jsonl"))
+    if not labels:
+        print(f"{output_dir}/labels.jsonl 不存在或是空的。", file=sys.stderr)
+        return 1
+    stale = {key for key, record in labels.items()
+             if record.get("readings") or any(v.get("readings") for v in record.get("variants") or [])}
+    print(f"labels.jsonl：{len(labels)} 条记录，其中 {len(stale)} 条的问点用到了按同名对象的拆分"
+          f"（问题本身 {sum(1 for key in stale if labels[key].get('readings'))} 条，其余只在换问法时出现）")
+    if not stale:
+        return 0
+    try:
+        for name in ("labels.jsonl", "responses.jsonl", "targets.jsonl"):
+            path = os.path.join(output_dir, name)
+            if not os.path.exists(path):
+                continue
+            records = read_records(path)
+            kept = [record for key, record in records.items() if key not in stale]
+            backup = path + ".with_readings"
+            if not os.path.exists(backup):          # the first copy has every record
+                os.replace(path, backup)
+            with open(path, "w", encoding="utf-8") as f:
+                for record in kept:
+                    f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            print(f"  {name}：去掉 {len(records) - len(kept)} 条，保留 {len(kept)} 条（原文件保留为 {backup}）")
+    except OSError as err:
+        print(f"写不了 {output_dir}（{err}）：检查目录的属主和权限。", file=sys.stderr)
+        return 1
+    print("用原来的命令重跑，只会处理去掉的这些记录。")
+    return 0
+
+
 async def run(args):
     if args.relabel:
         return relabel_run(args.output_dir)
+    if args.forget_readings:
+        return forget_readings(args.output_dir)
     cfg = load_config(args.config, args.set)
     if args.render:
         from .targets import rerender

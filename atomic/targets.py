@@ -9,7 +9,9 @@ Needs the labels.jsonl and responses.jsonl of that directory. For every record:
            thing. On a list question (QAMPARI) a fact is one item of the list, kept only
            when the documents support every claim a source makes about that item.
   plan     an ask-point is answered when a pool fact hits it: all answered -> answer,
-           some -> partial, none -> refuse
+           some -> partial, none -> refuse (`decide`; two config switches say what to do
+           when the dataset's own positive response refuses, and whether ask-points that
+           are readings of one name are alternatives)
   write    Qwen writes sentences from the facts and says which facts each sentence states;
            a list answer is put together without a model
   check    the written answer is split into claims and labelled like any response
@@ -204,6 +206,35 @@ def settle(written, pool, limit):
     return sentences, counts
 
 
+def decide(points, readings, chosen_refuses, pool, cfg):
+    """(behaviour, the ask-points the answer says it found nothing for), from the state of
+    every ask-point under the pool.
+
+    when_dataset_refuses   what to do when the positive response of the dataset is a refusal
+                           and the pool is not empty: "evidence" answers, "certain" answers
+                           only with a certain fact in the pool, "follow" refuses.
+    readings_as_alternatives   ask-points that are the readings of one name ("Batman (1989
+                           film)", "Batman (1966 film)") are alternatives, not parts: an
+                           answer to one of them is an answer, and the others are not
+                           reported as unanswered."""
+    answered = [state in ("covered", "uncertain") for state in points]
+    rule = cfg.get("when_dataset_refuses", "evidence")
+    if chosen_refuses and (rule == "follow" or (rule == "certain"
+                                                and not any(fact["level"] == "1" for fact in pool))):
+        answered = [False] * len(points)
+    alternatives = (cfg.get("readings_as_alternatives", False)
+                    and len(points) > 1 and len(readings or []) == len(points))
+    if not any(answered):
+        behaviour = "refuse"
+    elif all(answered) or alternatives:
+        behaviour = "answer"
+    else:
+        behaviour = "partial"
+    if behaviour == "answer" or alternatives:
+        return behaviour, []
+    return behaviour, [number for number, yes in enumerate(answered, 1) if not yes]
+
+
 def _body(sentence):
     text = sentence["text"].rstrip()
     return text[:-1].rstrip() if text.endswith(".") else text
@@ -235,7 +266,7 @@ async def audit(pipeline, gates, gold, target, templates, labeling):
     """Label the written answer like a response. Returns (the labelled side, the indices of
     the sentences that did not hold: a claim without support, or cited documents that do
     not support it, or a sentence that could not be split)."""
-    text = render(target, templates, marks=False)
+    text = render({**target, "behaviour": "answer"}, templates, marks=False)
     side = await label_response(pipeline, gates, {**gold, "target": text}, "target", labeling)
     clean = strip_citations(text)[0]
     starts, cursor = [], 0
@@ -311,13 +342,13 @@ class Writer:
             pool = number_facts(facts, self.cfg["max_facts"])
         plan = coverage(gold["ask_points"], [{"label": fact["level"], "hits": fact["hits"]}
                                              for fact in pool])
+        refuses = bool((response.get("chosen") or {}).get("refusal"))
         target = {
-            "form": form, "ask_points": gold["ask_points"], "pool": pool,
-            "points": plan["points"], "behaviour": plan["behaviour"],
-            "unanswered": [n for n, state in enumerate(plan["points"], 1)
-                           if state not in ("covered", "uncertain")],
+            "form": form, "ask_points": gold["ask_points"], "readings": gold.get("readings") or [],
+            "pool": pool, "points": plan["points"], "chosen_refuses": refuses,
             "sentences": [], "replaced": {}, "audit": None,
         }
+        settle_behaviour(target, self.cfg)
         if form == "list":
             target["sentences"] = [_sentence(fact["text"], [fact], "fact", limit) for fact in pool]
         elif pool:
@@ -346,6 +377,17 @@ class Writer:
         return target
 
 
+def settle_behaviour(target, cfg):
+    """Set the behaviour of a target under the current config, next to the one the evidence
+    alone gives. The sentences are written for every record with facts, so a change of the
+    switches needs no model."""
+    readings = target.get("readings") or []
+    target["evidence_behaviour"], _ = decide(target["points"], readings, False, target["pool"], cfg)
+    target["behaviour"], target["unanswered"] = decide(
+        target["points"], readings, target["chosen_refuses"], target["pool"], cfg)
+    return target
+
+
 # ------------------------------------------------------------------ figures
 
 def _mean(values):
@@ -365,8 +407,9 @@ def summarize(records):
         origin = collections.Counter(
             "+".join(sorted({{"g": "gold", "c": "chosen", "r": "rejected"}[o[0]] for o in fact["origins"]}))
             for fact in facts)
-        table = collections.Counter(
-            ("refuses" if r["chosen_refuses"] else "answers", r["behaviour"]) for r in rows)
+        table = collections.Counter(       # the evidence alone, whatever when_dataset_refuses says
+            ("refuses" if r["chosen_refuses"] else "answers", r.get("evidence_behaviour") or r["behaviour"])
+            for r in rows)
         with_pool = [r for r in rows if r["pool"]]
         audited = collections.Counter(claim["label"] for r in rows if r.get("audit")
                                       for claim in r["audit"]["claims"])
@@ -382,6 +425,10 @@ def summarize(records):
                 **{f"dataset_{theirs}__ours_{ours}": n for (theirs, ours), n in sorted(table.items())}},
             # ask-points split by the readings of a name are the less reliable ones
             "partial_with_readings": sum(1 for r in rows if r["behaviour"] == "partial" and r.get("readings")),
+            # the dataset refuses, the evidence answers: all of them, and those with a certain fact
+            "dataset_refuses__facts": sum(1 for r in rows if r["chosen_refuses"] and r["pool"]),
+            "dataset_refuses__certain_facts": sum(
+                1 for r in rows if r["chosen_refuses"] and any(f["level"] == "1" for f in r["pool"])),
             "records_with_facts": len(with_pool),
             "facts": len(facts),
             "facts_per_record_with_facts": _mean([len(r["pool"]) for r in with_pool]),
@@ -431,6 +478,8 @@ def rerender(cfg, output_dir):
         return 1
     changed = 0
     for record in records:
+        record.setdefault("readings", [])
+        settle_behaviour(record, cfg["targets"])
         text = render(record, cfg["targets"])
         changed += text != record["target"]
         record["target"] = text
@@ -502,11 +551,9 @@ async def run(cfg, output_dir):
                     errors.flush()
                     return
             result = {"id": key, "dataset": record["dataset"], "question": record["question"],
-                      "evidence_key": record.get("evidence_key"),
-                      "readings": record.get("readings") or [], **target,
+                      "evidence_key": record.get("evidence_key"), **target,
                       "given": dict(zip(SIDES, given)),
                       "refused": {side: bool((response.get(side) or {}).get("refusal")) for side in SIDES},
-                      "chosen_refuses": bool(response["chosen"].get("refusal")),
                       "target": render(target, cfg["targets"])}
             done[key] = result
             out.write(json.dumps(result, ensure_ascii=False) + "\n")

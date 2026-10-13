@@ -187,7 +187,11 @@ class Gates:
 
     async def decompose(self, question, docs):
         """{"points", "kind", "expression", "readings", "rejected"} for a question and the
-        evidence a model would see."""
+        evidence a model would see. With labeling.readings off, the ask-points come from the
+        question alone: only what the question itself asks is told apart."""
+        if not self.cfg.get("readings", True):
+            found = {"kind": "", "expression": "", "readings": [], "rejected": []}
+            return {**found, "points": await self.ask_points(question)}
         found = await self.readings(question, docs)
         return {**found, "points": await self.ask_points(question, found["readings"])}
 

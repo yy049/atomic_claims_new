@@ -26,6 +26,16 @@ development set; the result goes to score.<run>.json.
 The within-label samples favour questions that already have a claim in the sheet, so the
 figures describe the annotated rows; they are not unbiased estimates for the whole run.
 
+    python scripts/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5
+    python scripts/export_annotation.py --score annotation/readings_v5
+
+--readings writes one sheet, readings.csv, with the questions whose ask-points were split
+by the readings of a name ("Batman (1989 film)" / "Batman (1966 film)"): one row per
+question, with the name, the readings, the ask-points and the documents. The annotator
+fills in 拆分判断: 合理 (the readings are different things of that name and the question
+makes sense for each), 不该拆 (the question asks one thing: one ask-point would be
+better) or 拆错了 (the question is ambiguous, but these are not the right readings).
+
 The files are UTF-8 with a byte-order mark (Excel and WPS show them correctly); a sheet
 saved back as plain "CSV" by a Chinese Excel (GBK) is read as well. An existing sheet is never overwritten, because it may hold annotations: pass --force or
 another --out-dir.
@@ -51,6 +61,12 @@ FACT_VALUES = {"支持": "supported", "矛盾": "contradicted", "不足": "insuf
 YES_NO = {"是": True, "否": False, "y": True, "n": False, "yes": True, "no": False,
           "1": True, "0": False}
 FACT_NAMES = {"supported": "支持", "contradicted": "矛盾", "insufficient": "不足"}
+
+
+SPLIT = "拆分判断(合理/不该拆/拆错了)"
+SPLIT_VALUES = {"合理": "right", "不该拆": "no_split", "拆错了": "wrong_split", "拆错": "wrong_split"}
+SPLIT_NAMES = {"right": "合理", "no_split": "不该拆", "wrong_split": "拆错了"}
+READINGS_SHEET, READINGS_KEY = "readings.csv", "readings_key.jsonl"
 
 
 def excel_safe(value):
@@ -164,7 +180,90 @@ def export(args):
     return 0
 
 
+def export_readings(args):
+    """The questions of a run whose ask-points come from readings, for a human to say
+    whether the split is right. Nothing is hidden here: the split itself is judged."""
+    records = [record for record in read_records(os.path.join(args.run_dir, "labels.jsonl")).values()
+               if record.get("readings")]
+    if not records:
+        print(f"{args.run_dir}/labels.jsonl 里没有按同名对象拆分问点的题。", file=sys.stderr)
+        return 1
+    out_dir = args.out_dir or os.path.join(args.run_dir, "annotation")
+    sheet = os.path.join(out_dir, READINGS_SHEET)
+    if os.path.exists(sheet) and not args.force:
+        print(f"{sheet} 已经存在，里面可能有标注，不会覆盖。\n换一个 --out-dir，或者确认不需要后加 --force。",
+              file=sys.stderr)
+        return 1
+    os.makedirs(out_dir, exist_ok=True)
+    chosen, seen = [], set()
+    for dataset in sorted({record["dataset"] for record in records}):
+        rows = [record for record in records if record["dataset"] == dataset]
+        random.Random(f"{args.seed}:{dataset}").shuffle(rows)
+        taken = 0
+        for record in rows:                     # the same question with the same split once
+            case = (record["question"], tuple(record["readings"]))
+            if case not in seen and taken < args.per_dataset:
+                seen.add(case)
+                taken += 1
+                chosen.append(record)
+        print(f"{dataset}: {len(rows)} 条记录的问点按同名对象拆分，取 {taken} 条")
+    width = max(len(record["docs"]) for record in chosen)
+    with open(sheet, "w", encoding="utf-8-sig", newline="") as f, \
+            open(os.path.join(out_dir, READINGS_KEY), "w", encoding="utf-8") as key:
+        writer = csv.writer(f)
+        writer.writerow(["编号", "数据集", "问题", "有歧义的名称", "拆出的对象", "问点", SPLIT, NOTE]
+                        + [f"文档{n}" for n in range(1, width + 1)])
+        for number, record in enumerate(chosen, 1):
+            row_id = f"r-{number:03d}"
+            docs = [f"[{doc['idx']}] {doc['title']}\n{doc['text']}" for doc in record["docs"]]
+            writer.writerow([excel_safe(cell) for cell in (
+                [row_id, record["dataset"], record["question"], record.get("expression", ""),
+                 "\n".join(f"{n}. {r}" for n, r in enumerate(record["readings"], 1)),
+                 "\n".join(f"{n}. {p}" for n, p in enumerate(record["ask_points"], 1)), "", ""]
+                + docs + [""] * (width - len(docs)))])
+            key.write(json.dumps({"row": row_id, "dataset": record["dataset"], "id": record["id"],
+                                  "question": record["question"], "expression": record.get("expression", ""),
+                                  "readings": record["readings"], "ask_points": record["ask_points"]},
+                                 ensure_ascii=False) + "\n")
+    print(f"{len(chosen)} 道题 -> {sheet}")
+    return 0
+
+
 # ------------------------------------------------------------------ scoring
+
+def score_readings(sheet_dir):
+    """How the annotator judged the splits: right / should not be split / split wrongly."""
+    with open(os.path.join(sheet_dir, READINGS_KEY), encoding="utf-8") as f:
+        key = {entry["row"]: entry for entry in map(json.loads, f)}
+    counts, unknown, judged = collections.defaultdict(collections.Counter), collections.Counter(), []
+    for row in _read_sheet(os.path.join(sheet_dir, READINGS_SHEET)):
+        row_id, value = _column(row, "编号").lstrip("'"), _column(row, SPLIT)
+        if not value or row_id not in key:
+            continue
+        if value not in SPLIT_VALUES:
+            unknown[value] += 1
+            continue
+        counts[key[row_id]["dataset"]][SPLIT_VALUES[value]] += 1
+        counts["all"][SPLIT_VALUES[value]] += 1
+        judged.append({**key[row_id], "judgement": SPLIT_VALUES[value], "note": _column(row, NOTE)})
+    if unknown:
+        print("看不懂的填写（已忽略）：" + "，".join(f"{v!r}×{n}" for v, n in unknown.most_common(8)),
+              file=sys.stderr)
+    if not judged:
+        print("还没有填写任何“拆分判断”。", file=sys.stderr)
+        return 1
+    report = {name: {"annotated": sum(c.values()), **{value: c[value] for value in SPLIT_NAMES},
+                     "right_share": round(c["right"] / sum(c.values()), 4)}
+              for name, c in sorted(counts.items())}
+    with open(os.path.join(sheet_dir, "readings_score.json"), "w", encoding="utf-8") as f:
+        json.dump({"summary": report, "rows": judged}, f, indent=2, ensure_ascii=False)
+    for name, figures in report.items():
+        print(f"{name}：已标注 {figures['annotated']} 道题  " + "  ".join(
+            f"{SPLIT_NAMES[value]} {figures[value]}" for value in SPLIT_NAMES)
+            + f"  （合理占 {figures['right_share']:.1%}）")
+    print(f"详细结果 -> {os.path.join(sheet_dir, 'readings_score.json')}")
+    return 0
+
 
 def _column(row, name):
     """The cell under a header, matched by its text before the bracket."""
@@ -285,6 +384,8 @@ def key_from_run(key, run_dir):
 
 
 def score(sheet_dir, run_dir=None):
+    if os.path.exists(os.path.join(sheet_dir, READINGS_SHEET)):
+        return score_readings(sheet_dir)
     with open(os.path.join(sheet_dir, "key.jsonl"), encoding="utf-8") as f:
         key = [json.loads(line) for line in f]
     with open(os.path.join(sheet_dir, "sampling.json"), encoding="utf-8") as f:
@@ -354,7 +455,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("run_dir", nargs="?", help="a finished atomic.label run, e.g. outputs_pilot_v3")
     parser.add_argument("--out-dir", help="where the sheets go (default <run_dir>/annotation)")
-    parser.add_argument("--per-dataset", type=int, default=100, help="claims per dataset")
+    parser.add_argument("--per-dataset", type=int, default=100,
+                        help="claims per dataset (with --readings: questions per dataset)")
+    parser.add_argument("--readings", action="store_true",
+                        help="export the questions whose ask-points were split by readings, to "
+                             "judge the splits")
     parser.add_argument("--per-question", type=int, default=4, help="at most this many claims of one question")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--force", action="store_true", help="overwrite existing sheets")
@@ -367,7 +472,7 @@ def main(argv=None):
         return score(args.score, args.run)
     if not args.run_dir:
         parser.error("give a run directory to export from, or --score DIR")
-    return export(args)
+    return export_readings(args) if args.readings else export(args)
 
 
 if __name__ == "__main__":
