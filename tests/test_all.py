@@ -17,7 +17,7 @@ from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
 from atomic.evidence import Doc, citations, is_refusal, iter_eval_samples, iter_prompt_samples, parse_prompt
-from atomic.gates import Gates, assign_label, coverage
+from atomic.gates import Gates, assign_label, coverage, valid_readings
 from atomic.pipeline import Pipeline, Unit, mask_answer
 from atomic.segment import locate_spans, split_sentences, window
 
@@ -973,17 +973,23 @@ class GateLLM:
     """LLM stub for the gates: fixed ask-points, hits looked up by (question, claim)."""
 
     def __init__(self, ask_points, hits, entail=True, contradicts=True, same_thing=True,
-                 paraphrases=("Q2?", "Q3?")):
+                 paraphrases=("Q2?", "Q3?"), kind="fact"):
         self.points, self.hits, self.entail, self.contradicts = ask_points, hits, entail, contradicts
-        self.same_thing = same_thing
+        self.same_thing, self.kind = same_thing, kind
         self.rewordings = list(paraphrases)
         self.calls = collections.Counter()
+        self.ask_inputs = []
 
     async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
         self.calls[name] += 1
         user = messages[-1]["content"]
+        if name == "readings":                 # the question's own wording is the ambiguous name
+            name_used = user.split("\n")[0][len("Question: "):].rstrip("?")
+            return {"kind": self.kind, "expression": name_used,
+                    "readings": [f"{name_used} (1999)", f"{name_used} (2005)"]}
         if name == "ask_points":
-            return {"readings": ["reading A", "reading B"], "ask_points": self.points}
+            self.ask_inputs.append(user)
+            return {"ask_points": self.points}
         if name == "paraphrase":
             return {"paraphrases": self.rewordings}
         if name == "answer_gate":
@@ -1089,9 +1095,10 @@ class GatesTest(unittest.TestCase):
             record = await gates.label_item(self.item(
                 "answers", "background", "flips", "wrong", "unknown",
                 chosen="An answer [1].", reference_points=["r1?", "r2?", "r3?"]))
-            return record, llm.calls, stats
+            return record, llm, stats
 
-        record, calls, stats = asyncio.run(go())
+        record, llm, stats = asyncio.run(go())
+        calls = llm.calls
         by_text = {c["text"]: c for c in record["claims"]}
         self.assertEqual({t: c["label"] for t, c in by_text.items()},
                          {"answers": "1", "background": "2", "flips": "4", "wrong": "3",
@@ -1102,20 +1109,78 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(record["coverage"]["behaviour"], "partial")
         # the variants reword the question and reorder (and renumber) the documents
         self.assertEqual([v["question"] for v in record["variants"]], ["Q2?", "Q3?"])
+        self.assertEqual((record["kind"], record["expression"], record["rejected_readings"]),
+                         ("fact", "Q", []))
         self.assertEqual((record["readings"], record["variants"][0]["readings"]),
-                         (["reading A", "reading B"], ["reading A", "reading B"]))
+                         (["Q (1999)", "Q (2005)"], ["Q2 (1999)", "Q2 (2005)"]))
+        # the ask-points are written from the question and its readings, without the documents
+        self.assertEqual(llm.ask_inputs[0], "Question: Q?\nReadings:\n- Q (1999)\n- Q (2005)")
+        self.assertEqual(stats["readings.found"], 3)
         self.assertTrue(all(sorted(v["doc_order"]) == [1, 2, 3] for v in record["variants"]))
         self.assertEqual(record["reference"], {"points": ["r1?", "r2?", "r3?"], "matches": [1, 0, 0],
                                                 "recall": 0.3333, "unmatched_ask_points": 2})
         self.assertEqual((record["chosen"], len(record["docs"])), ("An answer [1].", 3))
-        self.assertEqual(calls["ask_points"], 3)                       # base + two variants
+        self.assertEqual((calls["readings"], calls["ask_points"]), (3, 3))   # base + two variants
         self.assertEqual(calls["answer_gate"], 15)                     # 5 claims x 3 questions
         self.assertEqual(stats["label.1"], 1)
+
+    def test_readings_must_share_a_name_from_the_question(self):
+        question = "Who played the Joker in Batman?"
+        films = ["Batman (1989 film)", "Batman (1966 film)"]
+        self.assertEqual(valid_readings(question, "fact", "Batman", films), films)
+        # one reading is no ambiguity; a reading under another name is dropped
+        self.assertEqual(valid_readings(question, "fact", "Batman", films[:1]), [])
+        self.assertEqual(valid_readings(question, "fact", "Batman", films + ["The Dark Knight"]), films)
+        # possible answers are not readings: a list question has none ...
+        albums = ["In Your Face (Fishbone album)", "Fishbone (EP)"]
+        self.assertEqual(valid_readings("Which album has Fishbone as performer?", "list",
+                                        "Fishbone", albums), [])
+        # ... the name must be one the question uses ...
+        self.assertEqual(valid_readings(question, "fact", "the Batman films", films), [])
+        self.assertEqual(valid_readings(question, "fact", "", films), [])
+        # ... and the items of a superlative do not carry it
+        self.assertEqual(valid_readings("what is the largest island in the mediterranean sea", "fact",
+                                        "largest island", ["Sicily", "Sardinia"]), [])
+
+    def test_rejected_readings_leave_one_open_question(self):
+        async def go():
+            llm = GateLLM(["Q?"], {"answers": [1]}, kind="list")
+            gates, stats = self.gates(llm, {("A", "answers"): (0.99, 0.99, 0.0)})
+            return await gates.label_item(self.item("answers")), llm, stats
+        record, llm, stats = asyncio.run(go())
+        self.assertEqual((record["readings"], record["expression"]), ([], ""))
+        self.assertEqual(record["rejected_readings"], ["Q (1999)", "Q (2005)"])
+        self.assertEqual(llm.ask_inputs[0], "Question: Q?\nReadings: none")
+        self.assertEqual((stats["readings.rejected"], stats["readings.kind.list"]), (3, 3))
+
+    def test_reference_recall_counts_what_the_evidence_can_show(self):
+        async def go():
+            gates, _ = self.gates(GateLLM(["p1?"], {}), {})
+            return await gates.label_item(self.item(
+                "c", reference_points=["r1?", "r2?", "r3?"], reference_in_docs=[True, False, True]))
+        reference = asyncio.run(go())["reference"]                     # the stub matches r1 only
+        self.assertEqual((reference["recall"], reference["in_docs"], reference["recall_in_docs"]),
+                         (0.3333, [True, False, True], 0.5))
+
+    def test_unusable_answer_gate_output_counts_as_no_hit(self):
+        class Runaway(GateLLM):
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+                if name == "answer_gate":
+                    raise LLMUnprocessable("output_truncated", "output longer than 200 tokens")
+                return await super().chat_json(messages, schema, name, max_tokens, temperature)
+
+        async def go():
+            gates, stats = self.gates(Runaway(["p?"], {}), {("A", "c"): (0.99, 0.99, 0.0)},
+                                      perturbations=0)
+            return await gates.label_item(self.item("c")), stats
+        record, stats = asyncio.run(go())
+        self.assertEqual((record["claims"][0]["label"], record["claims"][0]["hits"]), ("2", []))
+        self.assertEqual(stats["answer_gate.fallback"], 1)
 
     def test_runaway_decomposition_falls_back_to_the_question(self):
         class Runaway(GateLLM):
             async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
-                if name in ("ask_points", "paraphrase"):
+                if name in ("readings", "ask_points", "paraphrase"):
                     raise LLMUnprocessable("output_truncated", "output longer than 600 tokens")
                 return await super().chat_json(messages, schema, name, max_tokens, temperature)
 
@@ -1135,7 +1200,8 @@ class GatesTest(unittest.TestCase):
             return await gates.label_item(self.item("answers")), llm.calls
         record, calls = asyncio.run(go())
         self.assertEqual((record["claims"][0]["label"], record["variants"]), ("1", []))
-        self.assertEqual((calls["paraphrase"], calls["ask_points"], calls["answer_gate"]), (0, 1, 1))
+        self.assertEqual((calls["paraphrase"], calls["readings"], calls["ask_points"],
+                          calls["answer_gate"]), (0, 1, 1, 1))
 
 
 class LabelCliTest(unittest.TestCase):
@@ -1213,6 +1279,30 @@ class LabelCliTest(unittest.TestCase):
             with open(os.path.join(root, "out", "selection.jsonl"), encoding="utf-8") as f:
                 chosen = [json.loads(line) for line in f]
             self.assertEqual({c["question"] for c in chosen}, {self.QUESTION, "An evaluation question?"})
+
+    def test_reference_sub_questions_are_checked_against_the_evidence(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            with open(os.path.join(root, "asqa.jsonl"), "w") as f:
+                f.write(json.dumps({"sample_id": "q1", "ambiguous_question": self.QUESTION, "qa_pairs": [
+                    {"question": "When did the Mayflower anchor at Provincetown?",
+                     "short_answers": ["11 November 1620", "November 11, 1620"]},
+                    {"question": "When did the Mayflower anchor at Plymouth?",
+                     "short_answers": ["December 16, 1620"]}],
+                    "annotations": [{"long_answer": "It anchored twice."}]}) + "\n")
+            code, _ = self.run_cli(root, "--set", f"paths.datasets.asqa={root}/asqa.jsonl")
+            self.assertEqual(code, 0)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                reference = json.loads(f.readline())["reference"]
+            # only the first sub-question can be answered from the two documents
+            self.assertEqual((len(reference["points"]), reference["in_docs"]), (2, [True, False]))
+            self.assertEqual((reference["recall"], reference["recall_in_docs"]), (1.0, 1.0))
+            with open(os.path.join(root, "out", "stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)["asqa"]
+            self.assertEqual((stats["reference_sub_questions"], stats["reference_sub_questions_in_docs"],
+                              stats["questions_with_reference_in_docs"]), (2.0, 1.0, 1))
+            self.assertEqual((stats["question_kinds"], stats["questions_with_readings"]), ({"fact": 1}, 0))
+            self.assertEqual(stats["answer_gate_flip_rate_same_ask_point_count"], 0.0)
 
 
 class ExportCsvTest(unittest.TestCase):

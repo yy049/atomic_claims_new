@@ -361,40 +361,42 @@ def repair_message(issues):
 # Ask-points (what a question asks for), the answer gate (does a claim answer an
 # ask-point), the conflict judge of the fact gate, and helpers of the stability gate.
 
-ASK_POINTS_SCHEMA = {
+# Ask-points are built in two steps. Step 1 reads the search results and looks for a name in
+# the question that stands for several different things there (its "readings"). Step 2 writes
+# the ask-points from the question and those readings alone: it never sees the search
+# results, so it cannot narrow the question to what they happen to say or copy facts from them.
+
+READINGS_SCHEMA = {
     "type": "object",
     "properties": {
+        "kind": {"type": "string", "enum": ["list", "fact", "explanation"]},
+        "expression": {"type": "string"},
         "readings": {"type": "array", "items": {"type": "string"}},
-        "ask_points": {"type": "array", "items": {"type": "string"}, "minItems": 1},
     },
-    "required": ["readings", "ask_points"],
+    "required": ["kind", "expression", "readings"],
     "additionalProperties": False,
 }
 
-ASK_POINTS_SYSTEM = """You break a question down into ask-points: the separate things a complete answer has to tell the asker.
+READINGS_SYSTEM = """You check whether a question is ambiguous, given the search results a system retrieved for it. Do not answer the question.
 
-You get the question and the search results a system retrieved for it. Do not answer the question.
+Fill in the JSON fields in this order.
+1. "kind": what the question asks for.
+   - "list": all the items that fit a description - "which films has X acted in", "who are the members of Y", "what are the dates of birth of persons that ...". This also holds when the wording is singular ("which film has X in its cast", "a person who coached Y was born when?"), because several items can fit.
+   - "fact": one name, date, place, number or other single fact.
+   - "explanation": why or how something happens, what something is or means, a comparison, advice.
+2. "expression": a name used in the question - a title, a proper name, a named event or series - that stands for SEVERAL DIFFERENT things in the search results: several works, editions, seasons, years, people or places that all go by that name. Copy the words from the question. Use "" if every name in the question stands for one thing in the search results, if the question contains no such name, or if kind is "list".
+3. "readings": the different things the expression stands for, each named so that they can be told apart, for example "Batman (1989 film)" and "Batman (1966 film)". Empty if the expression is "".
 
-Step 1 - "readings". Check whether an expression in the question refers to several different things in the search results: several works, editions, seasons, years, people, places or senses that share the name used in the question. List them (for example "Batman (1989 film)", "The Dark Knight (2008 film)"). Leave the list empty when the search results show only one such thing, or when the question is not about a name at all.
-The items of a requested list are NOT readings: for "which films has X acted in", the films in the search results are answers, not readings.
+A reading is something the question is ABOUT, never something it ASKS FOR. Possible answers to the question are not readings: for "who played the Joker in Batman", the actors are answers, and the two films called Batman are readings.
 
-Step 2 - "ask_points".
-1. An ask-point is one self-contained question. Someone who reads only that ask-point must understand what is being asked.
-2. If you listed two or more readings, write one ask-point per reading and name the reading in it.
-3. If the question itself asks several things ("why ... and how ...", "what is X and when did it start", two question marks), write one ask-point per thing asked.
-4. Otherwise write exactly ONE ask-point: the question itself, stated clearly.
-5. A question that asks for a list ("which films ...", "who are the members of ...", also when phrased in the singular: "which film has X in its cast") is ONE ask-point, however many items there are. Keep all of its conditions in that ask-point. Never write one ask-point per item.
-6. Stay as open as the question. Do not narrow it to one work, year or sense on your own, do not add conditions, descriptions or aspects ("in terms of ...") that the question does not contain, and never put a fact from the search results into an ask-point. The only thing you may add is the name of a reading from step 1.
-7. Do not split a single question into its possible aspects or sub-topics. Give at most {max_points} ask-points.
-
-Return only JSON: {{"readings": ["...", ...], "ask_points": ["...", ...]}}"""
+Return only JSON: {"kind": "...", "expression": "...", "readings": ["...", ...]}"""
 
 
 def format_docs(docs):
     return "\n".join(f"[{doc.idx}] {doc.title}: {doc.text}" for doc in docs)
 
 
-def ask_points_user(question, docs):
+def readings_user(question, docs):
     return f"Question: {question}\n\nSearch results:\n{format_docs(docs)}"
 
 
@@ -403,73 +405,135 @@ class _Doc:      # few-shot documents only need the three fields format_docs rea
         self.idx, self.title, self.text = idx, title, text
 
 
-def _ask_shot(question, docs, readings, ask_points):
+def _readings_shot(question, docs, kind, expression="", readings=()):
     docs = [_Doc(i, title, text) for i, (title, text) in enumerate(docs, 1)]
-    answer = {"readings": readings, "ask_points": ask_points}
+    answer = {"kind": kind, "expression": expression, "readings": list(readings)}
     return [
-        {"role": "user", "content": ask_points_user(question, docs)},
+        {"role": "user", "content": readings_user(question, docs)},
         {"role": "assistant", "content": json.dumps(answer, ensure_ascii=False)},
     ]
 
 
-_ASK_FEWSHOT = (
-    _ask_shot(
+_READINGS_FEWSHOT = (
+    _readings_shot(
         "Who played the Joker in Batman?",
         [("Batman (1989 film)", "Batman is a 1989 superhero film directed by Tim Burton. Jack "
                                 "Nicholson plays the Joker opposite Michael Keaton's Batman."),
-         ("The Dark Knight", "The Dark Knight is a 2008 film directed by Christopher Nolan. Heath "
-                             "Ledger's performance as the Joker won a posthumous Academy Award."),
+         ("Batman (1966 film)", "Batman is a 1966 film based on the television series. Cesar "
+                                "Romero appears as the Joker."),
          ("Gotham City", "Gotham City is the fictional home of Batman in DC Comics.")],
-        ["Batman (1989 film)", "The Dark Knight (2008 film)"],
-        ["Who played the Joker in the 1989 film Batman?",
-         "Who played the Joker in the 2008 film The Dark Knight?"])
-    + _ask_shot(
+        "fact", "Batman", ["Batman (1989 film)", "Batman (1966 film)"])
+    + _readings_shot(
+        "Which film has Tom Hanks as a member of its cast",
+        [("Forrest Gump", "Forrest Gump is a 1994 film starring Tom Hanks in the title role."),
+         ("Cast Away", "Cast Away is a 2000 survival drama film starring Tom Hanks."),
+         ("Tom Hanks", "Thomas Jeffrey Hanks is an American actor and filmmaker.")],
+        "list")
+    + _readings_shot(
         "who won the fifa world cup",
         [("2010 FIFA World Cup", "The 2010 FIFA World Cup was held in South Africa. Spain beat "
                                  "the Netherlands 1-0 in the final."),
          ("2014 FIFA World Cup", "The 2014 FIFA World Cup took place in Brazil and was won by "
                                  "Germany."),
          ("FIFA", "FIFA is the international governing body of association football.")],
-        ["2010 FIFA World Cup", "2014 FIFA World Cup"],
-        ["Who won the 2010 FIFA World Cup?", "Who won the 2014 FIFA World Cup?"])
-    + _ask_shot(
+        "fact", "the fifa world cup", ["2010 FIFA World Cup", "2014 FIFA World Cup"])
+    + _readings_shot(
         "why do we get tired after a big meal and does coffee help",
         [("Postprandial somnolence", "Postprandial somnolence is a state of drowsiness after a "
                                      "meal. Blood flow to the digestive tract increases."),
          ("Caffeine", "Caffeine blocks adenosine receptors and temporarily wards off drowsiness.")],
-        [],
-        ["Why do people get tired after eating a big meal?",
-         "Does drinking coffee help against tiredness after a big meal?"])
-    + _ask_shot(
-        "Which film has Tom Hanks as a member of its cast",
-        [("Forrest Gump", "Forrest Gump is a 1994 film starring Tom Hanks in the title role."),
-         ("Cast Away", "Cast Away is a 2000 survival drama film starring Tom Hanks."),
-         ("Tom Hanks", "Thomas Jeffrey Hanks is an American actor and filmmaker.")],
-        [],
-        ["Which films have Tom Hanks as a member of their cast?"])
-    + _ask_shot(
+        "explanation")
+    + _readings_shot(
+        "What are the dates of birth of persons that were members of the band Queen?",
+        [("Brian May", "Brian Harold May (born 19 July 1947) is the lead guitarist of the rock "
+                       "band Queen."),
+         ("Roger Taylor (Queen drummer)", "Roger Meddows Taylor (born 26 July 1949) is the "
+                                          "drummer of the rock band Queen.")],
+        "list")
+    + _readings_shot(
+        "what is the largest island in the mediterranean sea",
+        [("Sicily", "Sicily is the largest island in the Mediterranean Sea and one of the 20 "
+                    "regions of Italy."),
+         ("Sardinia", "Sardinia is the second-largest island in the Mediterranean Sea.")],
+        "fact")
+    + _readings_shot(
         "Who wrote the song yesterday?",
         [("Yesterday (Beatles song)", "\"Yesterday\" is a song by the Beatles, written by Paul "
                                       "McCartney and credited to Lennon-McCartney."),
          ("Help! (album)", "Help! is the fifth studio album by the Beatles, released in 1965.")],
-        [],
-        ["Who wrote the song \"Yesterday\"?"])
-    + _ask_shot(
-        "What is the difference between a virus and a bacterium?",
-        [("Virus", "A virus is a submicroscopic infectious agent that replicates only inside "
-                   "the living cells of an organism."),
-         ("Bacteria", "Bacteria are single-celled organisms that can live and reproduce on "
-                      "their own.")],
-        [],
-        ["What is the difference between a virus and a bacterium?"])
+        "fact")
 )
 
 
-def ask_points_messages(question, docs, max_points=6):
+def readings_messages(question, docs):
+    return (
+        [{"role": "system", "content": READINGS_SYSTEM}]
+        + _READINGS_FEWSHOT
+        + [{"role": "user", "content": readings_user(question, docs)}]
+    )
+
+
+ASK_POINTS_SCHEMA = {
+    "type": "object",
+    "properties": {"ask_points": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    "required": ["ask_points"],
+    "additionalProperties": False,
+}
+
+ASK_POINTS_SYSTEM = """You break a question down into ask-points: the separate things a complete answer has to tell the asker. Do not answer the question.
+
+You get the question and, for some questions, its readings: different things that a name in the question can stand for.
+
+1. An ask-point is one self-contained question. Someone who reads only that ask-point must understand what is being asked.
+2. With readings: write one ask-point per reading. Each one is the question itself with the ambiguous name replaced by that reading; nothing else changes.
+3. If the question itself asks several things ("why ... and how ...", "what is X and when did it start", two question marks), write one ask-point per thing asked.
+4. Otherwise write exactly ONE ask-point: the question itself, stated clearly.
+5. A question that asks for a list ("which films ...", "who are the members of ...", also when phrased in the singular: "which film has X in its cast") is ONE ask-point, however many items there may be. Several conditions joined by "and" ("which film stars A and was directed by B") stay together in that one ask-point.
+6. Stay as open as the question. Do not narrow it to one work, year or sense, and do not add conditions, descriptions, examples or aspects ("in terms of ...") that the question does not contain. Keep every condition the question does contain.
+7. Do not split a single question into its possible aspects or sub-topics. Give at most {max_points} ask-points.
+
+Return only JSON: {{"ask_points": ["...", ...]}}"""
+
+
+def ask_points_user(question, readings=()):
+    listed = "".join(f"\n- {reading}" for reading in readings) if readings else " none"
+    return f"Question: {question}\nReadings:{listed}"
+
+
+def _ask_shot(question, readings, ask_points):
+    return [
+        {"role": "user", "content": ask_points_user(question, readings)},
+        {"role": "assistant", "content": json.dumps({"ask_points": ask_points}, ensure_ascii=False)},
+    ]
+
+
+_ASK_FEWSHOT = (
+    _ask_shot("Who played the Joker in Batman?", ["Batman (1989 film)", "Batman (1966 film)"],
+              ["Who played the Joker in the 1989 film Batman?",
+               "Who played the Joker in the 1966 film Batman?"])
+    + _ask_shot("why do we get tired after a big meal and does coffee help", [],
+                ["Why do people get tired after eating a big meal?",
+                 "Does drinking coffee help against tiredness after a big meal?"])
+    + _ask_shot("Which film has Tom Hanks as a member of its cast and was directed by Robert Zemeckis?", [],
+                ["Which films have Tom Hanks as a member of their cast and were directed by "
+                 "Robert Zemeckis?"])
+    + _ask_shot("who won the fifa world cup", ["2010 FIFA World Cup", "2014 FIFA World Cup"],
+                ["Who won the 2010 FIFA World Cup?", "Who won the 2014 FIFA World Cup?"])
+    + _ask_shot("Who wrote the song yesterday?", [], ["Who wrote the song \"Yesterday\"?"])
+    + _ask_shot("They always say water doesn't go bad, it's the plastic bottle that expires. So how "
+                "come honey in a plastic bottle never expires??", [],
+                ["Why does honey in a plastic bottle never expire, if bottled water expires "
+                 "because of its plastic bottle?"])
+    + _ask_shot("What are the dates of birth of persons that were members of the band Queen?", [],
+                ["What are the dates of birth of the persons who were members of the band Queen?"])
+)
+
+
+def ask_points_messages(question, readings=(), max_points=6):
     return (
         [{"role": "system", "content": ASK_POINTS_SYSTEM.format(max_points=max_points)}]
         + _ASK_FEWSHOT
-        + [{"role": "user", "content": ask_points_user(question, docs)}]
+        + [{"role": "user", "content": ask_points_user(question, readings)}]
     )
 
 
@@ -491,7 +555,7 @@ The claim HITS an ask-point if it gives the answer to that ask-point, or a part 
 - the requested name, date, place, number or thing;
 - one item of a requested list;
 - one cause, step, mechanism or reason in a requested explanation;
-- for an ask-point with several conditions ("which film stars A and was directed by B"), a statement that an item meets ONE of the conditions is part of the answer.
+- for an ask-point with several conditions ("which film stars A and was directed by B"), a statement that an item meets ONE of the conditions is part of the answer. Do not require the claim to confirm the other conditions as well.
 The claim does not have to repeat the wording of the question or cover the whole ask-point. Judge by content: would this statement belong in a direct answer?
 
 The claim does NOT hit an ask-point if it only gives background: what or who something is, facts about things mentioned along the way, history or detail the ask-point does not ask for, or remarks about the person answering.

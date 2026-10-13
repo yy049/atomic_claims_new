@@ -22,7 +22,7 @@ import os
 import sys
 import time
 
-from .checks import normalize
+from .checks import contains_term, normalize
 from .config import load_config
 from .data import _read_file, iter_samples
 from .evidence import is_refusal, iter_prompt_samples
@@ -86,12 +86,13 @@ def stage1_claims(root, wanted, factual_only):
 
 
 def asqa_references(cfg, ids):
-    """sample id -> the dataset's own disambiguated sub-questions, when the dataset is readable."""
+    """sample id -> the dataset's own disambiguated sub-questions with their short answers,
+    when the dataset is readable."""
     path = cfg["paths"]["datasets"].get("asqa")
     if not ids or not path or not os.path.exists(path):
         return {}
     try:
-        return {sample.id: [pair["question"] for pair in sample.qa_pairs if pair["question"]]
+        return {sample.id: [pair for pair in sample.qa_pairs if pair["question"]]
                 for sample in iter_samples("asqa", path, {**cfg["datasets"]["asqa"], "split": None})
                 if sample.id in ids}
     except Exception as err:
@@ -142,9 +143,19 @@ def select_items(cfg, args):
     references = asqa_references(cfg, {i for item in items if item["dataset"] == "asqa"
                                        for i in item["gold_ids"]})
     for item in items:
-        item["reference_points"] = list(dict.fromkeys(
-            q for sample_id in item["gold_ids"] for q in references.get(sample_id, [])))
+        answers = {}                              # sub-question -> its short answers
+        for sample_id in item["gold_ids"]:
+            for pair in references.get(sample_id, []):
+                answers.setdefault(pair["question"], []).extend(pair["short_answers"])
+        evidence_text = " ".join(f"{doc.title} {doc.text}" for doc in item["docs"])
+        item["reference_points"] = list(answers)
+        item["reference_in_docs"] = [any(contains_term(evidence_text, alias) for alias in aliases)
+                                     for aliases in answers.values()]
     return items
+
+
+def _share(flags):
+    return round(sum(flags) / len(flags), 4) if flags else None
 
 
 def summarize(records):
@@ -173,8 +184,14 @@ def summarize(records):
             "coverage_strict": round(sum(r["coverage"]["strict"] for r in rows) / len(rows), 4),
             "coverage_loose": round(sum(r["coverage"]["loose"] for r in rows) / len(rows), 4),
             "behaviour": dict(collections.Counter(r["coverage"]["behaviour"] for r in rows)),
+            "question_kinds": dict(collections.Counter(r.get("kind") or "none" for r in rows)),
+            "questions_with_readings": sum(1 for r in rows if r.get("readings")),
+            "questions_with_rejected_readings": sum(1 for r in rows if r.get("rejected_readings")),
             # stability gate
             "answer_gate_flip_rate": round(sum(c["flipped"] for c in claims) / len(claims), 4),
+            "answer_gate_flip_rate_same_ask_point_count": _share(
+                [c["flipped"] for r in rows for c in r["claims"]
+                 if all(len(v["ask_points"]) == len(r["ask_points"]) for v in r["variants"])]),
             "supported_but_unstable": round(
                 sum(c["fact"]["unstable"] for c in supported) / len(supported), 4) if supported else None,
             # fact gate
@@ -202,6 +219,14 @@ def summarize(records):
                 sum(ref["recall"] for ref in with_reference) / len(with_reference), 4)
             figures["reference_sub_questions"] = round(
                 sum(len(ref["points"]) for ref in with_reference) / len(with_reference), 2)
+            # the same, counting only sub-questions whose short answer occurs in the evidence
+            visible = [ref for ref in with_reference if ref.get("recall_in_docs") is not None]
+            if visible:
+                figures["reference_recall_in_docs"] = round(
+                    sum(ref["recall_in_docs"] for ref in visible) / len(visible), 4)
+                figures["reference_sub_questions_in_docs"] = round(
+                    sum(sum(ref["in_docs"]) for ref in visible) / len(visible), 2)
+                figures["questions_with_reference_in_docs"] = len(visible)
         summary[dataset] = figures
     return summary
 

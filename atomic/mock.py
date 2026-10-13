@@ -34,10 +34,12 @@ def _respond(name, messages):
         parts = [p.strip().rstrip(".") + "." for p in _SPLIT.split(sentence) if p.strip()]
         return {"sentence_type": "content",
                 "claims": [{"text": p, "type": "factual"} for p in parts]}
+    if name == "readings":
+        return {"kind": "fact", "expression": "", "readings": []}
     if name == "ask_points":
         question = _line(user, "Question: ")
         parts = [p.strip(" ?") + "?" for p in re.split(r" and |\? ", question) if p.strip(" ?")]
-        return {"readings": [], "ask_points": parts or [question]}
+        return {"ask_points": parts or [question]}
     if name == "answer_gate":
         question = _line(user, "Question: ")
         points = re.findall(r"^\d+\. (.*)$", user, re.MULTILINE)

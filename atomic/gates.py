@@ -21,6 +21,7 @@ import hashlib
 import random
 
 from . import prompts
+from .checks import content_tokens
 from .evidence import Doc
 from .llm import LLMUnprocessable
 
@@ -59,6 +60,21 @@ def coverage(ask_points, claims):
             "behaviour": behaviour}
 
 
+def valid_readings(question, kind, expression, readings):
+    """The readings that really are several things going by one name used in the question.
+
+    Left alone, the model also lists possible answers as readings (the albums of a band, the
+    holders of an office), which turns one list question into an ask-point per item. Three
+    checks keep those out: a list question has no readings, the ambiguous name must come from
+    the question, and every reading must carry part of that name. Fewer than two readings
+    are no ambiguity."""
+    name = content_tokens(expression)
+    if kind == "list" or not name or not name <= content_tokens(question):
+        return []
+    kept = [reading for reading in readings if name & content_tokens(reading)]
+    return kept if len(kept) >= 2 else []
+
+
 class Gates:
     def __init__(self, cfg, llm, nli, stats):
         self.cfg = cfg["labeling"]
@@ -85,29 +101,55 @@ class Gates:
 
     # ---------------------------------------------------------- LLM calls
 
-    async def decompose(self, question, docs):
-        """{"points": [...], "readings": [...]}: the ask-points and the distinct referents the
-        model found in the evidence for an ambiguous expression of the question."""
+    async def readings(self, question, docs):
+        """Step 1 of the decomposition: does a name in the question stand for several things
+        in the evidence? {"kind", "expression", "readings", "rejected"} - `readings` holds the
+        ones that passed `valid_readings`, `rejected` what the model listed otherwise."""
+        async def call():
+            try:
+                out = await self.llm.chat_json(prompts.readings_messages(question, docs),
+                                               prompts.READINGS_SCHEMA, "readings", max_tokens=300)
+            except LLMUnprocessable:           # runaway output: treat the question as unambiguous
+                self._count("readings.fallback")
+                out = {}
+            kind = str(out.get("kind") or "")
+            expression = " ".join(str(out.get("expression") or "").split())
+            listed = [" ".join(str(r).split()) for r in out.get("readings") or []]
+            listed = list(dict.fromkeys(r for r in listed if r))
+            kept = valid_readings(question, kind, expression, listed)[:self.cfg["max_ask_points"]]
+            self._count(f"readings.kind.{kind or 'none'}")
+            if kept:
+                self._count("readings.found")
+            elif len(listed) >= 2:
+                self._count("readings.rejected")
+            return {"kind": kind, "expression": expression if kept else "", "readings": kept,
+                    "rejected": [] if kept else listed}
+
+        return await self._once("readings", prompts.readings_user(question, docs), call)
+
+    async def ask_points(self, question, readings=()):
+        """Step 2: the ask-points, written from the question and its readings alone."""
         limit = self.cfg["max_ask_points"]
 
         async def call():
             try:
                 out = await self.llm.chat_json(
-                    prompts.ask_points_messages(question, docs, limit),
+                    prompts.ask_points_messages(question, readings, limit),
                     prompts.ASK_POINTS_SCHEMA, "ask_points", max_tokens=600)
             except LLMUnprocessable:           # runaway output: fall back to the question itself
                 self._count("ask_points.fallback")
                 out = {}
             points = [" ".join(str(p).split()) for p in out.get("ask_points") or []]
             points = list(dict.fromkeys(p for p in points if p))[:limit]
-            readings = [" ".join(str(r).split()) for r in out.get("readings") or []]
-            # never leave a question without an ask-point
-            return {"points": points or [question], "readings": [r for r in readings if r]}
+            return points or [question]        # never leave a question without an ask-point
 
-        return await self._once("ask_points", prompts.ask_points_user(question, docs), call)
+        return await self._once("ask_points", prompts.ask_points_user(question, readings), call)
 
-    async def ask_points(self, question, docs):
-        return (await self.decompose(question, docs))["points"]
+    async def decompose(self, question, docs):
+        """{"points", "kind", "expression", "readings", "rejected"} for a question and the
+        evidence a model would see."""
+        found = await self.readings(question, docs)
+        return {**found, "points": await self.ask_points(question, found["readings"])}
 
     async def paraphrases(self, question, n):
         if n <= 0:
@@ -128,9 +170,13 @@ class Gates:
 
     async def answer(self, question, ask_points, claim):
         async def call():
-            out = await self.llm.chat_json(
-                prompts.answer_gate_messages(question, ask_points, claim),
-                prompts.ANSWER_GATE_SCHEMA, "answer_gate", max_tokens=160)
+            try:
+                out = await self.llm.chat_json(
+                    prompts.answer_gate_messages(question, ask_points, claim),
+                    prompts.ANSWER_GATE_SCHEMA, "answer_gate", max_tokens=200)
+            except LLMUnprocessable:           # runaway output: counted, and read as "no hit"
+                self._count("answer_gate.fallback")
+                out = {"reason": "(the judge gave no usable output)"}
             hits = sorted({h for h in out.get("hits") or []
                            if isinstance(h, int) and 1 <= h <= len(ask_points)})
             return {"hits": hits, "reason": str(out.get("reason", ""))}
@@ -245,7 +291,10 @@ class Gates:
         record = {
             "id": item["id"], "dataset": item["dataset"], "question": question,
             "ask_points": ask_points,
+            "kind": decomposition["kind"],
+            "expression": decomposition["expression"],
             "readings": decomposition["readings"],
+            "rejected_readings": decomposition["rejected"],
             "variants": [{"question": v["question"], "doc_order": v["doc_order"],
                           "ask_points": v["ask_points"], "readings": v["readings"]}
                          for v in variants],
@@ -258,17 +307,27 @@ class Gates:
                 record[key] = item[key]
         references = item.get("reference_points") or []
         if references:
-            record["reference"] = await self._match(question, references, ask_points)
+            record["reference"] = await self._match(question, references, ask_points,
+                                                    item.get("reference_in_docs"))
         self._count("items")
         return record
 
-    async def _match(self, question, references, ask_points):
-        """How many of the dataset's own sub-questions the ask-points recover (ASQA)."""
+    async def _match(self, question, references, ask_points, in_docs=None):
+        """How many of the dataset's own sub-questions the ask-points recover (ASQA).
+
+        `in_docs` flags the sub-questions whose short answer occurs in the evidence: only
+        those can be found by a decomposition that reads nothing but the evidence."""
         out = await self.llm.chat_json(prompts.match_messages(question, references, ask_points),
                                        prompts.MATCH_SCHEMA, "match_judge", max_tokens=120)
         raw = list(out.get("matches") or [])[:len(references)]
         raw += [0] * (len(references) - len(raw))
         matches = [m if isinstance(m, int) and 1 <= m <= len(ask_points) else 0 for m in raw]
-        return {"points": references, "matches": matches,
-                "recall": round(sum(1 for m in matches if m) / len(references), 4),
-                "unmatched_ask_points": len(ask_points) - len({m for m in matches if m})}
+        result = {"points": references, "matches": matches,
+                  "recall": round(sum(1 for m in matches if m) / len(references), 4),
+                  "unmatched_ask_points": len(ask_points) - len({m for m in matches if m})}
+        if in_docs and len(in_docs) == len(references):
+            visible = [m for m, seen in zip(matches, in_docs) if seen]
+            result["in_docs"] = [bool(seen) for seen in in_docs]
+            result["recall_in_docs"] = (round(sum(1 for m in visible if m) / len(visible), 4)
+                                        if visible else None)
+        return result

@@ -143,12 +143,16 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 ```bash
 python -m atomic.label --mock --per-dataset 5 --output-dir outputs_pilot_debug   # 本地调试需自备小数据
-bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v2   # 超算
+bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   # 超算
 ```
 
-1. **问点拆解**：Qwen 根据"问题 + 检索文档"拆出问点。先列出问题里有歧义的说法在文档中
-   对应的不同对象（`readings`，比如同名的两部电影），有几个对象就拆几个问点；问题本身问了
-   几件事也分开；其余情况只保留一个问点。列表类问题不按条目拆，也不往问点里添加文档中的事实。
+1. **问点拆解**，分两步：
+   - 找歧义：Qwen 读"问题 + 检索文档"，判断问题类型（`kind`：列表 / 单个事实 / 解释），
+     并找出问题里的某个名称（`expression`）在文档中是否对应多个不同对象（`readings`，
+     比如同名的两部电影）。程序再过滤一遍：列表类问题不要对象；名称必须出自问题原文；
+     每个对象都要带有这个名称；不足两个不算歧义。被过滤掉的记在 `rejected_readings`。
+   - 写问点：Qwen 只看"问题 + 通过过滤的对象"（不再看文档），有几个对象就写几个问点；
+     问题本身问了几件事也分开；其余情况只保留一个问点。
 2. **事实关**：陈述对每篇文档做 NLI。两个模型都判蕴含算支持，意见不一由 Qwen 裁决；
    矛盾分数高时由 Qwen 确认并给出冲突类型（数字 / 时间 / 实体 / 否定）。确认时要求文档说的
    必须是陈述所指的同一个对象、同一件事（`same_thing`），同名的另一部作品、另一个人、
@@ -169,6 +173,11 @@ bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v2   
 输出在 `<output-dir>/`：`labels.jsonl`（每题一行：问点、每条陈述的标签和各关细节、覆盖度、
 文档原文）、`selection.jsonl`（选中的题）、`stats.json`（标签分布、覆盖度、与训练数据自带的
 "回答 / 拒答"是否一致等）、`errors.jsonl`（本次运行失败的题和原因）。重新运行会跳过已完成的题。
+
+`stats.json` 里几个需要解释的指标：`reference_recall` 是 ASQA 自带子问题被问点覆盖的比例，
+`reference_recall_in_docs` 只统计简短答案出现在这 5 篇文档里的子问题（问点只依据文档拆，
+文档里看不到的理解本来就拆不出来）；`answer_gate_flip_rate_same_ask_point_count` 是
+扰动前后问点个数没变的题上的翻转率，反映回答关本身的波动。
 改过提示词后要换一个输出目录，否则已完成的题不会重算。相关配置在 `configs/default.yaml` 的 `labeling` 一节。
 
 ## 导出表格供人工检查
