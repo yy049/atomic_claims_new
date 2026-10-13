@@ -13,7 +13,7 @@ Label of a claim:
   "3"             contradicted by the evidence
   "insufficient"  no document supports or contradicts it
   "2"             supported, but answers no ask-point
-  "4"             supported, but the judgement is not stable
+  "4"             supported and answers an ask-point, but the judgement is not stable
   "1"             supported, answers an ask-point, stable
 """
 import asyncio
@@ -34,9 +34,19 @@ def assign_label(fact_status, fact_unstable, hit, flipped):
         return "3"
     if fact_status == "insufficient":
         return "insufficient"
-    if fact_unstable or flipped:
-        return "4"
-    return "1" if hit else "2"
+    if not hit:                 # background is never written, however shaky its support is
+        return "2"
+    return "4" if fact_unstable or flipped else "1"
+
+
+def relabel(record):
+    """Recompute the labels and the coverage of a stored record from the gate outcomes it
+    keeps, so a change of the rule needs no new model calls."""
+    for claim in record["claims"]:
+        claim["label"] = assign_label(claim["fact"]["status"], claim["fact"]["unstable"],
+                                      bool(claim["hits"]), claim["flipped"])
+    record["coverage"] = coverage(record["ask_points"], record["claims"])
+    return record
 
 
 def coverage(ask_points, claims):
@@ -267,13 +277,9 @@ class Gates:
             variant["readings"] = decomposition["readings"]
         return variants
 
-    async def label_item(self, item):
-        """item: {"id", "dataset", "question", "docs": [Doc], "claims": [{"cid", "text", ...}]}"""
-        question, docs = item["question"], item["docs"]
-        decomposition, variants = await asyncio.gather(self.decompose(question, docs),
-                                                       self._variants(item))
-        ask_points = decomposition["points"]
-
+    async def label_claims(self, question, docs, ask_points, variants, claims):
+        """Send claims through the three gates. `variants` are the reworded questions with
+        their own ask-points: [{"question", "ask_points"}, ...]."""
         async def one(claim):
             fact, base, *others = await asyncio.gather(
                 self.fact(claim["text"], docs),
@@ -287,7 +293,15 @@ class Gates:
             return {**claim, "label": label, "hits": base["hits"], "reason": base["reason"],
                     "variant_hits": variant_hits, "flipped": flipped, "fact": fact}
 
-        claims = await asyncio.gather(*(one(claim) for claim in item["claims"]))
+        return list(await asyncio.gather(*(one(claim) for claim in claims)))
+
+    async def label_item(self, item):
+        """item: {"id", "dataset", "question", "docs": [Doc], "claims": [{"cid", "text", ...}]}"""
+        question, docs = item["question"], item["docs"]
+        decomposition, variants = await asyncio.gather(self.decompose(question, docs),
+                                                       self._variants(item))
+        ask_points = decomposition["points"]
+        claims = await self.label_claims(question, docs, ask_points, variants, item["claims"])
         record = {
             "id": item["id"], "dataset": item["dataset"], "question": question,
             "ask_points": ask_points,

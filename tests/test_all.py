@@ -17,14 +17,16 @@ from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
 from atomic.evidence import Doc, citations, is_refusal, iter_eval_samples, iter_prompt_samples, parse_prompt
-from atomic.gates import Gates, assign_label, coverage, valid_readings
+from atomic.gates import Gates, assign_label, coverage, relabel, valid_readings
 from atomic.pipeline import Pipeline, Unit, mask_answer
+from atomic.responses import sentence_citations, strip_citations
 from atomic.segment import locate_spans, split_sentences, window
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 import dataset_stats  # noqa: E402
 import inspect_prompts  # noqa: E402
 import export_csv  # noqa: E402
+import export_annotation  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -1023,7 +1025,17 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(assign_label("supported", False, False, False), "2")
         self.assertEqual(assign_label("supported", True, True, False), "4")     # shaky support
         self.assertEqual(assign_label("supported", False, True, True), "4")     # answer gate flips
-        self.assertEqual(assign_label("supported", False, False, True), "4")
+        # a claim that does not answer the question is background, however shaky its support
+        self.assertEqual(assign_label("supported", False, False, True), "2")
+        self.assertEqual(assign_label("supported", True, False, False), "2")
+
+    def test_relabel_applies_the_current_rule_to_stored_outcomes(self):
+        record = {"ask_points": ["a?"], "coverage": None, "claims": [
+            {"label": "4", "hits": [], "flipped": False, "fact": {"status": "supported", "unstable": True}},
+            {"label": "1", "hits": [1], "flipped": True, "fact": {"status": "supported", "unstable": False}}]}
+        relabel(record)
+        self.assertEqual([c["label"] for c in record["claims"]], ["2", "4"])
+        self.assertEqual(record["coverage"]["points"], ["uncertain"])
 
     def test_coverage_states(self):
         claims = [{"label": "1", "hits": [1]}, {"label": "4", "hits": [2]}, {"label": "insufficient", "hits": [3]},
@@ -1280,6 +1292,84 @@ class LabelCliTest(unittest.TestCase):
                 chosen = [json.loads(line) for line in f]
             self.assertEqual({c["question"] for c in chosen}, {self.QUESTION, "An evaluation question?"})
 
+    def test_responses_are_split_and_labelled_with_the_stored_ask_points(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            path = os.path.join(root, "align", "train", "data.jsonl")
+            with open(path) as f:
+                rows = [json.loads(line) for line in f]
+            rows[0]["chosen"] = ("The Mayflower anchored at Provincetown Harbor on November 11, 1620 [1]. "
+                                 "Squanto was a member of the Patuxet tribe [2][1]. Hope this helps!")
+            rows[0]["rejected"] = ("The Mayflower anchored at Provincetown Harbor on November 21, 1620 [1]. "
+                                   "The Pilgrims later founded Harvard.")
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            self.assertEqual(self.run_cli(root, "--responses")[0], 1)       # no gold-side run yet
+            self.assertEqual(self.run_cli(root)[0], 0)
+            code, text = self.run_cli(root, "--responses")
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(root, "out", "responses.jsonl"), encoding="utf-8") as f:
+                record = json.loads(f.readline())
+            chosen, rejected = record["chosen"], record["rejected"]
+            self.assertEqual([(s["status"], s["citations"]) for s in chosen["sentences"]],
+                             [("passed", [1]), ("passed", [2, 1]), ("non_content", [])])
+            self.assertEqual([(c["cid"], c["label"], c["citations"], c["cited_support"]) for c in chosen["claims"]],
+                             [("c0", "1", [1], True), ("c1", "2", [1, 2], True)])
+            self.assertNotIn("[1]", chosen["claims"][0]["text"])
+            self.assertEqual([(c["cid"], c["label"], c["cited_support"]) for c in rejected["claims"]],
+                             [("r0", "3", False), ("r1", "insufficient", None)])
+            self.assertEqual((chosen["coverage"]["behaviour"], rejected["coverage"]["behaviour"],
+                              record["gold_behaviour"]), ("answer", "refuse", "answer"))
+            with open(os.path.join(root, "out", "responses_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)["all"]
+            self.assertEqual(stats["chosen"]["labels"], {"1": 1, "2": 1, "3": 0, "4": 0, "insufficient": 0})
+            self.assertEqual((stats["chosen"]["cited_document_supports"], stats["rejected"]["cited_document_supports"]),
+                             (1.0, 0.0))
+            self.assertEqual(stats["rejected"]["conflict_types"], {"number": 1})
+            code, text = self.run_cli(root, "--responses")                 # nothing left to do
+            self.assertIn("已完成 1 题，待处理 0 题", text)
+
+    def test_refusals_have_no_claims(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            path = os.path.join(root, "align", "train", "data.jsonl")
+            with open(path) as f:
+                rows = [json.loads(line) for line in f]
+            rows[0]["rejected"] = "I apologize, but I couldn't find an answer to your question in the search results."
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            self.run_cli(root)
+            self.assertEqual(self.run_cli(root, "--responses")[0], 0)
+            with open(os.path.join(root, "out", "responses.jsonl"), encoding="utf-8") as f:
+                rejected = json.loads(f.readline())["rejected"]
+            self.assertEqual((rejected["refusal"], rejected["claims"], rejected["coverage"]["behaviour"]),
+                             (True, [], "refuse"))
+
+    def test_relabel_rewrites_a_finished_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            self.run_cli(root)
+            labels = os.path.join(root, "out", "labels.jsonl")
+            with open(labels, encoding="utf-8") as f:
+                record = json.loads(f.readline())
+            record["claims"][0]["label"] = "4"                    # as if an older rule had written it
+            with open(labels, "w", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = asyncio.run(label.run(label.parse_args(
+                    ["--relabel", "--output-dir", os.path.join(root, "out")])))
+            self.assertEqual(code, 0)
+            self.assertIn("4                  1 ->      0", out.getvalue())
+            with open(labels, encoding="utf-8") as f:
+                self.assertEqual([c["label"] for c in json.loads(f.readline())["claims"]],
+                                 ["1", "3", "2", "insufficient"])
+            with open(labels + ".bak", encoding="utf-8") as f:
+                self.assertEqual(json.loads(f.readline())["claims"][0]["label"], "4")
+            with open(os.path.join(root, "out", "stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual(stats["asqa"]["labels"]["1"], 1)
+            self.assertGreater(stats["run"]["llm_calls.answer_gate"], 0)   # the run's counters stay
+
     def test_reference_sub_questions_are_checked_against_the_evidence(self):
         with tempfile.TemporaryDirectory() as root:
             self.write(root)
@@ -1392,6 +1482,98 @@ class ExportCsvTest(unittest.TestCase):
                                                  os.path.join(FIXTURES, "asqa.json")])
             self.assertIsNone(full)
             self.assertEqual(sorted(os.listdir(out)), ["asqa_sample_4.csv", "claims.jsonl"])
+
+
+class CitationTest(unittest.TestCase):
+    def test_markers_are_removed_and_kept_per_sentence(self):
+        clean, marks = strip_citations("A b [1][2]. C d.[3] E f [12].")
+        self.assertEqual(clean, "A b. C d. E f.")
+        self.assertEqual(marks, [(3, 1), (3, 2), (9, 3), (13, 12)])
+        units = [{"idx": 0, "span": [0, 4]}, {"idx": 1, "span": [5, 9]}, {"idx": 2, "span": [10, 14]}]
+        # a marker after the full stop still belongs to the sentence before it
+        self.assertEqual(sentence_citations(units, marks), {0: [1, 2], 1: [3], 2: [12]})
+        self.assertEqual(sentence_citations(units, [(0, 4)]), {0: [4], 1: [], 2: []})
+        self.assertEqual(strip_citations("No markers [here]."), ("No markers [here].", []))
+
+
+class ExportAnnotationTest(unittest.TestCase):
+    FACTS = {"1": "supported", "2": "supported", "4": "supported", "3": "contradicted",
+             "insufficient": "insufficient"}
+
+    def record(self, number, labels):
+        claims = []
+        for n, wanted in enumerate(labels):
+            fact = {"status": self.FACTS[wanted], "unstable": wanted == "4",
+                    "supporting_docs": [1] if self.FACTS[wanted] == "supported" else [],
+                    "contradicting_docs": [2] if wanted == "3" else []}
+            claims.append({"cid": f"g{n}", "text": f"Claim {n} of question {number}.", "label": "stale",
+                           "hits": [] if wanted == "2" else [1], "flipped": False, "fact": fact})
+        return {"id": f"align/train/{number}", "dataset": "asqa", "question": f"= Question {number}?",
+                "ask_points": [f"Question {number}?"], "claims": claims, "coverage": {},
+                "docs": [{"idx": 1, "title": "T1", "text": "text one"},
+                         {"idx": 2, "title": "T2", "text": "text two"}]}
+
+    def run_script(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = export_annotation.main(list(argv))
+        return code, out.getvalue() + err.getvalue()
+
+    def test_blind_sheet_and_score(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for number in range(8):
+                    f.write(json.dumps(self.record(number, ["1", "2", "3", "4", "insufficient", "insufficient"])) + "\n")
+            sheets = os.path.join(root, "sheets")
+            code, text = self.run_script(root, "--out-dir", sheets, "--per-dataset", "20", "--per-question", "3")
+            self.assertEqual(code, 0, text)
+            path = os.path.join(sheets, "asqa_annotate.csv")
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            with open(os.path.join(sheets, "key.jsonl"), encoding="utf-8") as f:
+                key = {entry["row"]: entry for entry in map(json.loads, f)}
+            # 20 claims, four per label (stored labels are recomputed), at most three per question
+            self.assertEqual(collections.Counter(e["label"] for e in key.values()),
+                             {label: 4 for label in ("1", "2", "3", "4", "insufficient")})
+            self.assertLessEqual(max(collections.Counter(e["id"] for e in key.values()).values()), 3)
+            # nothing the pipeline concluded is in the sheet, and its cells cannot run as formulas
+            self.assertEqual(list(rows[0])[:4], ["编号", "问题", "问点", "陈述"])
+            self.assertNotIn("label", " ".join(rows[0]).lower())
+            self.assertTrue(all(row[export_annotation.FACT] == "" for row in rows))
+            self.assertTrue(rows[0]["问题"].startswith("'= Question"))
+            self.assertEqual(rows[0]["文档2"], "[2] T2\ntext two")
+            questions = [row["问题"] for row in rows]                 # rows of a question are adjacent
+            self.assertEqual(len([1 for a, b in zip(questions, questions[1:]) if a != b]) + 1, len(set(questions)))
+
+            # a sheet that may hold annotations is not overwritten
+            code, text = self.run_script(root, "--out-dir", sheets)
+            self.assertEqual(code, 1)
+            self.assertIn("不会覆盖", text)
+            self.assertEqual(self.run_script("--score", sheets)[0], 1)          # nothing filled in yet
+
+            # annotate as the pipeline did, except one "1" claim the human finds unsupported
+            words = {"supported": "支持", "contradicted": "矛盾", "insufficient": "不足"}
+            wrong = next(row for row, entry in key.items() if entry["label"] == "1")
+            for row in rows:
+                entry = key[row["编号"]]
+                row[export_annotation.FACT] = "不足" if row["编号"] == wrong else words[entry["fact"]]
+                row[export_annotation.ANSWER] = "是" if entry["hits"] else "否"
+                if row[export_annotation.POINTS] == "":
+                    row[export_annotation.POINTS] = "是"
+            rows[-1][export_annotation.FACT] = ""                              # not annotated yet
+            with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            code, text = self.run_script("--score", sheets)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "score.json"), encoding="utf-8") as f:
+                report = json.load(f)["asqa"]
+            self.assertEqual((report["annotated"], report["fact_gate"]["accuracy"]), (19, round(18 / 19, 4)))
+            self.assertEqual(report["fact_gate"]["pipeline_vs_human"]["supported"]["insufficient"], 1)
+            self.assertEqual(report["answer_gate"]["accuracy"], 1.0)
+            self.assertEqual(report["label_agreement"]["1"], {"n": 4, "agree": 0.75})
+            self.assertEqual(report["ask_points"]["reasonable"], 1.0)
+            self.assertIn("label_agreement_weighted", report)
 
 
 if __name__ == "__main__":

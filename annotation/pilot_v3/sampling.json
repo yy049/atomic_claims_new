@@ -1,0 +1,57 @@
+{
+  "run_dir": "outputs_pilot_v3",
+  "seed": 1,
+  "datasets": {
+    "asqa": {
+      "population": {
+        "1": 114,
+        "2": 357,
+        "3": 59,
+        "4": 88,
+        "insufficient": 1203
+      },
+      "sample": {
+        "1": 20,
+        "2": 20,
+        "3": 20,
+        "4": 20,
+        "insufficient": 20
+      },
+      "questions": 35
+    },
+    "eli5": {
+      "population": {
+        "1": 79,
+        "2": 207,
+        "3": 52,
+        "4": 103,
+        "insufficient": 1828
+      },
+      "sample": {
+        "1": 20,
+        "2": 20,
+        "3": 20,
+        "4": 20,
+        "insufficient": 20
+      },
+      "questions": 37
+    },
+    "qampari": {
+      "population": {
+        "1": 460,
+        "2": 10,
+        "3": 45,
+        "4": 171,
+        "insufficient": 2379
+      },
+      "sample": {
+        "1": 22,
+        "2": 10,
+        "3": 23,
+        "4": 23,
+        "insufficient": 22
+      },
+      "questions": 27
+    }
+  }
+}

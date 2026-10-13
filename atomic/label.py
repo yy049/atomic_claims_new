@@ -10,6 +10,13 @@ Outputs under <output-dir>/:
   labels.jsonl      one line per question: ask-points, labelled claims, coverage
                     (append-only: a rerun continues where the last one stopped)
   errors.jsonl      questions that failed in this run, with the reason
+
+    python -m atomic.label --relabel --output-dir outputs_pilot_v3
+applies the current label rule to a finished run without calling any model.
+
+    python -m atomic.label --responses --output-dir outputs_pilot_v3
+labels the claims of the positive and negative responses of the same questions
+(atomic/responses.py).
   stats.json        label distribution, coverage and consistency figures
 """
 import argparse
@@ -26,7 +33,7 @@ from .checks import contains_term, normalize
 from .config import load_config
 from .data import _read_file, iter_samples
 from .evidence import is_refusal, iter_prompt_samples
-from .gates import LABELS, Gates
+from .gates import LABELS, Gates, relabel
 from .llm import LLMClient
 from .nli import NLIService
 
@@ -45,6 +52,12 @@ def parse_args(argv=None):
                         help="do not drop questions that also occur in the evaluation sets")
     parser.add_argument("--mock", action="store_true",
                         help="local debugging: fake LLM server + lexical NLI, no GPU needed")
+    parser.add_argument("--responses", action="store_true",
+                        help="label the positive and negative responses of the questions of a "
+                             "finished run in --output-dir (see atomic/responses.py)")
+    parser.add_argument("--relabel", action="store_true",
+                        help="apply the current label rule to the labels.jsonl in --output-dir "
+                             "(no models, no datasets needed); the old file is kept as .bak")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     return parser.parse_args(argv)
 
@@ -231,7 +244,56 @@ def summarize(records):
     return summary
 
 
+def read_records(path):
+    records = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:    # a line cut short by an interrupted run
+                    continue
+                records[record["id"]] = record
+    return records
+
+
+def relabel_run(output_dir):
+    """Rewrite labels.jsonl and the figures of stats.json with the current label rule."""
+    labels_path = os.path.join(output_dir, "labels.jsonl")
+    stats_path = os.path.join(output_dir, "stats.json")
+    records = list(read_records(labels_path).values())
+    if not records:
+        print(f"{labels_path} 不存在或是空的。", file=sys.stderr)
+        return 1
+    before = collections.Counter(c["label"] for r in records for c in r["claims"])
+    for record in records:
+        relabel(record)
+    after = collections.Counter(c["label"] for r in records for c in r["claims"])
+    backup = labels_path + ".bak"
+    try:
+        if not os.path.exists(backup):          # keep the labels the run itself wrote
+            os.replace(labels_path, backup)
+        with open(labels_path, "w", encoding="utf-8") as f:
+            for record in records:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as err:
+        print(f"写不了 {output_dir}（{err}）：检查目录的属主和权限。", file=sys.stderr)
+        return 1
+    summary = summarize(records)
+    if os.path.exists(stats_path):
+        with open(stats_path, encoding="utf-8") as f:
+            summary["run"] = json.load(f).get("run", {})
+    with open(stats_path, "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, ensure_ascii=False)
+    print(f"{len(records)} 题按当前规则重新贴标签（原文件保留为 {backup}）")
+    for label in LABELS:
+        print(f"  {label:13} {before[label]:6} -> {after[label]:6}")
+    return 0
+
+
 async def run(args):
+    if args.relabel:
+        return relabel_run(args.output_dir)
     cfg = load_config(args.config, args.set)
     mock_server = None
     if args.mock:
@@ -241,6 +303,18 @@ async def run(args):
         cfg["nli"]["backend"] = "mock"
         print(f"[mock] fake LLM server at {base_url}; outputs are for plumbing tests only")
 
+    try:
+        if args.responses:
+            from .responses import run as run_responses
+            return await run_responses(cfg, args.output_dir)
+        return await run_gold(cfg, args)
+    finally:
+        if mock_server:
+            mock_server.shutdown()
+            mock_server.server_close()
+
+
+async def run_gold(cfg, args):
     os.makedirs(args.output_dir, exist_ok=True)
     labels_path = os.path.join(args.output_dir, "labels.jsonl")
     items = select_items(cfg, args)
@@ -253,15 +327,7 @@ async def run(args):
         print("没有选出任何题目：检查 --match 目录和 paths.evidence 配置。", file=sys.stderr)
         return 1
 
-    done = {}
-    if os.path.exists(labels_path):
-        with open(labels_path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                done[record["id"]] = record
+    done = read_records(labels_path)
     todo = [item for item in items if item["id"] not in done]
     print(f"选中 {len(items)} 题，共 {sum(len(i['claims']) for i in items)} 条陈述；"
           f"已完成 {len(items) - len(todo)} 题，待处理 {len(todo)} 题")
@@ -313,9 +379,6 @@ async def run(args):
 
     llm.close()
     nli.close()
-    if mock_server:
-        mock_server.shutdown()
-        mock_server.server_close()
     return 1 if failed else 0
 
 

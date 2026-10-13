@@ -165,20 +165,53 @@ bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   
 | 标签 | 含义 |
 |---|---|
 | `1` | 有证据支持，回答了问点，判定稳定 |
-| `2` | 有证据支持，但没回答任何问点 |
+| `2` | 有证据支持，但没回答任何问点（不管支持得稳不稳） |
 | `3` | 与证据矛盾 |
-| `4` | 有证据支持，但判定不稳定 |
+| `4` | 有证据支持，也回答了问点，但判定不稳定 |
 | `insufficient` | 证据里既无支持也无矛盾 |
 
 输出在 `<output-dir>/`：`labels.jsonl`（每题一行：问点、每条陈述的标签和各关细节、覆盖度、
 文档原文）、`selection.jsonl`（选中的题）、`stats.json`（标签分布、覆盖度、与训练数据自带的
 "回答 / 拒答"是否一致等）、`errors.jsonl`（本次运行失败的题和原因）。重新运行会跳过已完成的题。
 
+标签规则改了以后不用重跑模型，按存下来的各关结果重新贴标签即可（原文件保留为 `.bak`）：
+
+```bash
+python -m atomic.label --relabel --output-dir outputs_pilot_v3
+```
+
 `stats.json` 里几个需要解释的指标：`reference_recall` 是 ASQA 自带子问题被问点覆盖的比例，
 `reference_recall_in_docs` 只统计简短答案出现在这 5 篇文档里的子问题（问点只依据文档拆，
 文档里看不到的理解本来就拆不出来）；`answer_gate_flip_rate_same_ask_point_count` 是
 扰动前后问点个数没变的题上的翻转率，反映回答关本身的波动。
 改过提示词后要换一个输出目录，否则已完成的题不会重算。相关配置在 `configs/default.yaml` 的 `labeling` 一节。
+
+### 模型回答侧
+
+训练数据每道题自带一条正例回答（`chosen`）和一条负例回答（`rejected`）。下面的命令把它们
+拆成原子陈述（复用第一阶段的拆分和校验，引用标记 `[2]` 先去掉并按句记录），再用同一批
+文档、同一组问点过三关。拒答没有陈述。
+
+```bash
+bash scripts/run_job.sh label --responses --output-dir outputs_pilot_v3   # 需要先有该目录的 labels.jsonl
+```
+
+输出 `responses.jsonl`（每题一行，`chosen` / `rejected` 各自的句子、带标签的陈述、覆盖度；
+每条陈述的 `citations` 是所在句子引用的文档，`cited_support` 表示被引用的文档里有没有支持它的）
+和 `responses_stats.json`（正例与负例的标签分布、引用是否对得上、矛盾类型）。
+
+### 人工盲标与评分
+
+```bash
+python scripts/export_annotation.py outputs_pilot_v3 --out-dir annotation/pilot_v3   # 导出
+python scripts/export_annotation.py --score annotation/pilot_v3                      # 标完后评分
+```
+
+每个数据集导出约 100 条陈述（五种标签各取相同条数，每题最多 4 条，同一题的行相邻），表里只有
+问题、问点、陈述和文档，没有流水线的任何结论。标注者填三列：`证据判断`（支持 / 矛盾 / 不足）、
+`回答问题`（是 / 否）、`问点合理`（每题第一行填，是 / 否）。`key.jsonl` 是流水线的结论，标注时不要看。
+评分给出事实关的混淆表、回答关的一致率、各标签与人工一致的比例，以及按全量标签分布加权后的一致率。
+已有的表格不会被覆盖（里面可能有标注），确认不要了才加 `--force`。
 
 ## 导出表格供人工检查
 
