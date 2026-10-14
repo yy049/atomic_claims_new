@@ -455,7 +455,22 @@ def _shared(record, item):
     return copy
 
 
+def stage1_files(roots):
+    """{root: the stage-1 claims files under it}."""
+    return {root: [path for path in (os.path.join(root, dataset, "claims.jsonl") for dataset in DATASETS)
+                   if os.path.exists(path)]
+            for root in ([roots] if isinstance(roots, str) else roots)}
+
+
 async def run_gold(cfg, args):
+    # A root without claims would quietly turn all its questions into "never decomposed".
+    files = stage1_files(args.match)
+    empty = [root for root, found in files.items() if not found]
+    if empty:
+        print(f"--match 的目录里没有第一阶段的 claims.jsonl：{'、'.join(empty)}（相对于 {os.getcwd()}）。"
+              f"检查目录名，或者从 --match 里去掉它。", file=sys.stderr)
+        return 1
+    print("第一阶段的陈述：" + "，".join(path for found in files.values() for path in found))
     os.makedirs(args.output_dir, exist_ok=True)
     labels_path = os.path.join(args.output_dir, "labels.jsonl")
     items, missing = select_items(cfg, args)

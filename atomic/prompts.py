@@ -728,10 +728,13 @@ WRITE_SYSTEM = """You write the answer to a question from a numbered list of fac
 
 1. Use only the facts. Do not add names, numbers, dates, reasons, examples or conclusions that the facts do not state.
 2. Say everything the facts say, and say it once. The list often repeats itself: a fact may say the same as another fact in other words, or be a part of a fact that says more ("won in 2015" next to "won in 2014 and 2015"). Write such a point one time, in its most complete form.
-3. Write the way a person would answer: short, direct sentences, the most important point first. Join facts that belong together (the same subject, the items of one list, the steps of one explanation) into one sentence instead of writing one sentence per fact. No introduction, no closing remark, and no mention of "the facts", "the documents" or "the search results".
+3. Write the way a person would answer: short, direct sentences, the most important point first. Join facts that belong together (the same subject, the items of one list, the steps of one explanation) into one sentence instead of writing one sentence per fact, as long as they are all certain or all uncertain (rule 6). No introduction, no closing remark, and no mention of "the facts", "the documents" or "the search results".
 4. Every sentence must be understandable on its own: name the thing it is about instead of "it", "they" or "this".
-5. For every sentence, list the numbers of all the facts it states, including the facts that only repeat it or are a part of it. Every fact number must appear under some sentence. One sentence joins at most three different points.
-6. Each fact is marked (certain) or (uncertain). Never put a certain fact and an uncertain fact into the same sentence. Word an uncertain fact as plainly as a certain one: do not add "possibly", "may" or "reportedly" yourself.
+5. For every sentence, list the numbers of all the facts it states, including the facts that only repeat it or are a part of it. Every fact number must appear under some sentence, except an uncertain fact that rule 6 leaves out. One sentence joins at most three different points.
+6. Each fact is marked (certain) or (uncertain). A sentence states only certain facts or only uncertain facts: never write a certain and an uncertain fact into one sentence, and never list both kinds under one sentence, even when they are about the same thing. When a certain and an uncertain fact share a point:
+   - if the uncertain fact says nothing beyond the certain one, write the certain fact and leave the uncertain one out;
+   - if the uncertain fact says more, write the certain fact in one sentence, and what only the uncertain fact says in another sentence listed under the uncertain fact.
+   Word an uncertain fact as plainly as a certain one: do not add "possibly", "may" or "reportedly" yourself.
 7. Do not write citation markers such as [1].
 
 Return only JSON: {"sentences": [{"text": "...", "facts": [<fact numbers>]}, ...]}"""
@@ -780,6 +783,16 @@ _WRITE_FEWSHOT = (
                    ("4", "The Aldar River flows through Holm.")],
                   [("The Aldar River flows through Morvik, Kessel and Tarnby.", [1, 2, 3]),
                    ("The Aldar River flows through Holm.", [4])])
+    # a certain and an uncertain fact on one point: the uncertain repeat is left out (2), what
+    # only the uncertain fact says gets a sentence of its own (4)
+    + _write_shot("Why were so many windmills built around Kessel?",
+                  [("1", "Kessel lies on a flat, windy plain."),
+                   ("4", "Kessel lies on a plain."),
+                   ("1", "The windmills of Kessel pumped water out of the fields."),
+                   ("4", "The windmills of Kessel pumped water out of the fields and ground grain.")],
+                  [("Kessel lies on a flat, windy plain, and its windmills pumped water out of the "
+                    "fields.", [1, 3]),
+                   ("The windmills of Kessel also ground grain.", [4])])
 )
 
 

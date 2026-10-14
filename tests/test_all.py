@@ -1447,6 +1447,14 @@ class LabelCliTest(unittest.TestCase):
             self.assertEqual((last["question"], last["gold_ids"], len(last["claims"])),
                              ("A dev-split question?", ["q2#a0"], 4))
 
+    def test_a_stage1_root_without_claims_stops_the_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            code, _ = self.run_cli(root, "--per-dataset", "0", "--all-records",
+                                   "--match", os.path.join(root, "ours"), os.path.join(root, "moved_away"))
+            self.assertEqual(code, 1)
+            self.assertFalse(os.path.exists(os.path.join(root, "out", "labels.jsonl")))
+
     def test_records_built_from_readings_can_be_labelled_again(self):
         with tempfile.TemporaryDirectory() as root:
             self.write(root)
@@ -1864,6 +1872,19 @@ class TargetsTest(unittest.TestCase):
     def claim(cid, text, label, docs=(), hits=(1,), **more):
         verdicts = [{"doc": doc, "support": True, "clear": clear} for doc, clear in docs]
         return {"cid": cid, "text": text, "label": label, "hits": list(hits), "fact": {"docs": verdicts}, **more}
+
+    def test_writer_examples_keep_certain_and_uncertain_facts_apart(self):
+        from atomic import prompts
+        shots = prompts._WRITE_FEWSHOT
+        for user, answer in zip(shots[::2], shots[1::2]):
+            levels = {n: "4" if "(uncertain)" in line else "1"
+                      for n, line in enumerate(user["content"].split("Facts:\n")[1].splitlines(), 1)}
+            sentences = json.loads(answer["content"])["sentences"]
+            for sentence in sentences:          # one level per sentence
+                self.assertEqual(len({levels[n] for n in sentence["facts"]}), 1, sentence)
+            # only an uncertain fact may be left out
+            listed = {n for sentence in sentences for n in sentence["facts"]}
+            self.assertEqual({levels[n] for n in set(levels) - listed} - {"4"}, set())
 
     def test_prose_pool_takes_writable_claims_of_gold_and_positive_response(self):
         gold = {"claims": [self.claim("g0", "Cohen wrote Hallelujah.", "4", [(2, False), (1, True)]),
