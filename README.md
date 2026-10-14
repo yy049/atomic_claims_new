@@ -312,7 +312,8 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 输出 `targets.jsonl`（每条记录一行：`pool`（每条事实的标签级别 `level` 和核对后的级别 `final`）、
 `behaviour`、`sentences`（每句用了哪些事实、顺带说了哪些事实 `also`、是谁写的、是否不确定 `hedged`、
 引用、核对结果 `check`、是否因核对而不写 `dropped`）、`audit`（最后一轮核对拆出的陈述、标签、
-属于哪一句、哪些文档支持它，以及核对了几轮 `rounds`）、`target`（最终文本）、`given`（正例 / 负例
+属于哪一句、哪些文档支持它，核对了几轮 `rounds`，以及被换掉的模型原句 `replaced_sentences`
+和其中没证据的陈述）、`target`（最终文本）、`given`（正例 / 负例
 回答各给出了 `pool` 里的哪几条））和 `targets_stats.json`。后者里的 `pooled_coverage` 是问点内部的
 覆盖度：文档能回答的事实里，一个回答给出了多少；`vs_positive_response` 是只看证据时我们的
 "回答 / 拒答"与数据集自带决定的对照（不受 `when_dataset_refuses` 影响，记录里对应

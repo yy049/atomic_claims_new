@@ -2098,6 +2098,11 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual((target["replaced"], target["audit"]["rounds"], target["audit"]["behaviour"],
                           [(c["label"], c["sentences"], c["supporting_docs"]) for c in target["audit"]["claims"]]),
                          ({"unsupported": 1}, 2, "partial", [("1", [0], [1]), ("1", [1], [2]), ("2", [2], [3])]))
+        # what the model wrote and the check did not hold is kept, with the claims that had no support
+        self.assertEqual([(s["text"], s["facts"], s["check"]["unsupported"], s["unsupported"])
+                          for s in target["audit"]["replaced_sentences"]],
+                         [("Cohen wrote Hallelujah in 1984 in Montreal.", ["p0", "p1"], 1,
+                           ["Cohen wrote Hallelujah in Montreal."])])
         self.assertEqual(targets.render(target, load_config()["targets"]),
                          "Cohen wrote Hallelujah [1]. Hallelujah came out in 1984 [2]. "
                          "Cale covered Hallelujah in 1991 (uncertain) [3]. "

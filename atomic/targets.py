@@ -527,9 +527,10 @@ class Writer:
         """Check the written answer until every sentence in it has been checked as it
         stands: a sentence of the model that does not hold gives way to its facts, word for
         word, and those are sentences the next round checks. Then every sentence keeps what
-        the check found in it, and cites the documents the check found for its claims."""
+        the check found in it, and cites the documents the check found for its claims. The
+        sentences that gave way are kept in the audit with the claims that had no support."""
         by_pid = {fact["pid"]: fact for fact in target["pool"]}
-        limit, rounds = self.cfg["max_citations"], 0
+        limit, rounds, gone = self.cfg["max_citations"], 0, []
         while True:
             rounds += 1
             side, found = await audit(self.pipeline, self.gates, gold, target, self.cfg, self.labeling)
@@ -539,6 +540,12 @@ class Writer:
             if not failing:
                 break
             counts["unsupported"] += len(failing)
+            gone += [{"text": target["sentences"][index]["text"],
+                      "facts": target["sentences"][index]["facts"] + target["sentences"][index]["also"],
+                      "check": checks[index],
+                      "unsupported": [claim["text"] for claim in found[index]["claims"]
+                                      if claim["label"] in UNSUPPORTED]}
+                     for index in sorted(failing)]
             target["sentences"] = [
                 new for index, sentence in enumerate(target["sentences"])
                 for new in ([_sentence(by_pid[pid]["text"], [by_pid[pid]], "fact", limit)
@@ -550,7 +557,7 @@ class Writer:
             counts["recited"] += sentence["citations"] != cited
             sentence["check"] = check
         target["audit"] = {
-            "rounds": rounds, "behaviour": side["coverage"]["behaviour"],
+            "rounds": rounds, "behaviour": side["coverage"]["behaviour"], "replaced_sentences": gone,
             "claims": [{"text": claim["text"], "label": claim["label"], "sentences": claim["sentences"],
                         "supporting_docs": claim["fact"]["supporting_docs"]}
                        for claim in side["claims"]]}
