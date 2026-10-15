@@ -16,7 +16,7 @@
 #   CONDA_ENV=trust_align, or ENV_BIN=/path/to/env/bin
 #   TRUST_ALIGN / MODEL / DATA_ROOT as in train_sft.sh;  VERSIONS="evidence align"  (exported versions)
 #   EXAMPLES=300   training examples run through the tokenizer and collator per version
-#   MIN_FREE_MIB=70000 GPU_COUNT=2   as in train_sft.sh: --gpu counts the GPUs it could take now
+#   MIN_FREE_MIB=120000 GPU_COUNT=2  as in train_sft.sh: --gpu counts the GPUs it could take now
 # Exit status 1 when something found would stop or spoil the training.
 
 set -uo pipefail
@@ -29,7 +29,7 @@ export MODEL=${MODEL:-/data/t_2014041/models/Meta-Llama-3-8B-Instruct}
 export DATA_ROOT=${DATA_ROOT:-$REPO/outputs_train}
 export VERSIONS=${VERSIONS:-evidence align}
 export EXAMPLES=${EXAMPLES:-300}
-export MIN_FREE_MIB=${MIN_FREE_MIB:-70000} GPU_COUNT=${GPU_COUNT:-2}
+export MIN_FREE_MIB=${MIN_FREE_MIB:-120000} GPU_COUNT=${GPU_COUNT:-2}
 export CUDA_DEVICE_ORDER=PCI_BUS_ID              # CUDA indices = nvidia-smi indices, as in train_sft.sh
 export ENV_BIN REPO
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1

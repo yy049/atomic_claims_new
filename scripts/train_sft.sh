@@ -23,7 +23,8 @@
 #   GPU_COUNT=2 PER_DEVICE=2 BATCH=72 gradient accumulation = BATCH / (GPU_COUNT x PER_DEVICE),
 #                                     so the batch stays Trust-Align's 72 on any number of GPUs
 #   TRAIN_GPUS=0,1                    choose the GPUs by hand (else those with the most free memory,
-#                                     at least MIN_FREE_MIB=70000; the less busy one on a tie)
+#                                     at least MIN_FREE_MIB=120000; the less busy one on a tie). The
+#                                     smoke run peaked at 106,187 and 117,435 MiB (nvidia-smi).
 #   PORT                              accelerate's main process port (else a free one)
 
 set -euo pipefail
@@ -36,7 +37,7 @@ MODEL_ROOT=${MODEL_ROOT:-$REPO/outputs_models}
 GPU_COUNT=${GPU_COUNT:-2}
 PER_DEVICE=${PER_DEVICE:-2}
 BATCH=${BATCH:-72}
-MIN_FREE_MIB=${MIN_FREE_MIB:-70000}
+MIN_FREE_MIB=${MIN_FREE_MIB:-120000}
 DATA="$DATA_ROOT/$VERSION/sft"
 OUT="$MODEL_ROOT/sft-$VERSION"
 if [ -n "${SMOKE:-}" ]; then OUT="$MODEL_ROOT/smoke-sft-$VERSION"; fi
@@ -77,6 +78,11 @@ if [ -z "${TRAIN_GPUS:-}" ]; then              # most free memory first, then le
     TRAIN_GPUS=$(nvidia-smi --query-gpu=index,memory.free,utilization.gpu --format=csv,noheader,nounits \
         | tr -d ' ' | awk -F, -v min="$MIN_FREE_MIB" '$2 >= min {print $1, $2, $3}' \
         | sort -k2,2nr -k3,3n | head -n "$GPU_COUNT" | awk '{print $1}' | paste -sd, -)
+else
+    LOW=$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits | tr -d ' ' \
+        | awk -F, -v min="$MIN_FREE_MIB" -v gpus=",$TRAIN_GPUS," \
+            'index(gpus, "," $1 ",") && $2 < min {printf "  GPU %s: %s MiB free", $1, $2}' || true)
+    if [ -n "$LOW" ]; then echo "WARNING: less than MIN_FREE_MIB=$MIN_FREE_MIB free:$LOW"; fi
 fi
 if [ "$(tr ',' '\n' <<< "$TRAIN_GPUS" | grep -c .)" -ne "$GPU_COUNT" ]; then
     echo "ERROR: need $GPU_COUNT GPUs with $MIN_FREE_MIB MiB free, got '$TRAIN_GPUS'"
