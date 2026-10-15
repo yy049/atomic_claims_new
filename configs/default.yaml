@@ -5,6 +5,7 @@ paths:
     asqa: /data/t_2014041/datasets/asqa_dataset
     eli5: /data/t_2014041/datasets/eli5_dataset
     qampari: /data/t_2014041/datasets/qampari_dataset
+    expertqa: /data/t_2014041/datasets/Trust-Score/expertqa_eval_top100_calibrated.json   # 只有评测集
   output_dir: outputs
   evidence:             # 第二阶段：带检索文档的数据
     align: /data/t_2014041/datasets/Align_Cited_Text_B      # DPO 训练集（prompt / chosen / rejected）
@@ -29,6 +30,11 @@ datasets:
   qampari:
     files: "*"
     split: null
+  expertqa:             # 只出现在评测侧：Trust-Score 的文件里每题的标准答案是 3 条陈述，按 3 句话的答案来拆
+    files: "*"
+    split: null
+    sentence_terminators: ".!?"
+    allow_non_content: false     # 每句都是一条陈述，没有寒暄
 
 llm:
   base_url: http://127.0.0.1:8000/v1
@@ -81,6 +87,7 @@ labeling:                         # 第二阶段：三关判定（atomic.label�
   max_claims: 40                  # 每题最多标注多少条陈述（QAMPARI 个别问题有上百条）
   list_item_words: 8              # QAMPARI 的回答只有一项时，不超过这么多词才当作"列表项"，否则按普通句子拆
   factual_only: true              # 不标观点类陈述
+  eval_docs: 5                    # --eval：评测集每题用前几篇文档（Trust-Score 评测时给模型 5 篇）
 
 targets:                          # 阶段 4：由带标签的陈述写三档目标回答（atomic.label --targets）
   sources: [gold, chosen]         # 哪些来源里判为 ①/④ 的陈述算"文档能回答的内容"：gold / chosen / rejected
@@ -103,6 +110,11 @@ targets:                          # 阶段 4：由带标签的陈述写三档目
   hedge_mark: "(uncertain)"       # ④ 的句子 / 列表项后面加的标记
   gap_sentence: "No answer was found in the search results for: {point}"   # 每个没有答案的问点一句
   refusal: "I apologize, but I couldn't find an answer to your question in the search results."
+
+export:                           # 微调数据（scripts/export_training.py）
+  rules: [evidence, certain, follow, align]   # 每条记录的正例：evidence / certain / follow 是 targets.when_dataset_refuses
+                                              # 取该值时的目标回答；align = 数据集原来的正例（对照组）
+  test_fraction: 0.05             # 按问题留作验证集的比例（同一问题的所有记录在同一边；各版本用同一个划分）
 
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数

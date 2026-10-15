@@ -27,11 +27,17 @@ labels the claims of the positive and negative responses of the same records
     python -m atomic.label --targets --output-dir outputs_pilot_v3
 writes the target answer of every record from the claims labelled on both sides
 (atomic/targets.py).
+
+    python -m atomic.label --eval --per-dataset 0 --match outputs_full outputs_eval \
+        --output-dir outputs_label_eval
+labels the questions of the evaluation sets (paths.evidence.trust_score) with the first
+labeling.eval_docs documents, the ones a model sees there. ELI5 and ExpertQA take their
+claims from the decomposition of the Trust-Score files themselves (stage-1 samples with
+source "trust_score"), not from another release of the same question.
 """
 import argparse
 import asyncio
 import collections
-import glob
 import hashlib
 import json
 import os
@@ -40,13 +46,15 @@ import time
 
 from .checks import contains_term, normalize
 from .config import load_config
-from .data import _read_file, iter_samples
-from .evidence import is_refusal, iter_prompt_samples
+from .data import DATASETS as STAGE1_DATASETS, _read_file, iter_samples
+from .evidence import eval_files, is_refusal, iter_eval_samples, iter_prompt_samples
 from .gates import LABELS, Gates, relabel
 from .llm import LLMClient
 from .nli import NLIService
 
-DATASETS = ("asqa", "qampari", "eli5")      # also the priority when a question is in several
+DATASETS = ("asqa", "qampari", "eli5", "expertqa")   # also the priority when a question is in several
+assert set(DATASETS) == set(STAGE1_DATASETS)
+EVAL_SOURCE = "trust_score"     # stage-1 samples decomposed from the evaluation files carry it
 
 
 def parse_args(argv=None):
@@ -68,6 +76,11 @@ def parse_args(argv=None):
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--keep-eval-overlap", action="store_true",
                         help="do not drop questions that also occur in the evaluation sets")
+    parser.add_argument("--eval", action="store_true",
+                        help="label the evaluation sets (paths.evidence.trust_score, first "
+                             "labeling.eval_docs documents) instead of a training set; every split "
+                             "of stage 1 counts, and claims decomposed from the evaluation files "
+                             "themselves come first")
     parser.add_argument("--mock", action="store_true",
                         help="local debugging: fake LLM server + lexical NLI, no GPU needed")
     parser.add_argument("--responses", action="store_true",
@@ -96,7 +109,7 @@ def _order(question):
 
 def eval_questions(path):
     found = set()
-    for file in sorted(glob.glob(os.path.join(path or "", "*_eval_*.json"))):
+    for file in eval_files(path):
         found |= {normalize(record.get("question") or "") for record in _read_file(file, None)}
     return found
 
@@ -111,15 +124,17 @@ def evidence_key(question, docs):
     return hashlib.md5("\x01".join(parts).encode("utf-8")).hexdigest()
 
 
-def stage1_claims(roots, wanted, factual_only, any_split=False):
+def stage1_claims(roots, wanted, factual_only, any_split=False, prefer_source=None):
     """(normalised question -> {dataset: {"ids": [...], "claims": [...]}}, questions that
     stage 1 only has in another split -> those splits), from the stage-1 outputs under
     `roots`, for the questions in `wanted`. Only training-split samples lend their claims,
-    unless `any_split`."""
+    unless `any_split`. With `prefer_source`, a question that a sample of that source covers
+    (the claims of an evaluation file) takes its claims from those samples only."""
     found = collections.defaultdict(dict)
     elsewhere = collections.defaultdict(set)
     paths = [(dataset, os.path.join(root, dataset, "claims.jsonl"))
              for dataset in DATASETS for root in ([roots] if isinstance(roots, str) else roots)]
+    taken = []                                  # (dataset, question, sample) in file order
     for dataset, path in paths:
         if not os.path.exists(path):
             continue
@@ -132,23 +147,28 @@ def stage1_claims(roots, wanted, factual_only, any_split=False):
                 if sample.get("split") not in ("train", None) and not any_split:
                     elsewhere[key].add(sample["split"])
                     continue
-                entry = found[key].setdefault(dataset, {"ids": [], "claims": [], "seen": set()})
-                if sample["id"] in entry["ids"]:    # decomposed again under a later root
-                    continue
-                entry["ids"].append(sample["id"])
-                # QAMPARI: a claim is about one item of the answer list (the unit it came from)
-                items = ({unit["idx"]: unit["text"] for unit in sample.get("units") or []}
-                         if dataset == "qampari" else {})
-                for claim in sample["claims"]:
-                    text = normalize(claim["text"])
-                    if text in entry["seen"] or (factual_only and claim.get("type") == "opinion"):
-                        continue
-                    entry["seen"].add(text)
-                    kept = {"text": claim["text"], "flags": claim.get("flags", [])}
-                    item = items.get((claim.get("sources") or [None])[0])
-                    if item:
-                        kept["answer"] = item
-                    entry["claims"].append(kept)
+                taken.append((dataset, key, sample))
+    preferred = {key for _, key, sample in taken if prefer_source and sample.get("source") == prefer_source}
+    for dataset, key, sample in taken:
+        if key in preferred and sample.get("source") != prefer_source:
+            continue
+        entry = found[key].setdefault(dataset, {"ids": [], "claims": [], "seen": set()})
+        if sample["id"] in entry["ids"]:            # decomposed again under a later root
+            continue
+        entry["ids"].append(sample["id"])
+        # QAMPARI: a claim is about one item of the answer list (the unit it came from)
+        items = ({unit["idx"]: unit["text"] for unit in sample.get("units") or []}
+                 if dataset == "qampari" else {})
+        for claim in sample["claims"]:
+            text = normalize(claim["text"])
+            if text in entry["seen"] or (factual_only and claim.get("type") == "opinion"):
+                continue
+            entry["seen"].add(text)
+            kept = {"text": claim["text"], "flags": claim.get("flags", [])}
+            item = items.get((claim.get("sources") or [None])[0])
+            if item:
+                kept["answer"] = item
+            entry["claims"].append(kept)
     return found, elsewhere
 
 
@@ -167,36 +187,58 @@ def asqa_references(cfg, ids):
         return {}
 
 
+def eval_samples(path, top_k):
+    """EvidenceSamples of every evaluation file under `path`, with the first `top_k` documents
+    and what Trust-Score itself makes of them: a gold answer counts as found when one of
+    these documents contains it, and the question as answerable when one is found."""
+    for file in eval_files(path):
+        for sample in iter_eval_samples(file, EVAL_SOURCE, top_k=top_k):
+            flags = sample.meta.pop("answers_found")
+            found = [int(any(len(doc) > n and doc[n] for doc in flags)) for n in range(len(sample.answers))]
+            sample.meta["trust_score"] = {"found": found, "answerable": any(found)}
+            yield sample
+
+
 def select_items(cfg, args):
     """(items, missing): a deterministic choice of `per_dataset` questions per dataset (0 =
     all), each record of them with its evidence and claims, and the questions of the split
-    that cannot be labelled because stage 1 has no claims for them."""
+    that cannot be labelled because stage 1 has no claims for them. With args.eval the
+    questions are those of the evaluation sets, reported per evaluation set."""
     labeling = cfg["labeling"]
     evidence = cfg["paths"]["evidence"]
     by_question = {}
     parsed = failed = 0
-    for sample in iter_prompt_samples(evidence[args.source], args.source, splits=(args.split,)):
+    if args.eval:
+        samples = eval_samples(evidence["trust_score"], labeling["eval_docs"])
+        origin = f"{EVAL_SOURCE}（每题前 {labeling['eval_docs']} 篇文档）"
+    else:
+        samples = iter_prompt_samples(evidence[args.source], args.source, splits=(args.split,))
+        origin = f"{args.source}/{args.split}"
+    for sample in samples:
         if sample.meta.get("parse_error"):
             failed += 1
             continue
         parsed += 1
         by_question.setdefault(normalize(sample.question), []).append(sample)
-    print(f"{args.source}/{args.split}: {parsed} 条记录解析成功，{failed} 条失败，"
-          f"{len(by_question)} 个不同的问题")
-    if not args.keep_eval_overlap:
+    print(f"{origin}: {parsed} 条记录解析成功，{failed} 条失败，{len(by_question)} 个不同的问题")
+    if not args.keep_eval_overlap and not args.eval:
         overlap = set(by_question) & eval_questions(evidence.get("trust_score"))
         for key in overlap:
             del by_question[key]
         print(f"去掉同时出现在评测集里的问题：{len(overlap)} 个")
 
     claims, elsewhere = stage1_claims(args.match, set(by_question), labeling["factual_only"],
-                                      args.any_split)
+                                      args.any_split or args.eval,
+                                      prefer_source=EVAL_SOURCE if args.eval else None)
     pools = collections.defaultdict(list)
     missing = []
     for key, samples in by_question.items():
-        dataset = next((d for d in DATASETS if claims.get(key, {}).get(d, {}).get("claims")), None)
+        found = claims.get(key, {})
+        # an evaluation question is reported under its evaluation set, whatever stage 1 called it
+        own = (samples[0].split,) if args.eval else ()
+        dataset = next((d for d in own + DATASETS if found.get(d, {}).get("claims")), None)
         if dataset:
-            pools[dataset].append((key, samples))
+            pools[own[0] if own else dataset].append((key, samples, dataset))
         else:
             missing.append({"question": samples[0].question, "records": [s.id for s in samples],
                             # "none": stage 1 never saw the question; otherwise the splits it
@@ -206,22 +248,24 @@ def select_items(cfg, args):
         print(f"第一阶段没有可用陈述的问题：{len(missing)} 个"
               f"（{sum(len(m['records']) for m in missing)} 条记录），不标注，见 missing_gold.jsonl")
     items = []
-    for dataset in DATASETS:
-        pool = sorted(pools[dataset], key=lambda pair: _order(pair[1][0].question))
+    every_record = args.all_records or args.eval
+    for name in [d for d in DATASETS if d in pools] + sorted(set(pools) - set(DATASETS)):
+        pool = sorted(pools[name], key=lambda entry: _order(entry[1][0].question))
         taken = pool[:args.per_dataset] if args.per_dataset > 0 else pool
-        records = sum(len(samples) if args.all_records else 1 for _, samples in taken)
-        print(f"  {dataset}: 可用 {len(pool)} 题，取 {len(taken)} 题、{records} 条记录")
-        for key, samples in taken:
+        records = sum(len(samples) if every_record else 1 for _, samples, _ in taken)
+        print(f"  {name}: 可用 {len(pool)} 题，取 {len(taken)} 题、{records} 条记录")
+        for key, samples, dataset in taken:
             entry = claims[key][dataset]
             kept = entry["claims"][:labeling["max_claims"]]
-            for sample in samples if args.all_records else samples[:1]:
+            for sample in samples if every_record else samples[:1]:
                 items.append({
-                    "id": sample.id, "dataset": dataset, "question": sample.question,
+                    "id": sample.id, "dataset": name, "question": sample.question,
                     "docs": sample.docs, "chosen": sample.chosen, "rejected": sample.rejected,
                     "evidence_key": evidence_key(sample.question, sample.docs),
                     "gold_ids": entry["ids"],
                     "truncated_claims": len(entry["claims"]) - len(kept),
                     "claims": [{"cid": f"g{n}", **claim} for n, claim in enumerate(kept)],
+                    "trust_score": sample.meta.get("trust_score"),
                 })
     references = asqa_references(cfg, {i for item in items if item["dataset"] == "asqa"
                                        for i in item["gold_ids"]})
@@ -297,6 +341,18 @@ def summarize(records):
             figures["vs_positive_response"] = {
                 "agreement": round(agree / len(with_chosen), 4),
                 **{f"dataset_{theirs}__ours_{ours}": n for (theirs, ours), n in sorted(table.items())}}
+        # Evaluation sets: does it agree with Trust-Score's own answerability (a gold answer
+        # occurs in one of the documents the model sees)?
+        with_trust_score = [r for r in rows if r.get("trust_score")]
+        if with_trust_score:
+            table = collections.Counter(
+                ("answerable" if r["trust_score"]["answerable"] else "unanswerable", r["coverage"]["behaviour"])
+                for r in with_trust_score)
+            agree = sum(n for (theirs, ours), n in table.items()
+                        if (theirs == "answerable") == (ours != "refuse"))
+            figures["vs_trust_score"] = {
+                "agreement": round(agree / len(with_trust_score), 4),
+                **{f"trust_score_{theirs}__ours_{ours}": n for (theirs, ours), n in sorted(table.items())}}
         with_reference = [r["reference"] for r in rows if r.get("reference")]
         if with_reference:
             figures["reference_recall"] = round(

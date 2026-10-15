@@ -339,7 +339,7 @@ class Gates:
             "coverage": coverage(ask_points, claims),
             "docs": [{"idx": doc.idx, "title": doc.title, "text": doc.text} for doc in docs],
         }
-        for key in ("chosen", "rejected", "gold_ids", "truncated_claims", "evidence_key"):
+        for key in ("chosen", "rejected", "gold_ids", "truncated_claims", "evidence_key", "trust_score"):
             if item.get(key) not in (None, "", [], False):
                 record[key] = item[key]
         references = item.get("reference_points") or []

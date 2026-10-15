@@ -13,7 +13,7 @@ from unittest import mock
 
 from atomic import checks, label, run
 from atomic.config import load_config
-from atomic.data import _clean_wiki, _split_of, clean_reddit, iter_samples
+from atomic.data import _clean_wiki, _split_of, claim_answer, clean_reddit, iter_samples
 from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
@@ -29,6 +29,7 @@ import dataset_stats  # noqa: E402
 import inspect_prompts  # noqa: E402
 import export_csv  # noqa: E402
 import export_annotation  # noqa: E402
+import export_training  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -232,6 +233,24 @@ class DataTest(unittest.TestCase):
         self.assertEqual(samples[2].answer, "Rivers carry dissolved salts to the ocean.")
         both = list(iter_samples("eli5", os.path.join(FIXTURES, "eli5.jsonl"), {"answers": "all"}))
         self.assertEqual(len(both), 4)
+
+    def test_trust_score_claims_are_read_as_one_answer(self):
+        records = [{"question": "Why do boomerangs come back?", "docs": [],
+                    "answers": [["Boomerangs spin as they fly"], ["Their wings are shaped like airfoils."]]},
+                   {"question": "Who wrote Hallelujah?", "docs": [], "answers": [["Cohen", "Leonard Cohen"]]}]
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "expertqa_eval_top100_calibrated.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(records, f)
+            for dataset in ("eli5", "expertqa"):
+                samples = list(iter_samples(dataset, path, load_config()["datasets"][dataset]))
+                # an alias list is no answer of ELI5 / ExpertQA
+                self.assertEqual([(s.dataset, s.answer) for s in samples], [
+                    (dataset, "Boomerangs spin as they fly. Their wings are shaped like airfoils.")])
+                # the file name says "val" ("eval"): the claims are evaluation data whatever it says
+                self.assertEqual(samples[0].meta, {"split": "eval", "source": "trust_score"})
+        self.assertIsNone(claim_answer({"text": ["Because."]}))
+        self.assertIsNone(claim_answer([]))
 
     def test_qampari_formats(self):
         samples = list(iter_samples("qampari", os.path.join(FIXTURES, "qampari.jsonl.gz")))
@@ -775,6 +794,20 @@ class EndToEndMockTest(unittest.TestCase):
             self.assertEqual([u["status"] for u in by_id["e1#a0"]["units"]],
                              ["passed", "passed", "non_content"])
             self.assertEqual(by_id["e1#a0"]["coverage"]["non_content"], 1)
+
+    def test_an_evaluation_file_is_decomposed_under_its_own_dataset(self):
+        with tempfile.TemporaryDirectory() as out:
+            path = os.path.join(out, "expertqa_eval_top100_calibrated.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump([{"question": "Why is the ocean salty?", "docs": [],
+                            "answers": [["Rivers carry dissolved salts to the ocean."],
+                                        ["Water evaporates and leaves the salt behind."]]}], f)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.run_cli(out, "--dataset", "expertqa", "--data", path), 0)
+            samples = self.read(os.path.join(out, "expertqa", "claims.jsonl"))
+            self.assertEqual([(s["dataset"], s["split"], s["source"], len(s["units"])) for s in samples],
+                             [("expertqa", "eval", "trust_score", 2)])
+            self.assertTrue(samples[0]["claims"])
 
     def test_only_listed_questions_are_decomposed(self):
         with tempfile.TemporaryDirectory() as out:
@@ -1410,6 +1443,68 @@ class LabelCliTest(unittest.TestCase):
                                 responses["align/train/0"]["chosen"]["text"])
             with open(os.path.join(root, "out", "responses_stats.json"), encoding="utf-8") as f:
                 self.assertEqual(json.load(f)["run"]["responses_sharing_labels"], 1)
+
+    def test_evaluation_sets_are_labelled_with_the_claims_of_their_own_files(self):
+        def doc(title, text, found):
+            return {"title": title, "text": text, "answers_found": found, "rec_score": 0.0}
+
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            filler = [doc(f"Other {n}", "Nothing about it.", [0]) for n in range(3)]
+            sets = {
+                # the gold answer is only in the sixth document, which the model does not see
+                "asqa": [{"question": self.QUESTION, "answers": [["November 11, 1620"]],
+                          "docs": [doc(*self.DOCS[0], [0]), doc(*self.DOCS[1], [0])] + filler
+                          + [doc("Late", "It anchored on November 11, 1620.", [1])]}],
+                "eli5": [{"question": "Why did the Pilgrims sail?", "answers": [["Claim A."], ["Claim B."]],
+                          "docs": [doc(*self.DOCS[0], [1, 0])]},
+                         {"question": "Nobody decomposed this one?", "answers": [["C."]], "docs": [doc("T", "x", [0])]}],
+                "expertqa": [{"question": "Which tribe was Squanto a member of?",
+                              "answers": [["Squanto was a member of the Patuxet tribe."]],
+                              "docs": [doc(*self.DOCS[1], [1])]}],
+            }
+            for name, records in sets.items():
+                with open(os.path.join(root, "eval", f"{name}_eval_top100_calibrated.json"), "w") as f:
+                    json.dump(records, f)
+            os.makedirs(os.path.join(root, "ours", "eli5"))
+            os.makedirs(os.path.join(root, "ours", "expertqa"))
+            with open(os.path.join(root, "ours", "eli5", "claims.jsonl"), "w") as f:
+                # the same question from another release of ELI5 (its long answer), and from the
+                # evaluation file: only the latter counts
+                f.write(json.dumps({"id": "lfqa#a0", "split": "test", "question": "Why did the Pilgrims sail?",
+                                    "claims": [{"text": "LFQA claim.", "type": "factual"}]}) + "\n")
+                f.write(json.dumps({"id": "ts#a0", "split": "eval", "source": "trust_score",
+                                    "question": "Why did the Pilgrims sail?",
+                                    "claims": [{"text": "Claim A.", "type": "factual"},
+                                               {"text": "Claim B.", "type": "factual"}]}) + "\n")
+            with open(os.path.join(root, "ours", "expertqa", "claims.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "sq#a0", "split": "eval", "source": "trust_score",
+                                    "question": "Which tribe was Squanto a member of?",
+                                    "claims": [{"text": "Squanto was a member of the Patuxet tribe.",
+                                                "type": "factual"}]}) + "\n")
+            code, text = self.run_cli(root, "--eval", "--per-dataset", "0")
+            self.assertEqual(code, 0, text)
+            self.assertNotIn("去掉同时出现在评测集里的问题", text)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                records = {r["id"]: r for r in map(json.loads, f)}
+            self.assertEqual({key: r["dataset"] for key, r in records.items()},
+                             {"trust_score/asqa/0": "asqa", "trust_score/eli5/0": "eli5",
+                              "trust_score/expertqa/0": "expertqa"})
+            asqa, eli5 = records["trust_score/asqa/0"], records["trust_score/eli5/0"]
+            # stage-1 claims of any split; the first five documents only
+            self.assertEqual((asqa["gold_ids"], len(asqa["docs"])), (["q1#a0"], 5))
+            self.assertEqual(asqa["trust_score"], {"found": [0], "answerable": False})
+            self.assertEqual(([c["text"] for c in eli5["claims"]], eli5["gold_ids"]), (["Claim A.", "Claim B."], ["ts#a0"]))
+            self.assertEqual(eli5["trust_score"], {"found": [1, 0], "answerable": True})
+            with open(os.path.join(root, "out", "missing_gold.jsonl"), encoding="utf-8") as f:
+                self.assertEqual([m["records"] for m in map(json.loads, f)], [["trust_score/eli5/1"]])
+            with open(os.path.join(root, "out", "stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            for name in ("asqa", "eli5", "expertqa"):
+                versus = stats[name]["vs_trust_score"]
+                self.assertEqual(sum(n for key, n in versus.items() if key != "agreement"), 1)
+            self.assertIn("trust_score_unanswerable__ours_answer", stats["asqa"]["vs_trust_score"])
+            self.assertNotIn("vs_positive_response", stats["all"])
 
     def test_questions_decomposed_later_are_picked_up_from_a_second_root(self):
         with tempfile.TemporaryDirectory() as root:
@@ -2549,6 +2644,108 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual((eli5["agree_certain"], eli5["agree_evidence"]), (1.0, round(1 / 3, 4)))
             self.assertEqual(report["all"]["weighted"]["annotated"], 7)
             self.assertIn("有确定事实才答", text)
+
+
+class ExportTrainingTest(unittest.TestCase):
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+    DOCS = [("Mayflower", "The Mayflower sailed in September 1620."), ("Builders", "Nobody knows who built it.")]
+
+    @staticmethod
+    def target(record_id, question, refuses, levels):
+        pool = [{"pid": f"p{n}", "text": f"Fact {n} about {question[:-1]}", "level": level, "hits": [1]}
+                for n, level in enumerate(levels)]
+        return {"id": record_id, "dataset": "asqa", "question": question, "form": "prose",
+                "ask_points": [question], "readings": [], "pool": pool, "chosen_refuses": refuses,
+                "sentences": [{"text": fact["text"], "facts": [fact["pid"]], "citations": [n + 1]}
+                              for n, fact in enumerate(pool)],
+                "target": "written by an older rule"}
+
+    def write(self, root):
+        wrap = "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|>"
+        rows = [   # question, positive response, negative response
+            ("When did it sail?", "It sailed in September 1620 [1].", self.REFUSAL),
+            ("When did it sail?", self.REFUSAL, "It sailed in 1492 [1]."),
+            ("Who built the ship?", self.REFUSAL, self.REFUSAL),
+            ("Where did they land?", " ", "Somewhere [1]."),
+        ]
+        os.makedirs(os.path.join(root, "align", "train"))
+        with open(os.path.join(root, "align", "train", "data.jsonl"), "w", encoding="utf-8") as f:
+            for question, chosen, rejected in rows:
+                f.write(json.dumps({"prompt": wrap.format(alce_prompt(question, self.DOCS)),
+                                    "chosen": chosen, "rejected": rejected}) + "\n")
+        targets = [self.target("align/train/0", "When did it sail?", False, ["1"]),
+                   self.target("align/train/1", "When did it sail?", True, ["4"]),
+                   self.target("align/train/2", "Who built the ship?", True, []),
+                   self.target("align/train/3", "Where did they land?", False, ["1"]),
+                   self.target("align/train/9", "Why did they leave?", False, ["1"])]
+        os.makedirs(os.path.join(root, "run"))
+        with open(os.path.join(root, "run", "targets.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(t) + "\n" for t in targets)
+
+    def run_script(self, root, *extra):
+        argv = [os.path.join(root, "run"), "--out-dir", os.path.join(root, "train"), "--jsonl-only",
+                "--set", f"paths.evidence.align={root}/align", "--set", "export.test_fraction=0.3", *extra]
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = export_training.main(argv)
+        return code, out.getvalue() + err.getvalue()
+
+    def read(self, root, rule, fmt, split):
+        with open(os.path.join(root, "train", rule, fmt, f"{split}.jsonl"), encoding="utf-8") as f:
+            return {row["id"]: row for row in map(json.loads, f)}
+
+    def test_every_rule_gets_the_same_records_prompts_negatives_and_split(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            code, text = self.run_script(root)
+            self.assertEqual(code, 0, text)
+            self.assertIn("正例为空的 1 条、训练集里找不到的 1 条不导出", text)
+            # "Who built the ship?" falls into the test share; both records of the other question stay together
+            self.assertIn("验证集：1 题、1 条；训练集：1 题、2 条", text)
+            positive = {}
+            for rule in ("evidence", "certain", "follow", "align"):
+                train, test = (self.read(root, rule, "dpo", split) for split in ("train", "test"))
+                self.assertEqual((sorted(train), sorted(test)), (["align/train/0", "align/train/1"], ["align/train/2"]))
+                sft = self.read(root, rule, "sft", "train")
+                for record_id, row in train.items():
+                    # DPO keeps the prompt as the dataset has it; SFT gets it without the chat template
+                    self.assertTrue(row["prompt"].startswith("<|begin_of_text|>"))
+                    user, assistant = sft[record_id]["messages"]
+                    self.assertEqual((user["role"], assistant["role"]), ("user", "assistant"))
+                    self.assertEqual(user["content"], alce_prompt("When did it sail?", self.DOCS))
+                    self.assertEqual(assistant["content"], row["chosen"])
+                self.assertEqual(train["align/train/1"]["rejected"], "It sailed in 1492 [1].")
+                positive[rule] = {key: row["chosen"] for key, row in {**train, **test}.items()}
+            # the dataset answers: every rule writes the certain fact
+            self.assertEqual({positive[rule]["align/train/0"] for rule in ("evidence", "certain", "follow")},
+                             {"Fact 0 about When did it sail [1]."})
+            # the dataset refuses and only an uncertain fact is there: the rules differ
+            self.assertEqual(positive["evidence"]["align/train/1"], "Fact 0 about When did it sail (uncertain) [1].")
+            self.assertEqual(positive["certain"]["align/train/1"], self.REFUSAL)
+            self.assertEqual(positive["follow"]["align/train/1"], self.REFUSAL)
+            self.assertEqual(positive["align"]["align/train/0"], "It sailed in September 1620 [1].")
+
+            with open(os.path.join(root, "train", "evidence", "export_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual(stats["left_out"], {"no_positive_response": ["align/train/3"],
+                                                 "not_in_dataset": ["align/train/9"]})
+            self.assertEqual(stats["train"]["all"]["vs_dataset"],
+                             {"dataset_answers__answer": 1, "dataset_refuses__answer": 1})
+            self.assertEqual(stats["train"]["all"]["with_uncertain_mark"], 1)
+            self.assertEqual(stats["test"]["asqa"]["same_text_as_rejected"], 1)     # the refusal on both sides
+            with open(os.path.join(root, "train", "follow", "export_stats.json"), encoding="utf-8") as f:
+                follow = json.load(f)
+            # following the dataset's refusal of record 1 still differs from its negative, an answer
+            self.assertEqual((follow["train"]["all"]["same_text_as_rejected"], follow["train"]["all"]["behaviour"]),
+                             (0, {"answer": 1, "refuse": 1}))
+
+            # an export that may have been trained on is only replaced on request
+            code, text = self.run_script(root, "--rules", "follow")
+            self.assertEqual(code, 1)
+            self.assertIn("--force", text)
+            code, text = self.run_script(root, "--rules", "follow", "--force")
+            self.assertEqual(code, 0, text)
+            self.assertFalse(os.path.exists(os.path.join(root, "train", ".follow.tmp")))
+            self.assertEqual(self.run_script(root, "--rules", "dataset")[0], 1)
 
 
 if __name__ == "__main__":

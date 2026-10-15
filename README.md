@@ -2,6 +2,7 @@
 
 用本地 vLLM 部署的 Qwen2.5-32B-Instruct，把 ASQA / ELI5 / QAMPARI 的标准答案拆成原子陈述，
 并用 NLI 模型自动校验「不编造、不缺失」，不通过则带着具体错误让模型定向修复。
+评测侧还有 ExpertQA：它只有 Trust-Score 评测文件里的 3 条陈述，按 ELI5 的方式拆（见"评测集"一节）。
 
 ## 流程
 
@@ -332,6 +333,73 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 改了写回答的提示词、合并规则或核对方式后要重写：先把原来的 `targets.jsonl` 和 `targets_stats.json`
 改名（`--targets` 会跳过已有的记录）。文件里有按旧的核对方式写的记录时，`--targets` 会直接报错
 提醒改名，不会把两种写法混在一个文件里。
+
+### 导出微调数据
+
+把写好目标回答的记录导出成 Trust-Align 训练脚本能直接读的格式（不用模型，几分钟）：
+
+```bash
+python scripts/export_training.py outputs_label_full --out-dir outputs_train
+```
+
+每个版本（`export.rules`，默认四个）一个目录，里面 SFT 和 DPO 两种格式各有 `train` / `test`：
+
+| 版本 | 正例 |
+|---|---|
+| `evidence` | 目标回答，数据集拒答而文档能答时照证据回答（`targets.when_dataset_refuses=evidence`） |
+| `certain` | 同上，但至少有一条确定（①）的事实才回答 |
+| `follow` | 同上，但数据集拒答就跟着拒答 |
+| `align` | 数据集原来的正例：对照组 |
+
+- `<版本>/sft/{train,test}`：`messages` = 用户消息（提示词，去掉数据集里已经套上的对话模板，
+  与 SFT_Cited_Text 一致）+ 助手消息（正例）。
+- `<版本>/dpo/{train,test}`：`prompt`（与数据集一字不差，带对话模板，与 Align_Cited_Text_B 一致）、
+  `chosen`（正例）、`rejected`（数据集原来的负例）。
+- 都是 `datasets` 的 `save_to_disk` 目录；Trust-Align 的配置里 `dataset_mixer` 指向 `<版本>/sft` 或
+  `<版本>/dpo` 这一层。旁边的 `train.jsonl` / `test.jsonl` 是同样的内容，便于查看；没有 `datasets`
+  包时（本地）只写这两个文件，加 `--jsonl-only` 也一样。每一行还带 `id`、`dataset`、`question`、
+  `dataset_refuses`、`behaviour`，训练脚本加载时会丢掉。
+- 除了正例，各版本完全相同：同一批记录（有目标回答、且数据集的正例不为空）、同一套提示词和负例、
+  同一个划分。验证集按问题的哈希留出 `export.test_fraction`（默认 5%）的问题，同一问题的记录都在同一边。
+  提示词里的指令不改（2026-10-15 定），评测时与 Trust-Align 同口径。
+- `<版本>/export_stats.json`：每个划分、每个数据集的回答 / 部分回答 / 拒答条数，与数据集自带决定的对照
+  （`vs_dataset`），带"不确定"标记和"没有答案"句子的条数，以及正负例文字完全相同的 DPO 样本数
+  （`same_text_as_rejected`：这种样本对 DPO 没有作用；Align 原数据里就有 1,323 条）。
+- 已有的版本目录不会被覆盖（可能已经拿去训练过），确认要换时加 `--force`；`--rules evidence align`
+  只导出其中几个版本。
+
+### 评测集
+
+Trust-Score 的四个评测文件也按训练侧的做法过三关，得到每道评测题前 5 篇文档"能回答的内容"，
+后面用来按我们的口径判可回答性、算模型回答的覆盖度。标准答案的陈述：
+
+- ASQA、QAMPARI：评测题第一阶段都已经拆过（ASQA 的长答案、QAMPARI 的答案列表），直接用 `outputs_full`。
+- ELI5、ExpertQA：评测文件里没有长答案，只有每题 3 条由 text-davinci-003 写的陈述（Trust-Score 打分
+  就用这 3 条）。把这 3 条当作一段 3 句话的答案，用第一阶段同样的方法拆成原子陈述（2026-10-15 定）。
+  ELI5 有 360 道评测题在 LFQA 里拆过，评测侧不用那一份，1,000 题都用 3 条陈述。ExpertQA 是第四个
+  数据集名，按 ELI5 的方式拆（自由文本、同样的示例）。
+
+```bash
+TS=/data/t_2014041/datasets/Trust-Score
+# 1. 第一阶段：拆评测文件里的陈述（读出来的样本带 split=eval、source=trust_score）
+bash scripts/submit_pbs.sh eli5 --data $TS/eli5_eval_top100_calibrated.json --output-dir outputs_eval \
+    --set datasets.eli5.allow_non_content=false
+AFTER=<上一步的作业号> bash scripts/submit_pbs.sh expertqa --data $TS/expertqa_eval_top100_calibrated.json \
+    --output-dir outputs_eval
+# 2. 第二阶段：四个评测集，每题前 5 篇文档
+AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --eval --per-dataset 0 \
+    --match outputs_full outputs_eval --output-dir outputs_label_eval
+```
+
+- `--eval` 读 `paths.evidence.trust_score` 下的 `*_eval_*.json`，每题取前 `labeling.eval_docs`（5）篇文档，
+  也就是评测时模型看到的那几篇；不再去掉与评测集重合的题，任何划分的第一阶段陈述都用。
+- 同一道题在几个目录里都有陈述时，只用从评测文件本身拆出来的那一份（`source=trust_score`），
+  所以 ELI5 评测题不会混进 LFQA 长答案的陈述。
+- 记录 id 是 `trust_score/<评测集>/<行号>`，`dataset` 是评测集名。每条记录带 `trust_score`：
+  Trust-Score 自己的判定（`found`：每个标准答案是否出现在这 5 篇里，即 `answers_found` 按位取或；
+  `answerable`：有一个出现就算可回答）。`stats.json` 里的 `vs_trust_score` 是它和我们的
+  "回答 / 部分回答 / 拒答"的对照。
+- 评测集没有正负例，不跑 `--responses` 和 `--targets`。
 
 ### 人工盲标与评分
 

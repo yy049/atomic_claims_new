@@ -25,7 +25,7 @@
 # vLLM log: logs/vllm-<port>.log
 
 set -euo pipefail
-DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari|label> [arguments of atomic.run / atomic.label]}
+DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari|expertqa|label> [arguments of atomic.run / atomic.label]}
 shift
 # "label" runs stage 2 (atomic.label) instead of the stage-1 decomposition of a dataset.
 if [ "$DATASET" = label ]; then

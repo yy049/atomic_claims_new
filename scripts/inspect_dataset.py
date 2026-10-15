@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from atomic.config import load_config  # noqa: E402
-from atomic.data import iter_records, iter_samples  # noqa: E402
+from atomic.data import DATASETS, iter_records, iter_samples  # noqa: E402
 from atomic.segment import split_sentences  # noqa: E402
 
 
@@ -26,7 +26,7 @@ def shorten(obj, depth=0):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("asqa", "eli5", "qampari"):
+    if len(sys.argv) != 3 or sys.argv[1] not in DATASETS:
         sys.exit(__doc__)
     dataset, path = sys.argv[1], sys.argv[2]
     print("== files ==")

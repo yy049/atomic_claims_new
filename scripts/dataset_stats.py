@@ -22,7 +22,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from atomic.config import load_config  # noqa: E402
-from atomic.data import iter_records, samples_from_record  # noqa: E402
+from atomic.data import DATASETS, iter_records, samples_from_record  # noqa: E402
 from atomic.segment import split_sentences  # noqa: E402
 
 # Looked for in the first 300 characters only: a long real answer may mention an
@@ -105,7 +105,7 @@ def _pct(part, whole):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("dataset", choices=["asqa", "eli5", "qampari"])
+    parser.add_argument("dataset", choices=list(DATASETS))
     parser.add_argument("path", nargs="?", help="default: paths.datasets.<dataset> in the config")
     parser.add_argument("--by", help="raw record field to group by (default: subreddit for eli5)")
     parser.add_argument("--outputs", help="output directory of a finished run, e.g. outputs/eli5")

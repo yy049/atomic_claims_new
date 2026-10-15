@@ -17,7 +17,7 @@
 # jobs that start together would otherwise pick the same "most free" GPU.
 
 set -euo pipefail
-DATASET=${1:?usage: submit_pbs.sh <asqa|eli5|qampari> [atomic.run args]}
+DATASET=${1:?usage: submit_pbs.sh <asqa|eli5|qampari|expertqa|label> [atomic.run args]}
 
 QUEUE=${QUEUE:-gllgdx}
 NODE=${NODE:-C3-H200}

@@ -77,6 +77,13 @@ def _split_title(body):
     return body[:first], body[first + 3:]
 
 
+def plain_prompt(prompt):
+    """The prompt text without the chat template it may have been saved with (Align keeps
+    its prompts as "<|begin_of_text|><|start_header_id|>user<|end_header_id|>...<|eot_id|>")."""
+    text = _CHAT_MARKUP.sub("", prompt).strip()
+    return re.sub(r"^user\s*\n+", "", text)       # role header left by a chat template
+
+
 def parse_prompt(prompt):
     """Split an ALCE-style prompt into (instruction, question, [Doc, ...]).
 
@@ -84,8 +91,7 @@ def parse_prompt(prompt):
              Document [2](Title: ...): ...\\n\\nAnswer:
     Raises ValueError when the text does not follow it.
     """
-    text = _CHAT_MARKUP.sub("", prompt).strip()
-    text = re.sub(r"^user\s*\n+", "", text)        # role header left by a chat template
+    text = plain_prompt(prompt)
     cue = _ANSWER_CUE.search(text)
     if cue:
         text = text[:cue.start()]
@@ -116,31 +122,49 @@ def _split_files(path, split):
     return files
 
 
+def iter_prompt_records(path, source, split):
+    """(id, raw record) of one split of a prompt-style training set. The id
+    "<source>/<split>/<row>" is what every later step calls the record by."""
+    row = 0
+    for file in _split_files(path, split):
+        for record in _read_file(file, None):
+            yield f"{source}/{split}/{row}", record
+            row += 1
+
+
+def record_texts(record):
+    """(prompt, positive response, negative response) of a raw record, DPO or chat format."""
+    messages = record.get("messages") or []
+    prompt = record.get("prompt") or next(
+        (m["content"] for m in messages if m.get("role") == "user"), "")
+    chosen = record.get("chosen") or next(
+        (m["content"] for m in messages if m.get("role") == "assistant"), "")
+    return prompt or "", chosen or "", record.get("rejected") or ""
+
+
 def iter_prompt_samples(path, source, splits=("train", "test")):
     """EvidenceSamples of a prompt-style training set. Unparseable records are yielded with
     docs=[] and meta["parse_error"], so the caller can count them."""
     for split in splits:
-        row = 0
-        for file in _split_files(path, split):
-            for record in _read_file(file, None):
-                messages = record.get("messages") or []
-                prompt = record.get("prompt") or next(
-                    (m["content"] for m in messages if m.get("role") == "user"), "")
-                chosen = record.get("chosen") or next(
-                    (m["content"] for m in messages if m.get("role") == "assistant"), "")
-                sample = EvidenceSample(f"{source}/{split}/{row}", source, split, "", [],
-                                        chosen=chosen or "", rejected=record.get("rejected") or "")
-                try:
-                    sample.instruction, sample.question, sample.docs = parse_prompt(prompt)
-                except ValueError as err:
-                    sample.meta["parse_error"] = str(err)
-                    sample.meta["prompt"] = prompt
-                row += 1
-                yield sample
+        for record_id, record in iter_prompt_records(path, source, split):
+            prompt, chosen, rejected = record_texts(record)
+            sample = EvidenceSample(record_id, source, split, "", [], chosen=chosen, rejected=rejected)
+            try:
+                sample.instruction, sample.question, sample.docs = parse_prompt(prompt)
+            except ValueError as err:
+                sample.meta["parse_error"] = str(err)
+                sample.meta["prompt"] = prompt
+            yield sample
+
+
+def eval_files(path):
+    """The Trust-Score evaluation files under `path`, one per evaluation set."""
+    return sorted(glob.glob(os.path.join(path or "", "*_eval_*.json")))
 
 
 def iter_eval_samples(file, source, top_k=None):
-    """EvidenceSamples of a Trust-Score evaluation file; `top_k` keeps the first k documents."""
+    """EvidenceSamples of a Trust-Score evaluation file; `top_k` keeps the first k documents.
+    The split is the evaluation set ("asqa", "eli5", "expertqa", "qampari")."""
     name = os.path.basename(file).split("_eval")[0]
     for row, record in enumerate(_read_file(file, None)):
         docs = record.get("docs") or []

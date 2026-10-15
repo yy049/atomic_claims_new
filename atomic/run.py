@@ -16,7 +16,7 @@ import zlib
 
 from .checks import normalize
 from .config import load_config
-from .data import iter_samples
+from .data import DATASETS, iter_samples
 from .llm import LLMClient
 from .nli import NLIService
 from .pipeline import OK_STATUSES, Pipeline
@@ -24,7 +24,7 @@ from .pipeline import OK_STATUSES, Pipeline
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--dataset", required=True, choices=["asqa", "eli5", "qampari"])
+    parser.add_argument("--dataset", required=True, choices=list(DATASETS))
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--data", help="dataset file or directory (overrides paths.datasets)")
     parser.add_argument("--output-dir", help="overrides paths.output_dir")

@@ -22,7 +22,7 @@ class Sample:
     id: str
     dataset: str
     question: str
-    answer: str = ""                                  # asqa / eli5: gold long answer
+    answer: str = ""                                  # asqa / eli5 / expertqa: gold long answer
     answers: list = field(default_factory=list)        # qampari: [{"text", "aliases"}]
     short_answers: list = field(default_factory=list)  # asqa: alias groups per qa_pair
     qa_pairs: list = field(default_factory=list)       # asqa: [{"question", "short_answers"}]
@@ -204,7 +204,19 @@ def clean_reddit(text):
     return _MD_EMPHASIS.sub(r"\1", text)
 
 
-def _eli5(rec, cfg):
+def claim_answer(answers):
+    """The gold answer of a Trust-Score ELI5 / ExpertQA record, which keeps it only as a few
+    claims, each a one-item list (ALCE had text-davinci-003 write them from the long answer):
+    the claims as the sentences of one answer. None for any other shape."""
+    if not (isinstance(answers, list) and answers
+            and all(isinstance(a, list) and len(a) == 1 and isinstance(a[0], str) for a in answers)):
+        return None
+    sentences = [" ".join(a[0].split()) for a in answers if a[0].strip()]
+    return " ".join(s if s[-1] in ".!?" else s + "." for s in sentences) or None
+
+
+def _eli5(rec, cfg, dataset="eli5"):
+    """Free-prose answers: ELI5, and ExpertQA (`dataset`), which only comes as a Trust-Score file."""
     question = _first(rec, "question", "title", "input")
     if not question:
         return
@@ -213,6 +225,11 @@ def _eli5(rec, cfg):
             and str(rec["subreddit"]).lower() not in {s.lower() for s in subreddits}):
         return
     sid = _make_id(rec, question, "q_id", "question_id", "id")
+    claimed = claim_answer(rec.get("answers"))
+    if claimed:                                     # an evaluation question of Trust-Score
+        yield Sample(f"{sid}#a0", dataset, question, answer=claimed,
+                     meta=_meta(rec, split="eval", source="trust_score"))
+        return
     candidates = []  # (score, text)
     answers = rec.get("answers")
     if isinstance(answers, dict) and isinstance(answers.get("text"), list):
@@ -236,7 +253,7 @@ def _eli5(rec, cfg):
     if cfg.get("answers", "top1") == "top1":
         candidates = [max(candidates, key=lambda c: c[0])]   # max() keeps the first on ties
     for k, (_, text) in enumerate(candidates):
-        yield Sample(f"{sid}#a{k}", "eli5", question, answer=clean_reddit(text),
+        yield Sample(f"{sid}#a{k}", dataset, question, answer=clean_reddit(text),
                      meta=_meta(rec, subreddit=rec.get("subreddit")))
 
 
@@ -277,7 +294,9 @@ def _qampari(rec, cfg):
         yield Sample(sid, "qampari", question, answers=answers, meta=_meta(rec))
 
 
-_NORMALIZERS = {"asqa": _asqa, "eli5": _eli5, "qampari": _qampari}
+_NORMALIZERS = {"asqa": _asqa, "eli5": _eli5, "qampari": _qampari,
+                "expertqa": lambda rec, cfg: _eli5(rec, cfg, "expertqa")}
+DATASETS = tuple(_NORMALIZERS)
 
 
 def samples_from_record(dataset, rec, cfg=None):

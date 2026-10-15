@@ -195,6 +195,7 @@ _FEWSHOT = {
     "eli5": _SHOT_SKY + _SHOT_MEAL_1 + _SHOT_MEAL_2 + _SHOT_MEAL_3 + _SHOT_MEAL_4
             + _SHOT_HALLELUJAH_2,
 }
+_FEWSHOT["expertqa"] = _FEWSHOT["eli5"]          # free prose as well (evaluation side only)
 
 
 def decompose_messages(dataset, question, context, sentence, must_keep=(), allow_non_content=True):
