@@ -6,3 +6,4 @@ logs/
 .venv/
 data_extra/
 data_extra*.zip
+annotation*.zip
