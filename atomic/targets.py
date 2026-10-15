@@ -30,7 +30,10 @@ Needs the labels.jsonl and responses.jsonl of that directory. For every record:
            (certain -> uncertain -> left out). The ask-points are counted again from the
            facts that are left
   render   citations, the mark on uncertain facts, a sentence per unanswered ask-point, the
-           refusal. The templates are in the config (`targets`), and a record keeps
+           refusal. The mark goes on a fact whose support is unclear or that the check
+           doubts; a "4" only because the answer gate wavered when the question was reworded
+           is as accurate as a "1" by human judgement and is written without it, unless
+           targets.mark_answer_flips says otherwise. The templates are in the config (`targets`), and a record keeps
            everything they and the switches need (the pool as it was labelled, the
            sentences with what the check found):
                python -m atomic.label --targets --render --output-dir DIR
@@ -75,9 +78,22 @@ def _supporting(claim):
     return [v["doc"] for v in sorted(verdicts, key=lambda v: (not v["clear"], v["doc"]))]
 
 
-def _absorb(fact, level, hits, docs, origins):
+def clear_support(claim):
+    """Does a document support the claim clearly (both NLI models, outside the gray zone)?"""
+    return any(v["support"] and v["clear"] for v in claim["fact"]["docs"])
+
+
+def support_clear(groups):
+    """Is the support of a fact clear? It is when one source vouches for it with claims none
+    of which is a "4" for want of clear support; a "4" only because the answer gate wavered
+    under a reworded question has clear support. `groups`: the claims of each source."""
+    return any(all(clear_support(claim) for claim in group if claim["label"] == "4") for group in groups)
+
+
+def _absorb(fact, level, hits, docs, origins, clear=False):
     if level == "1":
         fact["level"] = "1"
+    fact["support_clear"] = bool(fact.get("support_clear") or clear)
     fact["hits"] = sorted(set(fact["hits"]) | set(hits))
     fact["docs"] += [doc for doc in docs if doc not in fact["docs"]]
     fact["origins"] += [origin for origin in origins if origin not in fact["origins"]]
@@ -108,7 +124,8 @@ def prose_facts(sourced):
             continue
         fact = facts.setdefault(normalize(claim["text"]), {
             "text": claim["text"], "level": claim["label"], "hits": [], "docs": [], "origins": []})
-        _absorb(fact, claim["label"], claim["hits"], _supporting(claim), [claim["cid"]])
+        _absorb(fact, claim["label"], claim["hits"], _supporting(claim), [claim["cid"]],
+                support_clear([[claim]]))
     return list(facts.values())
 
 
@@ -131,8 +148,9 @@ def list_facts(sourced):
         level = "4" if "4" in labels else "1"
         fact = facts.setdefault(key, {"text": members[0][1], "level": level, "hits": [],
                                       "docs": [], "origins": []})
+        clear = support_clear([[claim for claim, _ in members]])
         for claim, _ in members:
-            _absorb(fact, level, claim["hits"], _supporting(claim), [claim["cid"]])
+            _absorb(fact, level, claim["hits"], _supporting(claim), [claim["cid"]], clear)
     return list(facts.values())
 
 
@@ -152,7 +170,8 @@ async def merge_same(facts, entails, threshold):
             said_by_other, says_other = await asyncio.gather(
                 entails(other["text"], fact["text"]), entails(fact["text"], other["text"]))
             if said_by_other and says_other:
-                _absorb(other, fact["level"], fact["hits"], fact["docs"], fact["origins"])
+                _absorb(other, fact["level"], fact["hits"], fact["docs"], fact["origins"],
+                        fact.get("support_clear"))
             elif said_by_other and (other["level"], fact["level"]) != ("4", "1"):
                 _absorb(other, other["level"], fact["hits"], [], [])
             elif says_other and (fact["level"], other["level"]) != ("4", "1"):
@@ -378,22 +397,34 @@ def after_check(level, outcome, rule):
     return down[level]
 
 
-def apply_check(target, rule):
+def apply_check(target, rule, mark_answer_flips=True):
     """Set, from what the check found, the level every fact is written at (`final`; None =
     left out) and with it `hedged` and `dropped` of every sentence. Only a sentence that is
     one fact in its own words carries a verdict on a fact: a sentence the model worded is
-    in the answer because all its claims have support."""
+    in the answer because all its claims have support.
+
+    A sentence of uncertain facts carries the mark when one of them has unclear support or
+    is doubted by the check. Without `mark_answer_flips` a "4" that is one only because the
+    answer gate wavered goes unmarked; a fact that does not say whether its support is
+    clear (written before this was kept) is marked."""
     by_pid = {fact["pid"]: fact for fact in target["pool"]}
+    doubted = set()
     for fact in target["pool"]:
         fact["final"] = fact["level"]
     for sentence in target["sentences"]:
         if is_fact(sentence, by_pid):
-            fact = by_pid[sentence["facts"][0]]
-            fact["final"] = after_check(fact["level"], verdict(sentence.get("check")), rule)
+            fact, outcome = by_pid[sentence["facts"][0]], verdict(sentence.get("check"))
+            fact["final"] = after_check(fact["level"], outcome, rule)
+            if outcome in ("partial", "failed") and rule != "keep":
+                doubted.add(fact["pid"])
+
+    def marked(fact):
+        return mark_answer_flips or fact["pid"] in doubted or not fact.get("support_clear", False)
     for sentence in target["sentences"]:
-        levels = [by_pid[pid]["final"] for pid in sentence["facts"]]
-        sentence["dropped"] = not any(levels)
-        sentence["hedged"] = all(level == "4" for level in levels if level)
+        facts = [by_pid[pid] for pid in sentence["facts"] if by_pid[pid]["final"]]
+        sentence["dropped"] = not facts
+        sentence["hedged"] = (all(fact["final"] == "4" for fact in facts)
+                              and (not facts or any(marked(fact) for fact in facts)))
     return target
 
 
@@ -568,7 +599,7 @@ def settle_behaviour(target, cfg):
     check, the state of the ask-points under the facts that are left, and the behaviour,
     next to the one the evidence alone gives. The sentences are written for every record
     with facts, so a change of the switches needs no model."""
-    apply_check(target, cfg.get("when_check_fails", "graded"))
+    apply_check(target, cfg.get("when_check_fails", "graded"), cfg.get("mark_answer_flips", True))
     pool = written_facts(target)
     target["points"] = coverage(target["ask_points"], [{"label": fact["level"], "hits": fact["hits"]}
                                                        for fact in pool])["points"]
@@ -635,6 +666,9 @@ def summarize(records):
             "facts": len(facts),
             "facts_per_record_with_facts": _mean([len(pool) for _, pool in with_pool]),
             "uncertain_facts": _mean([fact["level"] == "4" for fact in facts]),
+            # uncertain facts whose support is clear: a "4" only because the answer gate wavered
+            "uncertain_facts_with_clear_support": _mean([fact.get("support_clear", False)
+                                                         for fact in facts if fact["level"] == "4"]),
             "fact_origins": dict(origin),
             "sentences": len(sentences),
             "sentences_written_by_model": sum(s["written_by"] == "model" for s in sentences),
@@ -687,6 +721,45 @@ def _before_verdicts(record):
     return isinstance(record.get("audit"), dict) and "rounds" not in record["audit"]
 
 
+def claims_by_record(path, sides=None):
+    """record id -> {claim id: the claim, as far as support_clear needs it}, read a line at a
+    time (labels.jsonl when `sides` is None, else those parts of responses.jsonl)."""
+    found = {}
+    if not os.path.exists(path):
+        return found
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            parts = [record] if sides is None else [record.get(side) or {} for side in sides]
+            found.setdefault(record["id"], {}).update({
+                claim["cid"]: {"cid": claim["cid"], "label": claim["label"], "fact": {"docs": [
+                    {"support": v.get("support"), "clear": v.get("clear")}
+                    for v in (claim.get("fact") or {}).get("docs", [])]}}
+                for part in parts for claim in part.get("claims") or []})
+    return found
+
+
+def fill_support(target, claims):
+    """Say of every pool fact whether its support is clear, from the claims it was drawn from
+    (`claims`: claim id -> claim), for targets written before the pool kept it. False when
+    a fact's claims are not all there; that fact is left as it is, and so marked."""
+    complete = True
+    for fact in target["pool"]:
+        if "support_clear" in fact:
+            continue
+        found = [claims[origin] for origin in fact["origins"] if origin in claims]
+        if len(found) < len(fact["origins"]):
+            complete = False
+            continue
+        groups = collections.defaultdict(list)     # a list item is vouched for by a source at a time
+        for claim in found:
+            groups[claim["cid"][0] if target.get("form") == "list" else claim["cid"]].append(claim)
+        fact["support_clear"] = support_clear(groups.values())
+    return complete
+
+
 def rerender(cfg, output_dir):
     """Apply the current templates to the targets of a finished run; no model needed."""
     from .label import read_records
@@ -695,6 +768,18 @@ def rerender(cfg, output_dir):
     if not records:
         print(f"{path} 不存在或是空的。", file=sys.stderr)
         return 1
+    older = [record for record in records if any("support_clear" not in fact for fact in record["pool"])]
+    if older:
+        claims = claims_by_record(os.path.join(output_dir, "labels.jsonl"))
+        for record_id, found in claims_by_record(os.path.join(output_dir, "responses.jsonl"), SIDES).items():
+            claims.setdefault(record_id, {}).update(found)
+        if not claims:
+            print(f"{output_dir} 里没有 labels.jsonl / responses.jsonl：补记不了各事实的支持是否明确。",
+                  file=sys.stderr)
+            return 1
+        unknown = sum(not fill_support(record, claims.get(record["id"], {})) for record in older)
+        print(f"{len(older)} 条记录补记了各事实的支持是否明确"
+              + (f"；其中 {unknown} 条有事实找不到来源陈述，这些事实照旧加不确定标记" if unknown else ""))
     changed = 0
     for record in records:
         record.setdefault("readings", [])

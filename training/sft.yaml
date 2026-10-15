@@ -1,0 +1,71 @@
+# SFT of Llama-3-8B-Instruct on one version of the exported training data, with Trust-Align's
+# own script (trust_align/sft_only_out.py) and its hyperparameters
+# (trust_align/training_configs/sft_full_only_out.yaml). scripts/train_sft.sh fills in the
+# __NAME__ fields; everything else is the same for every version, the control group included.
+#
+# Changes against Trust-Align's file, none of which touches what is learnt:
+#   report_to none            the compute nodes are offline (no wandb)
+#   overwrite_output_dir      false: train_sft.sh refuses an existing output directory instead
+#   eval / save every 20 steps, at most 4 checkpoints; the one with the lowest validation
+#                             perplexity is never rotated out and trainer_state.json names it
+#                             (best_model_checkpoint). Trust-Align picks a checkpoint by hand from
+#                             the same curve; one rule for every version keeps them comparable.
+#                             (load_best_model_at_end would need full checkpoints: DeepSpeed does
+#                             not allow it with save_only_model.)
+#   gradient_accumulation_steps: set so that the batch is Trust-Align's 2 GPUs x 2 x 18 = 72
+
+# Model arguments
+model_name_or_path: __MODEL__
+model_revision: main
+torch_dtype: bfloat16
+trust_remote_code: True
+attn_implementation: flash_attention_2
+
+# Data training arguments
+dataset_mixer:
+  "__DATA__": 1.0
+dataset_splits:
+  - train
+  - test
+preprocessing_num_workers: 1
+truncation_side: "left"
+
+# SFT trainer config
+dataset_text_field: messages
+packing: false
+eval_packing: false
+output_dir: __OUTPUT__
+num_train_epochs: 2
+max_steps: -1
+bf16: true
+per_device_train_batch_size: __PER_DEVICE__
+per_device_eval_batch_size: 1
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: False
+gradient_accumulation_steps: __ACCUMULATION__
+max_grad_norm: 1.0
+learning_rate: 2.0e-05
+optim: adamw_torch
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+group_by_length: true
+do_eval: true
+batch_eval_metrics: true
+eval_strategy: "steps"
+eval_steps: 20
+log_level: info
+logging_steps: 2
+logging_strategy: steps
+max_seq_length: 2048
+overwrite_output_dir: false
+remove_unused_columns: true
+run_name: __RUN_NAME__
+report_to: "none"
+save_strategy: "steps"
+save_steps: 20
+save_only_model: True
+save_total_limit: 4
+seed: 42
+metric_for_best_model: 'perplexity'
+greater_is_better: false

@@ -309,7 +309,11 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
    `pool[].level`。去掉事实以后重新数问点：某个问点没有事实了，记录就可能从"回答"变成
    "部分回答"或"拒答"；被去掉的事实也不再计入覆盖度的分母。
 6. **成文**：每句后面是支持它的文档编号（尽量少：优先选能同时支持多条事实的文档）；
-   不确定的句子 / 条目加 `(uncertain)`；部分回答在末尾为每个没有答案的问点加一句
+   不确定的句子 / 条目加 `(uncertain)`，但只加在文档支持不明确、或核对时被降级的事实上：只因回答关在
+   换了问法后结论变了而成为 ④、文档支持明确的事实（`pool[].support_clear`），人工对照里和 ① 一样准，
+   默认不加（`targets.mark_answer_flips: false`，2026-10-15 定）。这个开关也只看记录里存的内容，
+   `--render` 即可生效；在这项记录之前写的 `targets.jsonl`，`--render` 会先从 `labels.jsonl` /
+   `responses.jsonl` 补记每条事实的 `support_clear`；部分回答在末尾为每个没有答案的问点加一句
    `No answer was found in the search results for: <问点>`；拒答用 Trust-Align 的原句，
    问点不止一个时同样逐个列出。这三种固定写法在配置的 `targets` 一节，评测时可以原样去掉。
 
@@ -367,6 +371,34 @@ python scripts/export_training.py outputs_label_full --out-dir outputs_train
   （`same_text_as_rejected`：这种样本对 DPO 没有作用；Align 原数据里就有 1,323 条）。
 - 已有的版本目录不会被覆盖（可能已经拿去训练过），确认要换时加 `--force`；`--rules evidence align`
   只导出其中几个版本。
+- `targets.mark_answer_flips: false` 时，`targets.jsonl` 里还有没记下 `support_clear` 的事实就不导出，
+  提示先跑 `--targets --render`；`export_stats.json` 记下导出时的这个开关。
+
+### 微调（SFT）
+
+第一批只做 SFT（2026-10-15 定）：用 Trust-Align 自己的 SFT 脚本（`trust_align/sft_only_out.py`）和超参数，
+在 Llama-3-8B-Instruct 上分别训我们的版本和对照组。配置在 `training/sft.yaml`，与 Trust-Align 的
+`sft_full_only_out.yaml` 只差：不连 wandb，不覆盖已有输出目录，每 20 步评估并保存、最多留 4 个检查点
+（验证集困惑度最低的那个不会被删，`trainer_state.json` 的 `best_model_checkpoint` 记着它，评测就用它），
+梯度累积按 GPU 数换算，使批大小保持 Trust-Align 的 72。
+
+```bash
+bash scripts/submit_train.sh evidence     # 我们的目标回答
+bash scripts/submit_train.sh align        # 对照组：同一批记录、同一划分，正例是数据集原来的
+bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直接跑
+```
+
+- 读 `outputs_train/<版本>/sft/{train,test}`，模型写到 `outputs_models/sft-<版本>/`（`train_config.yaml`、
+  `accelerate.yaml`、`run_info.txt` 和导出时的 `export_stats.json` 也放在那里）。目录已存在就不训，免得冲掉
+  训练好的模型。
+- 要在 Trust-Align 的环境里跑（accelerate、alignment-handbook、flash-attn）：提交时已激活的环境有
+  `accelerate` 就用它，否则用 `~/.conda/envs/$CONDA_ENV`（默认 `cite`，Trust-Align README 里的名字），
+  或 `ENV_BIN=/path/to/env/bin`。
+- 环境变量：`TRUST_ALIGN`（默认 `/data/t_2014041/25_yy/projects/trust-align`）、`MODEL`（默认
+  `/data/t_2014041/models/Meta-Llama-3-8B-Instruct`；路径里必须有 `llama-3`，Trust-Align 的脚本按它选对话模板）、
+  `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU）、
+  `DATA_ROOT`、`MODEL_ROOT`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
+- 我们的版本要求导出时 `targets.mark_answer_flips` 是 `false`（看 `export_stats.json`），否则不训。
 
 ### 评测集
 
@@ -425,9 +457,12 @@ python scripts/export_annotation.py --score annotation/readings_v5              
 每个数据集导出约 100 条陈述（五种标签各取相同条数，每题最多 4 条，同一题的行相邻），表里只有
 问题、问点、陈述和文档，没有流水线的任何结论。标注者填三列：`证据判断`（支持 / 矛盾 / 不足）、
 `回答问题`（是 / 否）、`问点合理`（每题第一行填，是 / 否）。`key.jsonl` 是流水线的结论，标注时不要看。
-评分给出事实关的混淆表、两关各自的准确率和找回率、各标签与人工一致的比例。带 `--run` 时按
+评分给出事实关的混淆表、两关各自的准确率和找回率、各标签与人工一致的比例，④ 再按原因分开
+（事实关支持得不明确 / 回答关换问法后变了）。带 `--run` 时按
 "题目编号 + 陈述编号"把同一批人工标注对到另一次运行的结果上，改完提示词可以直接比较。
-注意：各标签内的抽样偏向已经入选的问题，所以这些数字描述的是被标注的行，不是全量的无偏估计；
+注意：每个标签抽的条数相同，所以直接算的准确率和找回率描述的是表格，不是全量；`weighted_gates`
+（屏幕上"按全量加权"一行）把每一行按它所在的层在全量里的条数加权，并给出分层重抽样的 95% 区间，
+论文里用这一组。各标签内的抽样还偏向已经入选的问题，这一点加权也纠正不了；
 表格可以用 Excel 另存（UTF-8 或 GBK 都能读）。
 已有的表格不会被覆盖（里面可能有标注），确认不要了才加 `--force`。
 
@@ -447,6 +482,24 @@ python scripts/export_annotation.py --score annotation/claims_full
 - `--second N`：按整道题抽约 N 行，原样复制到 `second/` 下给第二个人标；两边都标了以后，评分会报两人在
   证据判断、回答问题、问点合理上的一致率和 κ。
 
+标注任务四（把数据集的正例和我们的目标回答并排比较，并补抽两类记录判断文档能不能回答）：
+
+```bash
+python scripts/export_annotation.py outputs_label_full --compare annotation/records_full \
+    --avoid outputs_pilot_v5 outputs_label_smoke annotation/claims_full --out-dir annotation/compare_full
+python scripts/export_annotation.py --score annotation/compare_full
+```
+
+- 一条记录一行：问题、文档，最右边是回答 A、B（一个是数据集的正例，一个是我们的目标回答，顺序随机；
+  我们的回答去掉了不确定标记和"没有答案"的句子，免得一眼认出来，这两样本来也不判断）。
+  每个回答判有无无据内容、是否切题，另判哪个更好（A / B / 差不多）。
+- 记录有两种来源：新抽的"两边都答"和"两边都拒"（`COMPARE_QUOTAS`，每个数据集 20 + 15 条，避开任务三和
+  `--avoid` 的题）；任务三里数据集作答的记录（"两边都答""数据集作答、我们拒答"），文档能否回答已经标过，
+  预填"—"，只判两个回答。
+- 评分：两个回答的有无据内容、不切题和偏好（"两边都答"按各数据集在全量里的条数合计，附分层重抽样的
+  区间）；"数据集作答、我们拒答"里数据集的回答和我们的拒答比；同一标注者两次判我们目标回答的一致率；
+  新抽记录的"文档能否回答"与任务三合并后，按格加权重算任务三的各项数字。
+
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 
 ```bash
@@ -461,6 +514,8 @@ python scripts/export_annotation.py --score annotation/records_full
 - `--avoid` 带上任务二的目录，两项任务就不会出现同一道题（任务三的目标回答会透露流水线的结论）。
 - 评分报每一格的"能答"比例（带 95% 区间）和目标回答的问题；再按各格在全量里的条数加权，报四种答 / 拒规则
   与人工的一致率：数据集自己的决定，以及 `when_dataset_refuses` 的 evidence / certain / follow。
+  几种规则只在少数几格上不同，所以另报 evidence 比其他规则多对几个点（`evidence_minus_<规则>`，带分层重抽样的
+  95% 区间），这个差比一致率本身确定得多。
 
 ## 导出表格供人工检查
 

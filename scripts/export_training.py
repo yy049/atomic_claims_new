@@ -190,6 +190,13 @@ def main(argv=None):
     if not targets:
         print(f"{args.run_dir}/targets.jsonl 不存在或是空的：先跑 --targets。", file=sys.stderr)
         return 1
+    if not cfg["targets"].get("mark_answer_flips", True):
+        older = sum(1 for target in targets.values() if any("support_clear" not in fact for fact in target["pool"]))
+        if older:
+            print(f"{older} 条目标回答没有记下各事实的支持是否明确（写于这项记录之前），不确定标记会照旧加在"
+                  f"只因回答关变化的 ④ 上。先补记：python -m atomic.label --targets --render --output-dir "
+                  f"{args.run_dir}", file=sys.stderr)
+            return 1
     existing = [rule for rule in rules if os.path.exists(os.path.join(args.out_dir, rule))]
     if existing and not args.force:
         print(f"{args.out_dir} 里已有 {'、'.join(existing)}：可能已经拿去训练过，确认要替换就加 --force。",
@@ -229,7 +236,7 @@ def main(argv=None):
         with open(os.path.join(temp, "export_stats.json"), "w", encoding="utf-8") as f:
             json.dump({"run": args.run_dir, "rule": rule, "test_fraction": fraction,
                        "targets": {key: cfg["targets"][key] for key in
-                                   ("when_check_fails", "hedge_mark", "gap_sentence", "refusal")},
+                                   ("when_check_fails", "mark_answer_flips", "hedge_mark", "gap_sentence", "refusal")},
                        "left_out": left_out, **stats}, f, indent=2, ensure_ascii=False)
         if os.path.exists(final):
             shutil.rmtree(final)

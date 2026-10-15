@@ -17,7 +17,7 @@ Development happens on a machine with no GPU, no datasets and no vLLM. The real 
 
 - Locally only the unit tests, `--mock` runs, `--relabel`, and the export / scoring scripts work. For anything else, hand the user the exact command to run on the cluster.
 - The local `outputs_*/` directories are mirrors of cluster results (gitignored, sometimes not writable). Read them freely, and check permissions before writing. A local edit does not reach the cluster copy, so when a result file should change, give the user the command to run there as well.
-- `annotation/` is tracked and holds human annotations. `export_annotation.py` refuses to overwrite a sheet without `--force`; keep it that way. `annotation/标注说明.md` is the rule book the annotators work from: change it together with the sheet columns, and never after a round of annotation has started without telling the user.
+- `annotation/` holds human annotations. It is in `.gitignore` (the annotated sheets stay out of git); the files tracked before that (`标注说明.md`, `pilot_v3/`, `readings_v5/`) are still tracked. `export_annotation.py` refuses to overwrite a sheet without `--force`; keep it that way. `annotation/标注说明.md` is the rule book the annotators work from: change it together with the sheet columns, and never after a round of annotation has started without telling the user.
 
 ## Commands
 
@@ -97,7 +97,11 @@ The label rule itself is pure and lives apart from the model calls: `assign_labe
 
 `--eval` labels the Trust-Score evaluation sets instead of a training set (`select_items` via `eval_samples`): the first `labeling.eval_docs` documents per question, stage-1 claims of any split, and a question that has claims decomposed from the evaluation file itself (stage-1 samples with `source: trust_score`, as `data.claim_answer` reads the ELI5 / ExpertQA files) takes those only. Records keep Trust-Score's own answerability (`trust_score`), compared with ours in `stats.json` (`vs_trust_score`).
 
+Whether a written `4` fact carries the uncertainty mark depends on why it is a `4`: `pool[].support_clear` (some source vouches for it with clear NLI support, so it is a `4` only because the answer gate wavered under a reworded question) leaves the mark off unless `targets.mark_answer_flips`; a fact the check doubts is always marked. Targets written before `support_clear` existed get it from `labels.jsonl` / `responses.jsonl` in `rerender` (`fill_support`), and `export_training.py` refuses targets that still lack it.
+
 `scripts/export_training.py` turns `targets.jsonl` into the fine-tuning sets, one directory per rule (`export.rules`: the three `when_dataset_refuses` values and `align`, the dataset's own positive response as the control group), each with SFT (`messages`) and DPO (`prompt` / `chosen` / `rejected`) `save_to_disk` directories in the layout Trust-Align's training scripts load. It reads the original records by id (`evidence.iter_prompt_records`), so every rule shares records, prompts, negatives and the question-level split.
+
+Fine-tuning runs Trust-Align's own `sft_only_out.py` from its repository (on the HPC, not vendored here) with `training/sft.yaml`, its SFT configuration with placeholders; `scripts/train_sft.sh` fills them in per version and refuses an existing output directory or an export made before `mark_answer_flips: false`, and `scripts/submit_train.sh` wraps it in PBS.
 
 ### Resumability conventions
 

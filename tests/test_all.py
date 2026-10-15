@@ -1651,7 +1651,8 @@ class LabelCliTest(unittest.TestCase):
             self.assertIn("已完成 2 条，待处理 0 条", text)
 
             # changed templates are applied without a model
-            listed["pool"][0]["level"] = "4"
+            self.assertTrue(listed["pool"][0]["support_clear"])
+            listed["pool"][0].update(level="4", support_clear=False)       # uncertain, for want of clear support
             with open(os.path.join(root, "out", "targets.jsonl"), "w", encoding="utf-8") as f:
                 f.write(json.dumps(prose) + "\n" + json.dumps(listed) + "\n")
             code, text = self.run_cli(root, "--targets", "--render", "--set", "targets.hedge_mark=(not sure)")
@@ -1662,6 +1663,26 @@ class LabelCliTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(root, "out", "targets.jsonl.bak")))
             with open(os.path.join(root, "out", "targets_stats.json"), encoding="utf-8") as f:
                 self.assertIn("seconds", json.load(f)["run"])               # the run's own figures stay
+
+            def rendered(*sets):
+                code, text = self.run_cli(root, "--targets", "--render", *[a for v in sets for a in ("--set", v)])
+                self.assertEqual(code, 0, text)
+                with open(os.path.join(root, "out", "targets.jsonl"), encoding="utf-8") as f:
+                    return [json.loads(line) for line in f][1], text
+            # a "4" with clear support, one only because the answer gate wavered, is written
+            # without the mark unless asked for
+            listed["pool"][0]["support_clear"] = True
+            with open(os.path.join(root, "out", "targets.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(prose) + "\n" + json.dumps(listed) + "\n")
+            self.assertEqual(rendered()[0]["target"], "Patuxet [2].")
+            self.assertEqual(rendered("targets.mark_answer_flips=true")[0]["target"], "Patuxet (uncertain) [2].")
+            # targets written before the pool kept it get it from the claims of their facts
+            del listed["pool"][0]["support_clear"]
+            with open(os.path.join(root, "out", "targets.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(prose) + "\n" + json.dumps(listed) + "\n")
+            again, text = rendered()
+            self.assertIn("1 条记录补记了各事实的支持是否明确", text)
+            self.assertEqual((again["pool"][0]["support_clear"], again["target"]), (True, "Patuxet [2]."))
 
             # so is another rule for the records where the dataset itself refuses
             listed["chosen_refuses"] = True
@@ -2022,6 +2043,39 @@ class TargetsTest(unittest.TestCase):
                          [("Big", "1", [1, 2, 3], ["g0", "g1", "c0"], [1]),
                           ("Punchline", "1", [5], ["g5", "g6"], [1]),
                           ("Awakenings", "4", [4], ["c1"], [1])])
+
+    def test_only_uncertain_facts_without_clear_support_or_doubted_by_the_check_are_marked(self):
+        # a "4" whose support is clear is one only because the answer gate wavered
+        gold = {"claims": [self.claim("g0", "A wavered.", "4", [(1, True)]),
+                           self.claim("g1", "B is unclear.", "4", [(2, False)]),
+                           self.claim("g2", "C wavered too.", "4", [(3, True)], hits=(2,))]}
+        facts = targets.prose_facts(targets.sourced_claims(gold, {}, ["gold"]))
+        self.assertEqual([f["support_clear"] for f in facts], [True, False, True])
+        # a list item is clear when a source vouches for it with no "4" short of clear support
+        items = targets.list_facts(targets.sourced_claims({"claims": [
+            self.claim("g0", "X stars A.", "4", [(1, True)], answer="X"), self.claim("g1", "X is by B.", "1", [(1, True)], answer="X"),
+            self.claim("g2", "Y stars A.", "4", [(2, False)], answer="Y"), self.claim("g3", "Y is by B.", "1", [(2, True)], answer="Y")]},
+            {}, ["gold"]))
+        self.assertEqual([(f["text"], f["level"], f["support_clear"]) for f in items], [("X", "4", True), ("Y", "4", False)])
+
+        pool = targets.number_facts(facts)
+        target = {"form": "prose", "ask_points": ["Q1?", "Q2?"], "readings": [], "chosen_refuses": False, "pool": pool,
+                  "sentences": [targets._sentence(f["text"], [f], "fact", 3) for f in pool]}
+        target["sentences"][2]["check"] = {"parts": 2, "unsupported": 1, "contradicted": 0, "unsplit": 0}  # doubted
+        cfg = load_config()["targets"]
+        self.assertFalse(cfg["mark_answer_flips"])
+        done = targets.settle_behaviour(json.loads(json.dumps(target)), cfg)
+        self.assertEqual(targets.render(done, cfg), "A wavered [1]. B is unclear (uncertain) [2]. C wavered too (uncertain) [3].")
+        every = targets.settle_behaviour(json.loads(json.dumps(target)), {**cfg, "mark_answer_flips": True})
+        self.assertEqual(targets.render(every, cfg).count("(uncertain)"), 3)
+        # facts from before the pool kept it are marked as they were
+        for fact in target["pool"]:
+            del fact["support_clear"]
+        self.assertEqual(targets.render(targets.settle_behaviour(target, cfg), cfg).count("(uncertain)"), 3)
+        claims = {claim["cid"]: claim for claim in gold["claims"]}
+        self.assertTrue(targets.fill_support(target, claims))
+        self.assertEqual([f["support_clear"] for f in target["pool"]], [True, False, True])
+        self.assertFalse(targets.fill_support({"pool": [{"origins": ["g9"]}]}, claims))
 
     def test_the_pool_keeps_every_statement_once(self):
         meaning = {"The tower was built in 1889.": 1, "The tower was built in the year 1889.": 1,
@@ -2445,6 +2499,14 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual((report["fact_gate"]["support_precision"], report["fact_gate"]["support_recall"]),
                              (round(11 / 12, 4), 1.0))            # 12 judged, one of them wrongly
             self.assertEqual((report["answer_gate"]["hit_precision"], report["answer_gate"]["hit_recall"]), (1.0, 1.0))
+            # the same figures weighted back to the run, with intervals; every "4" here is one
+            # whose support is unclear
+            gates = report["weighted_gates"]
+            self.assertEqual((gates["support_recall"]["value"], gates["hit_precision"]["value"]), (1.0, 1.0))
+            low, high = gates["support_precision"]["interval"]
+            self.assertTrue(low <= gates["support_precision"]["value"] < 1.0 and high <= 1.0)
+            self.assertEqual(list(report["label_4_by_cause"]), ["fact"])
+            self.assertEqual(report["label_4_by_cause"]["fact"]["agree"], 1.0)
 
             # the same annotations score a later run of the pipeline: here one in which the
             # answer gate no longer accepts anything
@@ -2549,6 +2611,9 @@ class ExportAnnotationTest(unittest.TestCase):
             with open(os.path.join(sheets, "score.json"), encoding="utf-8") as f:
                 report = json.load(f)
             self.assertEqual(report["asqa"]["label_agreement_weighted"], 1.0)
+            self.assertEqual({figure["value"] for figure in report["asqa"]["weighted_gates"].values()}, {1.0})
+            self.assertEqual(report["all"]["weighted_gates"]["fact_accuracy"], {"value": 1.0, "interval": [1.0, 1.0]})
+            self.assertIn("weighted_gates", report["asqa"]["by_source"]["response"])
             self.assertEqual({group: part["annotated"] for group, part in report["asqa"]["by_source"].items()},
                              {"gold": 10, "response": 10})
             fact = report["inter_annotator"]["fact"]
@@ -2644,6 +2709,113 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual((eli5["agree_certain"], eli5["agree_evidence"]), (1.0, round(1 / 3, 4)))
             self.assertEqual(report["all"]["weighted"]["annotated"], 7)
             self.assertIn("有确定事实才答", text)
+            # how much more often the evidence rule agrees than each other rule, with intervals
+            self.assertEqual((asqa["evidence_minus_dataset"], eli5["evidence_minus_certain"]),
+                             (round(1 - 2 / 7, 4), round(1 / 3 - 1, 4)))
+            self.assertEqual(eli5["intervals"]["evidence_minus_certain"], [round(1 / 3 - 1, 4)] * 2)  # one row a cell
+            low, high = report["all"]["weighted"]["intervals"]["evidence_minus_follow"]
+            self.assertLessEqual(low, report["all"]["weighted"]["evidence_minus_follow"])
+            self.assertIn("照证据比其他规则多对", text)
+
+
+    @staticmethod
+    def full_target(record_id, number, refuses, answers):
+        """A target as --targets writes it: an uncertain fact on one of two ask-points when
+        the evidence answers, so the text has the mark and an unanswered-point sentence."""
+        pool = ([{"pid": "p0", "text": f"Fact {number}.", "level": "4", "hits": [1], "docs": [1],
+                  "origins": ["g0"], "support_clear": False}] if answers else [])
+        target = {"id": record_id, "dataset": "asqa", "question": f"Question {number}?", "form": "prose",
+                  "ask_points": [f"Question {number}?", "Another part?"], "readings": [], "pool": pool,
+                  "chosen_refuses": refuses, "replaced": {}, "audit": None,
+                  "sentences": [{"text": f"Fact {number}.", "facts": ["p0"], "also": [], "written_by": "fact",
+                                 "hedged": True, "citations": [1], "check": None, "dropped": False}] if answers else []}
+        cfg = load_config()["targets"]
+        targets.settle_behaviour(target, cfg)
+        return {**target, "target": targets.render(target, cfg)}
+
+    def test_task_four_puts_both_answers_side_by_side_and_pools_answerability_with_task_three(self):
+        cases = {   # number: dataset refuses, the evidence answers
+            1: (False, True), 2: (False, True), 3: (False, True), 4: (False, True),
+            5: (True, False), 6: (True, False), 7: (False, False), 8: (True, True)}
+        with tempfile.TemporaryDirectory() as root:
+            run = os.path.join(root, "run")
+            labels, written = [], []
+            for number, (refuses, answers) in cases.items():
+                record_id = f"align/train/{number}"
+                written.append(self.full_target(record_id, number, refuses, answers))
+                labels.append({"id": record_id, "dataset": "asqa", "question": f"Question {number}?",
+                               "docs": [{"idx": 1, "title": "T1", "text": "text one"}],
+                               "chosen": "I apologize, but ..." if refuses else f"Their answer {number} [1]."})
+            self.write_jsonl(os.path.join(run, "labels.jsonl"), labels)
+            self.write_jsonl(os.path.join(run, "targets.jsonl"), written)
+            self.assertIn("(uncertain)", written[0]["target"])
+            self.assertIn("Another part?", written[0]["target"])
+            # task three, filled in: our answer has support and is on topic
+            task3 = os.path.join(root, "records")
+            quotas = {"asqa": {"dataset_refuses/ours_answer": 1, "dataset_answers/ours_refuse": 1,
+                               "both_answer": 1, "both_refuse": 1}}
+            with mock.patch.object(export_annotation, "RECORD_QUOTAS", quotas):
+                self.assertEqual(self.run_script(run, "--records", "--out-dir", task3)[0], 0)
+            rows = self.read_sheet(os.path.join(task3, "records.csv"))
+            for row in rows:
+                row[export_annotation.ANSWERABLE] = "能"
+                if not row["目标回答"].startswith("I apologize"):
+                    row[export_annotation.UNSUPPORTED], row[export_annotation.ON_TOPIC] = "没有", "是"
+            self.save_sheet(os.path.join(task3, "records.csv"), rows)
+            old = {e["id"] for e in map(json.loads, open(os.path.join(task3, "records_key.jsonl"), encoding="utf-8"))}
+
+            sheets = os.path.join(root, "compare")
+            with mock.patch.object(export_annotation, "RECORD_QUOTAS", quotas), \
+                    mock.patch.object(export_annotation, "COMPARE_QUOTAS", {"asqa": {"both_answer": 2, "both_refuse": 1}}):
+                code, text = self.run_script(run, "--compare", task3, "--out-dir", sheets)
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.run_script(run, "--compare", task3, "--out-dir", sheets)[0], 1)   # not overwritten
+            with open(os.path.join(sheets, "compare_key.jsonl"), encoding="utf-8") as f:
+                key = {entry["row"]: entry for entry in map(json.loads, f)}
+            rows = self.read_sheet(os.path.join(sheets, "compare.csv"))
+            # three new records (none of task three's questions) and task three's two where the dataset answers
+            self.assertEqual(collections.Counter((e["stratum"], bool(e["task3_row"])) for e in key.values()),
+                             {("both_answer", False): 2, ("both_refuse", False): 1,
+                              ("both_answer", True): 1, ("dataset_answers/ours_refuse", True): 1})
+            self.assertFalse({e["id"] for e in key.values() if not e["task3_row"]} & old)
+            for row in rows:
+                entry = key[row["编号"]]
+                ours, theirs = (row["回答A"], row["回答B"]) if entry["a"] == "ours" else (row["回答B"], row["回答A"])
+                self.assertEqual(theirs, labels[int(entry["id"].rsplit("/", 1)[1]) - 1]["chosen"])
+                # our answer without the mark and the unanswered-point sentence
+                self.assertNotIn("(uncertain)", ours)
+                self.assertNotIn("No answer", ours)
+                self.assertEqual(row[export_annotation.ANSWERABLE], "—" if entry["task3_row"] else "")
+            self.assertEqual(len({key[row["编号"]]["a"] for row in rows}), 2)       # both orders occur
+
+            # the annotator: our answers have support and are on topic, the dataset's do not have
+            # support; ours is the better one; the documents answer every new record
+            for row in rows:
+                entry = key[row["编号"]]
+                ours, theirs = ("A", "B") if entry["a"] == "ours" else ("B", "A")
+                if not entry["task3_row"]:
+                    row[export_annotation.ANSWERABLE] = "能"
+                if entry["stratum"] == "both_refuse":
+                    continue
+                if entry["ours"] != "refuse":
+                    row[f"回答{ours}有无无据内容(有/没有)"], row[f"回答{ours}是否切题(是/否)"] = "没有", "是"
+                row[f"回答{theirs}有无无据内容(有/没有)"], row[f"回答{theirs}是否切题(是/否)"] = "有", "否"
+                row[export_annotation.BETTER] = ours
+            self.save_sheet(os.path.join(sheets, "compare.csv"), rows)
+            code, text = self.run_script("--score", sheets)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "compare_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            both = report["answers"]["both_answer"]["asqa"]
+            self.assertEqual((both["n"], both["ours_unsupported"], both["dataset_unsupported"], both["better_ours"],
+                              both["unsupported_dataset_minus_ours"]), (3, 0.0, 1.0, 1.0, 1.0))
+            refused = report["answers"]["dataset_answers/ours_refuse"]["asqa"]
+            self.assertEqual((refused["ours_unsupported"], refused["dataset_off_topic"], refused["better_ours"]),
+                             (None, 1.0, 1.0))
+            self.assertEqual(report["retest"]["unsupported"]["agree"], 1.0)
+            cells = report["answerability"]["asqa"]["cells"]
+            self.assertEqual((cells["both_answer"]["n"], cells["both_refuse"]["n"]), (3, 2))
+            self.assertIn("两边都作答的记录", text)
 
 
 class ExportTrainingTest(unittest.TestCase):
@@ -2652,8 +2824,8 @@ class ExportTrainingTest(unittest.TestCase):
 
     @staticmethod
     def target(record_id, question, refuses, levels):
-        pool = [{"pid": f"p{n}", "text": f"Fact {n} about {question[:-1]}", "level": level, "hits": [1]}
-                for n, level in enumerate(levels)]
+        pool = [{"pid": f"p{n}", "text": f"Fact {n} about {question[:-1]}", "level": level, "hits": [1],
+                 "support_clear": level == "1"} for n, level in enumerate(levels)]
         return {"id": record_id, "dataset": "asqa", "question": question, "form": "prose",
                 "ask_points": [question], "readings": [], "pool": pool, "chosen_refuses": refuses,
                 "sentences": [{"text": fact["text"], "facts": [fact["pid"]], "citations": [n + 1]}
@@ -2746,6 +2918,15 @@ class ExportTrainingTest(unittest.TestCase):
             self.assertEqual(code, 0, text)
             self.assertFalse(os.path.exists(os.path.join(root, "train", ".follow.tmp")))
             self.assertEqual(self.run_script(root, "--rules", "dataset")[0], 1)
+
+            # targets written before the pool said whether a fact's support is clear would keep
+            # the mark on every "4": they are filled in first
+            with open(os.path.join(root, "run", "targets.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(self.target("align/train/5", "Why?", False, ["4"]) | {
+                    "pool": [{"pid": "p0", "text": "x", "level": "4", "hits": [1]}]}) + "\n")
+            code, text = self.run_script(root, "--rules", "evidence", "--force")
+            self.assertEqual(code, 1)
+            self.assertIn("--targets --render", text)
 
 
 if __name__ == "__main__":
