@@ -400,6 +400,40 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直
   `DATA_ROOT`、`MODEL_ROOT`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
 - 我们的版本要求导出时 `targets.mark_answer_flips` 是 `false`（看 `export_stats.json`），否则不训。
 
+训练环境（超算上装一次）。Trust-Align 的 `sft_only_out.py` 用的是旧版 alignment-handbook 的
+`H4ArgumentParser` / `DataArguments` 和 trl 0.11 的接口：照它 README 装最新的 alignment-handbook 会缺这两个类，
+带依赖安装还会把 trl、transformers 升到接口已变的版本。所以只装训练用到的包，版本与 Trust-Align 的
+`requirements.txt` 相同（`training/requirements-trust-align.txt`；那份文件里其余的 vLLM、pyserini、jupyter 等
+是造数据和评测用的），alignment-handbook 用它固定的提交、不带依赖装：
+
+```bash
+conda create -n trust_align python=3.10.13          # 已有的环境也要是 Python 3.10
+conda activate trust_align
+pip install torch==2.4.0                            # PyPI 上的这一版是 CUDA 12.1
+pip install -r training/requirements-trust-align.txt
+#   装 deepspeed 时报找不到 torch：pip install --no-build-isolation deepspeed==0.14.4，再重跑上一行
+AH=/data/t_2014041/25_yy/projects/alignment-handbook             # 放在仓库外面
+git clone https://github.com/huggingface/alignment-handbook.git $AH   # 连不上 GitHub：gitee 导入，或本地下载后上传
+git -C $AH checkout 27f7dbf00663dab66ad7334afb7a1311fa251f41
+pip install --no-deps $AH
+pip install --no-deps flash_attn-2.6.3+cu123torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl
+#   wheel 在 https://github.com/Dao-AILab/flash-attention/releases/tag/v2.6.3；不用 wheel 就要现场编译（要 nvcc）
+
+bash scripts/check_train_env.sh                     # 登录节点上检查（见下）
+echo "cd $PWD && ENV_BIN=$CONDA_PREFIX/bin bash scripts/check_train_env.sh --gpu" | \
+    qsub -N check-env -q gllgdx -l nodes=C3-H200:ppn=4 -l walltime=00:30:00 -j oe -o $PWD/logs/check-env.out
+```
+
+- `scripts/check_train_env.sh` 在长作业之前查出会让训练停下或训偏的问题：Python 版本；各包与 Trust-Align
+  固定的版本是否一致（训练相关的包不一致算问题，其余只提示），有没有从环境外（用户目录）加载的包；
+  alignment-handbook 的提交；`sft_only_out.py` 和它的 `utils.py` 的全部导入；`training/sft.yaml` 能否被这一版的
+  参数类解析；模型目录和分词器；导出的数据能否用这个环境的 datasets 读出，我们的版本是否按丙导出；
+  用 Trust-Align 的 Llama-3 对话模板和只在回答上算损失的 collator 过前 `EXAMPLES`（默认 300）条训练样本，
+  数没有可学 token 的样本和被截到 2,048 的样本，并打印一条样本实际学的部分。`--gpu` 再查 GPU、bf16 和 flash-attn。
+  有问题时退出码为 1。环境用 `CONDA_ENV`（默认 `trust_align`）或 `ENV_BIN` 指定。
+- 导出训练数据最好也在这个环境里跑：`save_to_disk` 写的格式随 datasets 版本变，高版本写的目录旧版可能读不了，
+  检查脚本会报出来。
+
 ### 评测集
 
 Trust-Score 的四个评测文件也按训练侧的做法过三关，得到每道评测题前 5 篇文档"能回答的内容"，

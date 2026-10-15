@@ -1,0 +1,53 @@
+# The packages Trust-Align's training scripts (trust_align/sft_only_out.py, dpo.py) need, at the
+# versions its trust_align/requirements.txt pins. The rest of that file (vLLM, pyserini, jupyter,
+# langchain, ...) serves data generation and evaluation and is not needed to train.
+# Into a Python 3.10 environment, torch first (scripts/check_train_env.sh checks the result):
+#
+#   pip install torch==2.4.0                          # the PyPI build is CUDA 12.1
+#   pip install -r training/requirements-trust-align.txt
+#   pip install --no-deps <alignment-handbook checked out at the commit below>
+#   pip install --no-deps flash_attn-2.6.3+cu123torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl
+#
+# alignment-handbook: Trust-Align pins commit 27f7dbf00663dab66ad7334afb7a1311fa251f41. The current
+# alignment-handbook no longer has H4ArgumentParser / DataArguments, which sft_only_out.py imports,
+# and an install with dependencies would upgrade trl and transformers past the API the scripts use,
+# hence --no-deps (its dependencies are all listed here).
+# flash-attn: the wheel from https://github.com/Dao-AILab/flash-attention/releases/tag/v2.6.3;
+# without it pip compiles the package, which needs nvcc and network access.
+
+torch==2.4.0
+transformers==4.45.1
+tokenizers==0.20.0
+trl==0.11.1
+accelerate==0.34.0
+deepspeed==0.14.4
+peft==0.11.1
+datasets==2.20.0
+pyarrow==16.0.0
+fsspec==2024.2.0
+dill==0.3.8
+multiprocess==0.70.16
+huggingface-hub==0.23.4
+safetensors==0.4.3
+sentencepiece==0.2.0
+protobuf==3.20.2
+numpy==1.26.3
+scipy==1.13.0
+einops==0.8.0
+bitsandbytes==0.43.1
+evaluate==0.4.0
+hf_transfer==0.1.6
+tensorboard==2.16.2
+ninja==1.11.1.1
+Jinja2==3.1.3
+tqdm==4.66.4
+colorlog==6.8.2
+PyYAML==6.0.1
+tyro==0.8.4
+rich==13.7.1
+pydantic==2.9.2
+pydantic_core==2.23.4
+hjson==3.1.0
+psutil==6.0.0
+py-cpuinfo==9.0.0
+pynvml==11.5.0
