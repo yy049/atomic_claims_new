@@ -383,6 +383,7 @@ python scripts/export_training.py outputs_label_full --out-dir outputs_train
 梯度累积按 GPU 数换算，使批大小保持 Trust-Align 的 72。
 
 ```bash
+SMOKE=1 bash scripts/submit_train.sh evidence     # 先跑 4 步（见下），通过了再提交正式的
 bash scripts/submit_train.sh evidence     # 我们的目标回答
 bash scripts/submit_train.sh align        # 对照组：同一批记录、同一划分，正例是数据集原来的
 bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直接跑
@@ -390,14 +391,17 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直
 
 - 读 `outputs_train/<版本>/sft/{train,test}`，模型写到 `outputs_models/sft-<版本>/`（`train_config.yaml`、
   `accelerate.yaml`、`run_info.txt` 和导出时的 `export_stats.json` 也放在那里）。目录已存在就不训，免得冲掉
-  训练好的模型。
-- 要在 Trust-Align 的环境里跑（accelerate、alignment-handbook、flash-attn）：提交时已激活的环境有
-  `accelerate` 就用它，否则用 `~/.conda/envs/$CONDA_ENV`（默认 `cite`，Trust-Align README 里的名字），
-  或 `ENV_BIN=/path/to/env/bin`。
+  训练好的模型。训练期间每 10 秒记一次各卡显存（`gpu_memory.csv`，nvidia-smi 的读数，含同卡上别人的进程），结束时打印用到的卡的峰值。
+- `SMOKE=1`：只跑 4 步，每 2 步评估并保存一次，写到 `outputs_models/smoke-sft-<版本>/`（下一次冒烟运行会先删掉它）。
+  正式训练会做的事都走一遍：flash-attn 和 ZeRO-3 加载模型、训练、算验证集困惑度、存检查点、最后保存模型，
+  预计二十分钟左右（没实测）。PBS 的默认时限是 2 小时，作业名和日志带 `smoke-`。每个检查点和最后的模型
+  都是约 16 GB 的 bf16 权重，冒烟运行留下约 50 GB，正式训练每个版本最多约 80 GB（至多 4 个检查点，困惑度最低的那个算在其中，再加最后的模型）。
+- 用 conda 环境 `CONDA_ENV`（默认 `trust_align`，装法见下）跑，与提交时激活的是哪个环境无关；
+  也可以用 `ENV_BIN=/path/to/env/bin` 指定。找不到它的 `accelerate` 就不提交。
 - 环境变量：`TRUST_ALIGN`（默认 `/data/t_2014041/25_yy/projects/trust-align`）、`MODEL`（默认
   `/data/t_2014041/models/Meta-Llama-3-8B-Instruct`；路径里必须有 `llama-3`，Trust-Align 的脚本按它选对话模板）、
   `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU）、
-  `DATA_ROOT`、`MODEL_ROOT`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
+  `DATA_ROOT`、`MODEL_ROOT`、`SMOKE`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
 - 我们的版本要求导出时 `targets.mark_answer_flips` 是 `false`（看 `export_stats.json`），否则不训。
 
 训练环境（超算上装一次）。Trust-Align 的 `sft_only_out.py` 用的是旧版 alignment-handbook 的
@@ -420,7 +424,7 @@ pip install --no-deps flash_attn-2.6.3+cu123torch2.4cxx11abiFALSE-cp310-cp310-li
 #   wheel 在 https://github.com/Dao-AILab/flash-attention/releases/tag/v2.6.3；不用 wheel 就要现场编译（要 nvcc）
 
 bash scripts/check_train_env.sh                     # 登录节点上检查（见下）
-echo "cd $PWD && ENV_BIN=$CONDA_PREFIX/bin bash scripts/check_train_env.sh --gpu" | \
+echo "cd $PWD && bash scripts/check_train_env.sh --gpu" | \
     qsub -N check-env -q gllgdx -l nodes=C3-H200:ppn=4 -l walltime=00:30:00 -j oe -o $PWD/logs/check-env.out
 ```
 
@@ -431,6 +435,9 @@ echo "cd $PWD && ENV_BIN=$CONDA_PREFIX/bin bash scripts/check_train_env.sh --gpu
   用 Trust-Align 的 Llama-3 对话模板和只在回答上算损失的 collator 过前 `EXAMPLES`（默认 300）条训练样本，
   数没有可学 token 的样本和被截到 2,048 的样本，并打印一条样本实际学的部分。`--gpu` 再查 GPU、bf16 和 flash-attn。
   有问题时退出码为 1。环境用 `CONDA_ENV`（默认 `trust_align`）或 `ENV_BIN` 指定。
+- `import alignment` 时会加载 `openai_humaneval` 数据集（alignment-handbook 的 `decontaminate.py` 在导入时就读它，
+  日志里那两行 "Using the latest cached version of the dataset since openai_humaneval…" 就是这个）。计算节点离线，
+  靠的是 `~/.cache/huggingface/datasets/openai_humaneval` 里的缓存，不要删。
 - 导出训练数据最好也在这个环境里跑：`save_to_disk` 写的格式随 datasets 版本变，高版本写的目录旧版可能读不了，
   检查脚本会报出来。
 

@@ -162,7 +162,11 @@ for stmt in ["import torch", "import transformers", "import datasets", "import c
         if stmt == "import deepspeed" and no_gpu:     # may need a GPU to pick its accelerator
             note(f"{stmt}: {type(err).__name__}: {err} (no GPU here: see whether --gpu repeats it)")
         else:
-            problem(f"{stmt}: {type(err).__name__}: {err}")
+            hint = ""
+            if "humaneval" in str(err).lower():     # alignment/decontaminate.py loads it on import
+                hint = (" - importing alignment loads the openai_humaneval dataset; offline it must be "
+                        "in the Hugging Face cache (~/.cache/huggingface/datasets)")
+            problem(f"{stmt}: {type(err).__name__}: {err}{hint}")
 torch = imported.get("torch")
 if torch is not None:
     print(f"  torch built for CUDA {torch.version.cuda}")
@@ -280,7 +284,9 @@ if gpu:
         problem("torch sees no GPU")
     else:
         for i in range(torch.cuda.device_count()):
-            print(f"  cuda:{i} {torch.cuda.get_device_name(i)} capability {torch.cuda.get_device_capability(i)}")
+            free, total = torch.cuda.mem_get_info(i)
+            print(f"  cuda:{i} {torch.cuda.get_device_name(i)} capability {torch.cuda.get_device_capability(i)}, "
+                  f"{free >> 20} of {total >> 20} MiB free")
         if not torch.cuda.is_bf16_supported():
             problem("no bf16 on this GPU")
         try:
