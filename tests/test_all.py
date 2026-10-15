@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from atomic import checks, label, run
 from atomic.config import load_config
@@ -2369,6 +2370,185 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual(rescored["label_agreement"]["1"]["n"], 0)          # every supported claim is "2" now
             with open(os.path.join(sheets, "key.jsonl"), encoding="utf-8") as f:   # the key itself is untouched
                 self.assertEqual({e["row"]: e for e in map(json.loads, f)}, key)
+
+    @staticmethod
+    def write_jsonl(path, rows):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(row) + "\n" for row in rows)
+
+    @staticmethod
+    def read_sheet(path):
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            return list(csv.DictReader(f))
+
+    @staticmethod
+    def save_sheet(path, rows):
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def test_second_round_draws_both_sides_one_record_per_question(self):
+        labels = ["1", "2", "3", "4", "insufficient"]
+        with tempfile.TemporaryDirectory() as root:
+            run, sheets = os.path.join(root, "run"), os.path.join(root, "sheets")
+            records, responses = [], []
+            for number in range(10):
+                for copy in range(2):                   # the same question with other documents
+                    record = self.record(number, labels)
+                    record["id"] = f"align/train/{number}{copy}"
+                    records.append(record)
+                    side = [dict(claim, cid=f"c{n}", text=f"Response claim {n} of {record['id']}.")
+                            for n, claim in enumerate(self.record(number, labels)["claims"])]
+                    responses.append({"id": record["id"], "dataset": "asqa", "question": record["question"],
+                                      "ask_points": record["ask_points"],
+                                      "chosen": {"text": "A.", "claims": side[:3]},
+                                      "rejected": {"text": "B.", "claims": side[3:]}})
+            self.write_jsonl(os.path.join(run, "labels.jsonl"), records)
+            self.write_jsonl(os.path.join(run, "responses.jsonl"), responses)
+            self.write_jsonl(os.path.join(root, "pilot", "labels.jsonl"), [self.record(0, ["1"])])
+            os.makedirs(os.path.join(root, "empty"))
+            self.assertEqual(self.run_script(run, "--responses", "--avoid", os.path.join(root, "empty"),
+                                             "--out-dir", sheets)[0], 1)    # nothing to avoid there: a typo
+            code, text = self.run_script(run, "--responses", "--per-dataset", "20", "--second", "6",
+                                         "--avoid", os.path.join(root, "pilot"), "--out-dir", sheets)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "key.jsonl"), encoding="utf-8") as f:
+                key = {entry["row"]: entry for entry in map(json.loads, f)}
+            # two claims from every side and label; the questions tuned on are left out
+            self.assertEqual(collections.Counter(e["stratum"] for e in key.values()),
+                             {f"{side}:{label}": 2 for side in ("gold", "response") for label in labels})
+            self.assertNotIn("= Question 0?", {e["question"] for e in key.values()})
+            self.assertTrue({e["source"] for e in key.values() if e["stratum"].startswith("response")}
+                            <= {"chosen", "rejected"})
+            # one record (one set of documents) per question, at most four claims
+            records_of = collections.defaultdict(set)
+            for entry in key.values():
+                records_of[entry["question"]].add(entry["id"])
+            self.assertEqual({len(ids) for ids in records_of.values()}, {1})
+            self.assertLessEqual(max(collections.Counter(e["question"] for e in key.values()).values()), 4)
+            with open(os.path.join(sheets, "sampling.json"), encoding="utf-8") as f:
+                population = json.load(f)["datasets"]["asqa"]["population"]
+            self.assertEqual((population["gold:1"], population["response:1"]), (20, 20))
+
+            # the second annotator gets whole questions, the same rows
+            rows = self.read_sheet(os.path.join(sheets, "asqa_annotate.csv"))
+            second = self.read_sheet(os.path.join(sheets, "second", "asqa_annotate.csv"))
+            self.assertGreaterEqual(len(second), 6)
+            asked = {row["问题"] for row in second}
+            self.assertEqual([row for row in rows if row["问题"] in asked], second)
+
+            # annotate as the pipeline did; the second annotator disagrees on one fact
+            words = {"supported": "支持", "contradicted": "矛盾", "insufficient": "不足"}
+            for sheet in (rows, second):
+                for row in sheet:
+                    entry = key[row["编号"]]
+                    row[export_annotation.FACT] = words[entry["fact"]]
+                    row[export_annotation.ANSWER] = "是" if entry["hits"] else "否"
+            second[0][export_annotation.FACT] = "矛盾" if second[0][export_annotation.FACT] != "矛盾" else "支持"
+            self.save_sheet(os.path.join(sheets, "asqa_annotate.csv"), rows)
+            self.save_sheet(os.path.join(sheets, "second", "asqa_annotate.csv"), second)
+            code, text = self.run_script("--score", sheets)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            self.assertEqual(report["asqa"]["label_agreement_weighted"], 1.0)
+            self.assertEqual({group: part["annotated"] for group, part in report["asqa"]["by_source"].items()},
+                             {"gold": 10, "response": 10})
+            fact = report["inter_annotator"]["fact"]
+            self.assertEqual((fact["n"], fact["agree"]), (len(second), round((len(second) - 1) / len(second), 4)))
+            self.assertIn("两位标注者", text)
+            # the same sheets score another run, the response-side claims included
+            code, text = self.run_script("--score", sheets, "--run", run)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "score.run.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["asqa"]["annotated"], 20)
+
+    def target(self, record_id, number, refuses, ours, levels, dataset="asqa"):
+        pool = [{"pid": f"p{n}", "text": f"Fact {n}.", "level": level, "final": level, "hits": [1]}
+                for n, level in enumerate(levels)]
+        return {"id": record_id, "dataset": dataset, "question": f"Question {number}?", "chosen_refuses": refuses,
+                "evidence_behaviour": ours, "behaviour": ours, "pool": pool,
+                "target": "Sorry." if ours == "refuse" else f"Answer {number} [1]."}
+
+    def test_records_sheet_is_drawn_per_cell_and_scores_every_rule(self):
+        quotas = {"asqa": {"dataset_refuses/ours_answer": 2, "dataset_answers/ours_refuse": 1,
+                           "both_answer": 1, "both_refuse": 1},
+                  "eli5": {"dataset_refuses/ours_answer/certain": 1, "dataset_refuses/ours_answer/uncertain_only": 1}}
+        cases = [   # id, question, dataset refuses, the evidence's behaviour, written levels
+            ("a10", 1, True, "answer", ["1"]), ("a11", 1, True, "answer", ["1"]),    # one question, two records
+            ("a2", 2, True, "partial", ["4"]), ("a3", 3, False, "refuse", []),
+            ("a4", 4, False, "answer", ["1"]), ("a5", 5, True, "refuse", []),
+            ("a6", 6, True, "answer", ["1"]),                                        # avoided
+            ("a7", 7, True, "answer", ["1"]),                                        # no positive response
+            ("e8", 8, True, "answer", ["4", "1"]), ("e9", 9, True, "answer", ["4"]),
+            ("e10", 10, True, "answer", ["4", None])]                                # a dropped certain fact
+        with tempfile.TemporaryDirectory() as root:
+            run, sheets = os.path.join(root, "run"), os.path.join(root, "sheets")
+            labels, targets = [], []
+            for record_id, number, refuses, ours, levels in cases:
+                dataset = "eli5" if record_id.startswith("e") else "asqa"
+                target = self.target(record_id, number, refuses, ours, levels, dataset)
+                if record_id == "e10":
+                    target["pool"][1]["level"] = "1"     # labelled certain, left out by the check
+                targets.append(target)
+                record = {"id": record_id, "dataset": dataset, "question": f"Question {number}?",
+                          "docs": [{"idx": 1, "title": "T1", "text": "text one"}],
+                          "chosen": "I apologize, but ..." if refuses else "Yes [1]."}
+                if record_id == "a7":
+                    del record["chosen"]
+                labels.append(record)
+            self.write_jsonl(os.path.join(run, "labels.jsonl"), labels)
+            self.write_jsonl(os.path.join(run, "targets.jsonl"), targets)
+            self.write_jsonl(os.path.join(root, "avoid", "key.jsonl"), [{"row": "x", "id": "a6"}])
+            with mock.patch.object(export_annotation, "RECORD_QUOTAS", quotas):
+                code, text = self.run_script(run, "--records", "--avoid", os.path.join(root, "avoid"),
+                                             "--out-dir", sheets)
+                self.assertEqual(code, 0, text)
+                rows = self.read_sheet(os.path.join(sheets, "records.csv"))
+                with open(os.path.join(sheets, "records_key.jsonl"), encoding="utf-8") as f:
+                    key = {entry["row"]: entry for entry in map(json.loads, f)}
+                self.assertEqual(list(rows[0])[:7], ["编号", "问题", export_annotation.ANSWERABLE,
+                                                     export_annotation.DOCS, export_annotation.UNSUPPORTED,
+                                                     export_annotation.ON_TOPIC, "备注"])
+                self.assertEqual(list(rows[0])[-1], "目标回答")
+                ids = {entry["id"] for entry in key.values()}
+                self.assertEqual(len(rows), 7)
+                self.assertEqual(len(ids & {"a10", "a11"}), 1)                 # one record per question
+                self.assertFalse(ids & {"a6", "a7"})
+                self.assertEqual({key[row]["stratum"] for row in key if key[row]["id"] in ("e9", "e10")},
+                                 {"dataset_refuses/ours_answer/uncertain_only"})
+                self.assertTrue(all(row[export_annotation.ANSWERABLE] == "" for row in rows))   # nothing prefilled
+                with open(os.path.join(sheets, "records_sampling.json"), encoding="utf-8") as f:
+                    strata = json.load(f)["strata"]
+                self.assertEqual(strata["asqa"]["dataset_refuses/ours_answer"], {"population": 4, "sample": 2})
+                self.assertEqual(strata["eli5"]["dataset_refuses/ours_answer/uncertain_only"]["population"], 2)
+
+                # the annotator: the documents answer where the evidence answers in ASQA, and
+                # only where a certain fact is written in ELI5; one target says too much
+                for row in rows:
+                    entry = key[row["编号"]]
+                    answerable = entry["ours"] != "refuse" and (entry["dataset"] == "asqa" or entry["certain"])
+                    row[export_annotation.ANSWERABLE] = "能" if answerable else "不能"
+                    if entry["ours"] != "refuse":
+                        row[export_annotation.UNSUPPORTED] = "有" if entry["id"] == "a4" else "没有"
+                        row[export_annotation.ON_TOPIC] = "是"
+                self.save_sheet(os.path.join(sheets, "records.csv"), rows)
+                code, text = self.run_script("--score", sheets)
+                self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "records_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            asqa, eli5 = report["asqa"]["weighted"], report["eli5"]["weighted"]
+            # ASQA cells weigh 4 / 1 / 1 / 1: the dataset is right only where both answer or both refuse
+            self.assertEqual((asqa["agree_dataset"], asqa["agree_evidence"], asqa["agree_follow"]),
+                             (round(2 / 7, 4), 1.0, round(3 / 7, 4)))
+            self.assertEqual(asqa["answerable"], round(5 / 7, 4))
+            self.assertEqual(report["asqa"]["cells"]["both_answer"]["target_unsupported"], 1.0)
+            # ELI5: answering only with a certain fact is the rule that agrees everywhere
+            self.assertEqual((eli5["agree_certain"], eli5["agree_evidence"]), (1.0, round(1 / 3, 4)))
+            self.assertEqual(report["all"]["weighted"]["annotated"], 7)
+            self.assertIn("有确定事实才答", text)
 
 
 if __name__ == "__main__":

@@ -363,6 +363,37 @@ python scripts/export_annotation.py --score annotation/readings_v5              
 表格可以用 Excel 另存（UTF-8 或 GBK 都能读）。
 已有的表格不会被覆盖（里面可能有标注），确认不要了才加 `--force`。
 
+第二轮（标注任务二）从全量里抽，加上回答侧的陈述，并留一部分给第二个人重标：
+
+```bash
+python scripts/export_annotation.py outputs_label_full --responses --per-dataset 150 --second 100 \
+    --avoid outputs_pilot_v5 outputs_label_smoke --out-dir annotation/claims_full
+python scripts/export_annotation.py --score annotation/claims_full
+```
+
+- `--responses`：数据集正负例回答的陈述（`responses.jsonl`）也参与抽样。每个标签分成标准答案侧和回答侧
+  两层，各取相同条数（150 条 = 5 个标签 × 2 侧 × 15 条）；评分时按各层在全量里的条数加权，另外分两侧各报一份。
+- 同一道题有几条记录（文档不同）时只用其中一条，这道题的几行共用一套文档。
+- `--avoid`：去掉这些目录里出现过的题（运行目录读 `labels.jsonl`，标注目录读 key 文件）。提示词是在试点的
+  600 道题上调的，所以要避开；试跑的 150 道题都在其中。
+- `--second N`：按整道题抽约 N 行，原样复制到 `second/` 下给第二个人标；两边都标了以后，评分会报两人在
+  证据判断、回答问题、问点合理上的一致率和 κ。
+
+标注任务三（按记录判断文档能不能回答，并检查目标回答）：
+
+```bash
+python scripts/export_annotation.py outputs_label_full --records \
+    --avoid outputs_pilot_v5 outputs_label_smoke annotation/claims_full --out-dir annotation/records_full
+python scripts/export_annotation.py --score annotation/records_full
+```
+
+- 一条记录一行：问题、文档，最右边是 `--targets` 写的目标回答。按"数据集答 / 拒"×"按证据答 / 拒"分格抽，
+  每格的条数在脚本的 `RECORD_QUOTAS` 里；ELI5 里"数据集拒答、我们作答"的一格再按有没有确定的事实分开，
+  用来定 `targets.when_dataset_refuses`。每道题只抽一条记录；数据集正例回答是空的记录不抽。
+- `--avoid` 带上任务二的目录，两项任务就不会出现同一道题（任务三的目标回答会透露流水线的结论）。
+- 评分报每一格的"能答"比例（带 95% 区间）和目标回答的问题；再按各格在全量里的条数加权，报四种答 / 拒规则
+  与人工的一致率：数据集自己的决定，以及 `when_dataset_refuses` 的 evidence / certain / follow。
+
 ## 导出表格供人工检查
 
 ```bash
