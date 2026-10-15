@@ -16,6 +16,7 @@
 #   CONDA_ENV=trust_align, or ENV_BIN=/path/to/env/bin
 #   TRUST_ALIGN / MODEL / DATA_ROOT as in train_sft.sh;  VERSIONS="evidence align"  (exported versions)
 #   EXAMPLES=300   training examples run through the tokenizer and collator per version
+#   MIN_FREE_MIB=70000 GPU_COUNT=2   as in train_sft.sh: --gpu counts the GPUs it could take now
 # Exit status 1 when something found would stop or spoil the training.
 
 set -uo pipefail
@@ -35,6 +36,8 @@ export MODEL=${MODEL:-/data/t_2014041/models/Meta-Llama-3-8B-Instruct}
 export DATA_ROOT=${DATA_ROOT:-$REPO/outputs_train}
 export VERSIONS=${VERSIONS:-evidence align}
 export EXAMPLES=${EXAMPLES:-300}
+export MIN_FREE_MIB=${MIN_FREE_MIB:-70000} GPU_COUNT=${GPU_COUNT:-2}
+export CUDA_DEVICE_ORDER=PCI_BUS_ID              # CUDA indices = nvidia-smi indices, as in train_sft.sh
 export ENV_BIN REPO
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
 echo "environment: $ENV_BIN   host: $(hostname)"
@@ -283,20 +286,39 @@ if gpu:
     if torch is None or not torch.cuda.is_available():
         problem("torch sees no GPU")
     else:
-        for i in range(torch.cuda.device_count()):
-            free, total = torch.cuda.mem_get_info(i)
-            print(f"  cuda:{i} {torch.cuda.get_device_name(i)} capability {torch.cuda.get_device_capability(i)}, "
-                  f"{free >> 20} of {total >> 20} MiB free")
+        # free memory from nvidia-smi: asking CUDA would open a context on every GPU, which fails on a full one
+        min_free, gpu_count = int(os.environ["MIN_FREE_MIB"]), int(os.environ["GPU_COUNT"])
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        visible = visible.split(",") if visible else None
+        gpus = []                                     # (torch index, free MiB, utilisation %)
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=index,name,memory.free,memory.total,utilization.gpu",
+                                  "--format=csv,noheader,nounits"], capture_output=True, text=True, check=True)
+            for line in out.stdout.strip().splitlines():
+                index, name, free, total, util = [x.strip() for x in line.split(",")]
+                print(f"  GPU {index} {name}: {free} of {total} MiB free, {util}% busy")
+                if visible is None or index in visible:
+                    gpus.append((visible.index(index) if visible else int(index), int(free), int(util)))
+        except Exception as err:
+            note(f"nvidia-smi: {type(err).__name__}: {err}")
+        if gpus:
+            roomy = sum(free >= min_free for _, free, _ in gpus)
+            (ok if roomy >= gpu_count else note)(
+                f"{roomy} GPUs have at least MIN_FREE_MIB={min_free} free now; train_sft.sh takes {gpu_count}")
+        device = max(gpus, key=lambda g: (g[1], -g[2]))[0] if gpus else torch.cuda.current_device()
+        torch.cuda.set_device(device)
         if not torch.cuda.is_bf16_supported():
             problem("no bf16 on this GPU")
         try:
             from flash_attn import flash_attn_func
-            q = torch.randn(1, 16, 8, 64, device="cuda", dtype=torch.bfloat16)
+            q = torch.randn(1, 16, 8, 64, device=f"cuda:{device}", dtype=torch.bfloat16)
             out = flash_attn_func(q, q, q, causal=True)
             torch.cuda.synchronize()
-            ok(f"flash_attn_func ran on {torch.cuda.get_device_name(0)}, output {tuple(out.shape)}")
+            ok(f"flash_attn_func ran on cuda:{device} (the one with the most free memory), "
+               f"{torch.cuda.get_device_name(device)} capability {torch.cuda.get_device_capability(device)}, "
+               f"output {tuple(out.shape)}")
         except Exception as err:
-            problem(f"flash-attn: {type(err).__name__}: {err}")
+            problem(f"flash-attn on cuda:{device}: {type(err).__name__}: {err}")
         from transformers.utils import is_flash_attn_2_available
         (ok if is_flash_attn_2_available() else problem)(
             f"transformers sees flash_attention_2: {is_flash_attn_2_available()}")

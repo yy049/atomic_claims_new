@@ -400,7 +400,8 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直
   也可以用 `ENV_BIN=/path/to/env/bin` 指定。找不到它的 `accelerate` 就不提交。
 - 环境变量：`TRUST_ALIGN`（默认 `/data/t_2014041/25_yy/projects/trust-align`）、`MODEL`（默认
   `/data/t_2014041/models/Meta-Llama-3-8B-Instruct`；路径里必须有 `llama-3`，Trust-Align 的脚本按它选对话模板）、
-  `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU）、
+  `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU；不指定就挑空闲显存最多的 `GPU_COUNT` 张，每张至少 `MIN_FREE_MIB`，默认 70,000 MiB，
+  一样多时挑不忙的）、
   `DATA_ROOT`、`MODEL_ROOT`、`SMOKE`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
 - 我们的版本要求导出时 `targets.mark_answer_flips` 是 `false`（看 `export_stats.json`），否则不训。
 
@@ -433,7 +434,9 @@ echo "cd $PWD && bash scripts/check_train_env.sh --gpu" | \
   alignment-handbook 的提交；`sft_only_out.py` 和它的 `utils.py` 的全部导入；`training/sft.yaml` 能否被这一版的
   参数类解析；模型目录和分词器；导出的数据能否用这个环境的 datasets 读出，我们的版本是否按丙导出；
   用 Trust-Align 的 Llama-3 对话模板和只在回答上算损失的 collator 过前 `EXAMPLES`（默认 300）条训练样本，
-  数没有可学 token 的样本和被截到 2,048 的样本，并打印一条样本实际学的部分。`--gpu` 再查 GPU、bf16 和 flash-attn。
+  数没有可学 token 的样本和被截到 2,048 的样本，并打印一条样本实际学的部分。`--gpu` 再查 GPU、bf16 和 flash-attn：
+  各卡显存从 nvidia-smi 读（向 CUDA 要会在每张卡上建上下文，占满的卡上会报 out of memory），在空闲显存最多的卡上试
+  flash-attn，并数出现在有几张卡够 `train_sft.sh` 用。
   有问题时退出码为 1。环境用 `CONDA_ENV`（默认 `trust_align`）或 `ENV_BIN` 指定。
 - `import alignment` 时会加载 `openai_humaneval` 数据集（alignment-handbook 的 `decontaminate.py` 在导入时就读它，
   日志里那两行 "Using the latest cached version of the dataset since openai_humaneval…" 就是这个）。计算节点离线，
