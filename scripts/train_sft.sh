@@ -61,7 +61,12 @@ if sys.argv[2] != "align" and stats["targets"].get("mark_answer_flips") is not F
              "'python -m atomic.label --targets --render' and export again with --force")
 PY
 if [ -e "$OUT" ] && [ -z "${SMOKE:-}" ]; then
-    echo "ERROR: $OUT exists and may hold a trained model - move it away or set MODEL_ROOT"
+    if compgen -G "$OUT/checkpoint-*" > /dev/null || compgen -G "$OUT/*.safetensors" > /dev/null; then
+        echo "ERROR: $OUT exists and holds a trained model or checkpoints - move it away or set MODEL_ROOT"
+    else
+        echo "ERROR: $OUT exists, without checkpoints or a model: a run that stopped before saving, or one that is"
+        echo "still starting. If no job is using it: rm -r $OUT"
+    fi
     exit 1
 fi
 command -v accelerate > /dev/null || { echo "ERROR: 'accelerate' not on PATH - activate the Trust-Align environment"; exit 1; }
@@ -74,18 +79,39 @@ ACCUMULATION=$((BATCH / (GPU_COUNT * PER_DEVICE)))
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
 export CUDA_DEVICE_ORDER=PCI_BUS_ID              # make CUDA indices match nvidia-smi
+GPUS_NOW=$(nvidia-smi --query-gpu=index,memory.free,utilization.gpu --format=csv,noheader,nounits | tr -d ' ')
 if [ -z "${TRAIN_GPUS:-}" ]; then              # most free memory first, then least busy
-    TRAIN_GPUS=$(nvidia-smi --query-gpu=index,memory.free,utilization.gpu --format=csv,noheader,nounits \
-        | tr -d ' ' | awk -F, -v min="$MIN_FREE_MIB" '$2 >= min {print $1, $2, $3}' \
+    TRAIN_GPUS=$(awk -F, -v min="$MIN_FREE_MIB" '$2 >= min {print $1, $2, $3}' <<< "$GPUS_NOW" \
         | sort -k2,2nr -k3,3n | head -n "$GPU_COUNT" | awk '{print $1}' | paste -sd, -)
-else
-    LOW=$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits | tr -d ' ' \
-        | awk -F, -v min="$MIN_FREE_MIB" -v gpus=",$TRAIN_GPUS," \
-            'index(gpus, "," $1 ",") && $2 < min {printf "  GPU %s: %s MiB free", $1, $2}' || true)
-    if [ -n "$LOW" ]; then echo "WARNING: less than MIN_FREE_MIB=$MIN_FREE_MIB free:$LOW"; fi
+    if [ "$(tr ',' '\n' <<< "$TRAIN_GPUS" | grep -c .)" -ne "$GPU_COUNT" ]; then
+        echo "ERROR: need $GPU_COUNT GPUs with $MIN_FREE_MIB MiB free, got '$TRAIN_GPUS'"
+        nvidia-smi
+        exit 1
+    fi
+else                                           # by hand: GPU_COUNT different indices nvidia-smi lists
+    TRAIN_GPUS=$(tr -d ' ' <<< "$TRAIN_GPUS")
+    if [ "$(tr ',' '\n' <<< "$TRAIN_GPUS" | grep . | sort -u | wc -l)" -ne "$GPU_COUNT" ]; then
+        echo "ERROR: TRAIN_GPUS=$TRAIN_GPUS does not name $GPU_COUNT different GPUs (GPU_COUNT=$GPU_COUNT)"
+        exit 1
+    fi
+    for GPU in ${TRAIN_GPUS//,/ }; do
+        FREE=$(awk -F, -v g="$GPU" '$1 == g {print $2}' <<< "$GPUS_NOW")
+        if [ -z "$FREE" ]; then
+            echo "ERROR: TRAIN_GPUS=$TRAIN_GPUS: there is no GPU $GPU on $(hostname) (nvidia-smi indices: $(cut -d, -f1 <<< "$GPUS_NOW" | paste -sd, -))"
+            exit 1
+        fi
+        if awk -v f="$FREE" -v min="$MIN_FREE_MIB" 'BEGIN {exit !(f < min)}'; then
+            echo "WARNING: GPU $GPU has $FREE MiB free, less than MIN_FREE_MIB=$MIN_FREE_MIB"
+        fi
+    done
 fi
-if [ "$(tr ',' '\n' <<< "$TRAIN_GPUS" | grep -c .)" -ne "$GPU_COUNT" ]; then
-    echo "ERROR: need $GPU_COUNT GPUs with $MIN_FREE_MIB MiB free, got '$TRAIN_GPUS'"
+# torch must see exactly these GPUs: one it cannot see leaves a process on the CPU, which fails only
+# after the data is prepared ("Flash Attention 2 is not available on CPU")
+if ! CUDA_VISIBLE_DEVICES=$TRAIN_GPUS python -c 'import sys, torch
+n = torch.cuda.device_count()
+print(f"torch sees {n} GPUs with CUDA_VISIBLE_DEVICES={sys.argv[2]}")
+sys.exit(n != int(sys.argv[1]))' "$GPU_COUNT" "$TRAIN_GPUS"; then
+    echo "ERROR: torch does not see the $GPU_COUNT GPUs $TRAIN_GPUS on $(hostname)"
     nvidia-smi
     exit 1
 fi

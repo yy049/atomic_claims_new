@@ -394,7 +394,7 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直
 
 - 读 `outputs_train/<版本>/sft/{train,test}`，模型写到 `outputs_models/sft-<版本>/`（`train_config.yaml`、
   `accelerate.yaml`、`run_info.txt` 和导出时的 `export_stats.json` 也放在那里）。目录已存在就不训，免得冲掉
-  训练好的模型。训练期间每 10 秒记一次各卡显存（`gpu_memory.csv`，nvidia-smi 的读数，含同卡上别人的进程），结束时打印用到的卡的峰值。
+  训练好的模型；里面没有检查点和模型时（之前的运行在保存前就停了），提示没有作业在用的话可以删掉。训练期间每 10 秒记一次各卡显存（`gpu_memory.csv`，nvidia-smi 的读数，含同卡上别人的进程），结束时打印用到的卡的峰值。
 - `SMOKE=1`：只跑 4 步，每 2 步评估并保存一次，写到 `outputs_models/smoke-sft-<版本>/`（下一次冒烟运行会先删掉它）。
   正式训练会做的事都走一遍：flash-attn 和 ZeRO-3 加载模型、训练、算验证集困惑度、存检查点、最后保存模型，
   实测 12 分钟（其中每次评估约 1.5 分钟）。PBS 的默认时限是 2 小时，作业名和日志带 `smoke-`。每个检查点和最后的模型
@@ -405,9 +405,11 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直
   提交时找不到只提示一句。
 - 环境变量：`TRUST_ALIGN`（默认 `/data/t_2014041/25_yy/projects/trust-align`）、`MODEL`（默认
   `/data/t_2014041/models/Meta-Llama-3-8B-Instruct`；路径里必须有 `llama-3`，Trust-Align 的脚本按它选对话模板）、
-  `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU，空闲显存不到
-  `MIN_FREE_MIB` 时提示；不指定就挑空闲显存最多的 `GPU_COUNT` 张，一样多时挑不忙的，每张至少 `MIN_FREE_MIB`，
+  `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU，必须是 nvidia-smi
+  列出的 `GPU_COUNT` 个不同编号，空闲显存不到 `MIN_FREE_MIB` 时提示；不指定就挑空闲显存最多的 `GPU_COUNT` 张，一样多时挑不忙的，每张至少 `MIN_FREE_MIB`，
   默认 120,000 MiB：冒烟运行两张卡的峰值是 106,187 和 117,435 MiB）、`DATA_ROOT`、`MODEL_ROOT`、`SMOKE`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
+- 开跑前先确认 torch 在 `CUDA_VISIBLE_DEVICES=<选定的卡>` 下看得到 `GPU_COUNT` 张卡。看不到的话进程会落到 CPU 上，
+  要等数据处理完、加载模型时才报 "Flash Attention 2 is not available on CPU"。
 - 我们的版本要求导出时 `targets.mark_answer_flips` 是 `false`（看 `export_stats.json`），否则不训。
 
 训练环境（超算上装一次）。Trust-Align 的 `sft_only_out.py` 用的是旧版 alignment-handbook 的
