@@ -397,7 +397,9 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直
   预计二十分钟左右（没实测）。PBS 的默认时限是 2 小时，作业名和日志带 `smoke-`。每个检查点和最后的模型
   都是约 16 GB 的 bf16 权重，冒烟运行留下约 50 GB，正式训练每个版本最多约 80 GB（至多 4 个检查点，困惑度最低的那个算在其中，再加最后的模型）。
 - 用 conda 环境 `CONDA_ENV`（默认 `trust_align`，装法见下）跑，与提交时激活的是哪个环境无关；
-  也可以用 `ENV_BIN=/path/to/env/bin` 指定。找不到它的 `accelerate` 就不提交。
+  也可以用 `ENV_BIN=/path/to/env/bin` 指定。作业到了 GPU 节点上才找这个环境（`scripts/find_env.sh`：
+  `conda env list`，再 `~/.conda/envs/`），找不到就停下：提交作业的 gatk1 上看不到 C3-H200 上的环境，
+  提交时找不到只提示一句。
 - 环境变量：`TRUST_ALIGN`（默认 `/data/t_2014041/25_yy/projects/trust-align`）、`MODEL`（默认
   `/data/t_2014041/models/Meta-Llama-3-8B-Instruct`；路径里必须有 `llama-3`，Trust-Align 的脚本按它选对话模板）、
   `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU；不指定就挑空闲显存最多的 `GPU_COUNT` 张，每张至少 `MIN_FREE_MIB`，默认 70,000 MiB，
@@ -424,7 +426,7 @@ pip install --no-deps $AH
 pip install --no-deps flash_attn-2.6.3+cu123torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl
 #   wheel 在 https://github.com/Dao-AILab/flash-attention/releases/tag/v2.6.3；不用 wheel 就要现场编译（要 nvcc）
 
-bash scripts/check_train_env.sh                     # 登录节点上检查（见下）
+bash scripts/check_train_env.sh                     # 在 C3-H200 的 shell 里检查（gatk1 上看不到这个环境）
 echo "cd $PWD && bash scripts/check_train_env.sh --gpu" | \
     qsub -N check-env -q gllgdx -l nodes=C3-H200:ppn=4 -l walltime=00:30:00 -j oe -o $PWD/logs/check-env.out
 ```

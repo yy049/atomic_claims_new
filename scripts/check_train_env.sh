@@ -10,8 +10,8 @@
 #     answer of every example to learn from;
 #   - the model directory and its tokenizer; with --gpu also the GPUs and flash-attn.
 #
-#   bash scripts/check_train_env.sh              # login node
-#   bash scripts/check_train_env.sh --gpu        # GPU node, e.g. through qsub (see README)
+#   bash scripts/check_train_env.sh              # on a host that sees the environment
+#   bash scripts/check_train_env.sh --gpu        # on a GPU node, e.g. through qsub (see README)
 # Settings (environment variables):
 #   CONDA_ENV=trust_align, or ENV_BIN=/path/to/env/bin
 #   TRUST_ALIGN / MODEL / DATA_ROOT as in train_sft.sh;  VERSIONS="evidence align"  (exported versions)
@@ -21,15 +21,8 @@
 
 set -uo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-CONDA_ENV=${CONDA_ENV:-trust_align}
-if [ -z "${ENV_BIN:-}" ]; then
-    PREFIX=""
-    if command -v conda > /dev/null; then
-        PREFIX=$(conda env list 2> /dev/null | awk -v name="$CONDA_ENV" '$1 == name {print $NF}')
-    fi
-    ENV_BIN="${PREFIX:-$HOME/.conda/envs/$CONDA_ENV}/bin"
-fi
-[ -x "$ENV_BIN/python" ] || { echo "ERROR: $ENV_BIN/python not found - set CONDA_ENV or ENV_BIN=/path/to/env/bin"; exit 1; }
+source "$REPO/scripts/find_env.sh"
+[ -x "$ENV_BIN/python" ] || { echo "ERROR: $ENV_BIN/python not found on $(hostname) - set CONDA_ENV or ENV_BIN=/path/to/env/bin, or run this where the environment is (the GPU node)"; exit 1; }
 
 export TRUST_ALIGN=${TRUST_ALIGN:-/data/t_2014041/25_yy/projects/trust-align}
 export MODEL=${MODEL:-/data/t_2014041/models/Meta-Llama-3-8B-Instruct}
