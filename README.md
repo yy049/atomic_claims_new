@@ -387,8 +387,16 @@ python scripts/export_training.py outputs_label_full --out-dir outputs_train
 SMOKE=1 bash scripts/submit_train.sh evidence     # 先跑 4 步（见下），通过了再提交正式的
 bash scripts/submit_train.sh evidence     # 我们的目标回答
 bash scripts/submit_train.sh align        # 对照组：同一批记录、同一划分，正例是数据集原来的
-bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直接跑
+bash scripts/run_train.sh evidence align  # 不经过 PBS：在 GPU 节点的 shell 里后台跑，两个版本各用各的卡
+bash scripts/train_sft.sh evidence        # 不经过 PBS，在当前终端前台跑（要先激活环境）
 ```
+
+`run_train.sh` 适合登录节点卡、或不想排队的时候，在 C3-H200 的 shell 里直接用：
+- 不用激活环境，像 PBS 作业一样按 `CONDA_ENV` / `ENV_BIN` 找；
+- 每个版本在后台单独开一个会话跑，退出登录也不会停，输出写到 `logs/train-<版本>-<时间>.out`；
+- 不指定 `TRAIN_GPUS` 时，一次挑够"版本数 × `GPU_COUNT`"张空闲显存最多的卡分给各版本，所以同时跑不会挑到同一组卡。手动指定时按版本顺序给，比如 `TRAIN_GPUS=4,5,6,7 bash scripts/run_train.sh evidence align`，evidence 用 4、5，align 用 6、7；
+- 开跑前的检查（数据、选卡、torch 能否看到卡、输出目录）要等半分钟左右，它会等这些检查做完：没通过就把报错打印出来，通过了就打印开跑的信息，并给出 `tail -f` 和停止的命令（`kill -- -<pid>`，连 accelerate 和它的子进程一起停）；
+- PBS 不知道这些进程，可能把别的作业排到同样的卡上。
 
 两个版本同时跑时用 `TRAIN_GPUS` 给各自指定不同的卡（两个作业同时开始会看到同样的空闲卡，自动挑会挑到同一组），
 或者第二个加 `AFTER=<第一个作业号>` 排在后面。

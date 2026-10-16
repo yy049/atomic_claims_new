@@ -6,7 +6,8 @@
 #   bash scripts/train_sft.sh evidence      # our target answers
 #   bash scripts/train_sft.sh align         # the control group: the dataset's own positives
 #
-# Long runs go through PBS: bash scripts/submit_train.sh evidence
+# Long runs go through PBS (bash scripts/submit_train.sh evidence), or run in the background on the
+# GPU node without PBS (bash scripts/run_train.sh evidence).
 # Reads <DATA_ROOT>/<version>/sft/{train,test} (scripts/export_training.py) and writes the
 # model to <MODEL_ROOT>/sft-<version>/, with a checkpoint every 20 steps (about 16 GB each, all
 # kept: the one to evaluate is picked by generating on the validation split). Peak GPU memory as
@@ -37,7 +38,7 @@ MODEL_ROOT=${MODEL_ROOT:-$REPO/outputs_models}
 GPU_COUNT=${GPU_COUNT:-2}
 PER_DEVICE=${PER_DEVICE:-2}
 BATCH=${BATCH:-72}
-MIN_FREE_MIB=${MIN_FREE_MIB:-120000}
+source "$REPO/scripts/pick_gpus.sh"          # gpus_now, pick_gpus, MIN_FREE_MIB
 DATA="$DATA_ROOT/$VERSION/sft"
 OUT="$MODEL_ROOT/sft-$VERSION"
 if [ -n "${SMOKE:-}" ]; then OUT="$MODEL_ROOT/smoke-sft-$VERSION"; fi
@@ -79,10 +80,9 @@ ACCUMULATION=$((BATCH / (GPU_COUNT * PER_DEVICE)))
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
 export CUDA_DEVICE_ORDER=PCI_BUS_ID              # make CUDA indices match nvidia-smi
-GPUS_NOW=$(nvidia-smi --query-gpu=index,memory.free,utilization.gpu --format=csv,noheader,nounits | tr -d ' ')
+GPUS_NOW=$(gpus_now)
 if [ -z "${TRAIN_GPUS:-}" ]; then              # most free memory first, then least busy
-    TRAIN_GPUS=$(awk -F, -v min="$MIN_FREE_MIB" '$2 >= min {print $1, $2, $3}' <<< "$GPUS_NOW" \
-        | sort -k2,2nr -k3,3n | head -n "$GPU_COUNT" | awk '{print $1}' | paste -sd, -)
+    TRAIN_GPUS=$(pick_gpus "$GPU_COUNT" <<< "$GPUS_NOW")
     if [ "$(tr ',' '\n' <<< "$TRAIN_GPUS" | grep -c .)" -ne "$GPU_COUNT" ]; then
         echo "ERROR: need $GPU_COUNT GPUs with $MIN_FREE_MIB MiB free, got '$TRAIN_GPUS'"
         nvidia-smi
