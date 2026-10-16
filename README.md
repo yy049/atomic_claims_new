@@ -378,9 +378,10 @@ python scripts/export_training.py outputs_label_full --out-dir outputs_train
 
 第一批只做 SFT（2026-10-15 定）：用 Trust-Align 自己的 SFT 脚本（`trust_align/sft_only_out.py`）和超参数，
 在 Llama-3-8B-Instruct 上分别训我们的版本和对照组。配置在 `training/sft.yaml`，与 Trust-Align 的
-`sft_full_only_out.yaml` 只差：不连 wandb，不覆盖已有输出目录，每 20 步评估并保存、最多留 4 个检查点
-（验证集困惑度最低的那个不会被删，`trainer_state.json` 的 `best_model_checkpoint` 记着它，评测就用它），
-梯度累积按 GPU 数换算，使批大小保持 Trust-Align 的 72。
+`sft_full_only_out.yaml` 只差：不连 wandb，不覆盖已有输出目录，每 20 步评估并保存、检查点全部保留，
+梯度累积按 GPU 数换算，使批大小保持 Trust-Align 的 72。评测用哪个检查点，在验证集上生成回答来挑
+（2026-10-16 定，计划文档第 14b 步），各版本用同一条规则；验证集困惑度照常记录，但不用来挑：第一次训练时
+它的最低点在第 20 步，还在预热阶段。
 
 ```bash
 SMOKE=1 bash scripts/submit_train.sh evidence     # 先跑 4 步（见下），通过了再提交正式的
@@ -398,7 +399,8 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在 GPU 节点上直
 - `SMOKE=1`：只跑 4 步，每 2 步评估并保存一次，写到 `outputs_models/smoke-sft-<版本>/`（下一次冒烟运行会先删掉它）。
   正式训练会做的事都走一遍：flash-attn 和 ZeRO-3 加载模型、训练、算验证集困惑度、存检查点、最后保存模型，
   实测 12 分钟（其中每次评估约 1.5 分钟）。PBS 的默认时限是 2 小时，作业名和日志带 `smoke-`。每个检查点和最后的模型
-  都是约 16 GB 的 bf16 权重，冒烟运行留下约 50 GB，正式训练每个版本最多约 80 GB（至多 4 个检查点，困惑度最低的那个算在其中，再加最后的模型）。
+  都是约 16 GB 的 bf16 权重，冒烟运行留下约 50 GB，正式训练每个版本约 350 GB（第 20、40……400 步和第 408 步共 21 个检查点，加最后的模型）。
+  训练结束时打印各检查点的验证集困惑度和留下的检查点个数。
 - 用 conda 环境 `CONDA_ENV`（默认 `trust_align`，装法见下）跑，与提交时激活的是哪个环境无关；
   也可以用 `ENV_BIN=/path/to/env/bin` 指定。作业到了 GPU 节点上才找这个环境（`scripts/find_env.sh`：
   `conda env list`，再 `~/.conda/envs/`），找不到就停下：提交作业的 gatk1 上看不到 C3-H200 上的环境，

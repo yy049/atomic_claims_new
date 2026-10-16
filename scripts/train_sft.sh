@@ -8,9 +8,9 @@
 #
 # Long runs go through PBS: bash scripts/submit_train.sh evidence
 # Reads <DATA_ROOT>/<version>/sft/{train,test} (scripts/export_training.py) and writes the
-# model to <MODEL_ROOT>/sft-<version>/; at the end it names the checkpoint with the lowest
-# validation perplexity, the one to evaluate. Peak GPU memory as nvidia-smi sees it goes to
-# gpu_memory.csv there (every 10 s) and is printed at the end.
+# model to <MODEL_ROOT>/sft-<version>/, with a checkpoint every 20 steps (about 16 GB each, all
+# kept: the one to evaluate is picked by generating on the validation split). Peak GPU memory as
+# nvidia-smi sees it goes to gpu_memory.csv there (every 10 s) and is printed at the end.
 # SMOKE=1 runs 4 optimiser steps with an evaluation and a checkpoint every 2, into
 # <MODEL_ROOT>/smoke-sft-<version>/ (replaced by the next smoke run): everything a full run does
 # (loading with flash-attn and ZeRO-3, training, perplexity evaluation, checkpoints, final save)
@@ -155,7 +155,10 @@ awk -F', *' -v gpus=",$TRAIN_GPUS," 'index(gpus, "," $1 ",") && $2 + 0 >= peak[$
     END {for (g in peak) printf "peak memory used on GPU %s: %d MiB (nvidia-smi)\n", g, peak[g]}' \
     "$OUT/gpu_memory.csv" | sort | tee -a "$OUT/run_info.txt"
 python - "$OUT" <<'PY'
-import json, os, sys
+import glob, json, os, sys
 state = json.load(open(os.path.join(sys.argv[1], "trainer_state.json"), encoding="utf-8"))
-print(f"best checkpoint (lowest validation perplexity {state.get('best_metric')}): {state.get('best_model_checkpoint')}")
+curve = [f"{e['step']}: {e['eval_perplexity']:.3f}" for e in state["log_history"] if "eval_perplexity" in e]
+print("validation perplexity by step: " + ", ".join(curve))
+print(f"{len(glob.glob(os.path.join(sys.argv[1], 'checkpoint-*')))} checkpoints kept; the one to evaluate is "
+      "picked by generating on the validation split, not by perplexity")
 PY

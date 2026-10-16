@@ -6,12 +6,11 @@
 # Changes against Trust-Align's file, none of which touches what is learnt:
 #   report_to none            the compute nodes are offline (no wandb)
 #   overwrite_output_dir      false: train_sft.sh refuses an existing output directory instead
-#   eval / save every 20 steps, at most 4 checkpoints; the one with the lowest validation
-#                             perplexity is never rotated out and trainer_state.json names it
-#                             (best_model_checkpoint). Trust-Align picks a checkpoint by hand from
-#                             the same curve; one rule for every version keeps them comparable.
-#                             (load_best_model_at_end would need full checkpoints: DeepSpeed does
-#                             not allow it with save_only_model.)
+#   eval / save every 20 steps, every checkpoint kept (about 16 GB each, 21 per version): the one
+#                             to evaluate is picked by generating on the validation split (plan doc,
+#                             step 14b), the same rule for every version. Trust-Align picks one by hand
+#                             from the validation curve; in our first run its minimum came at step 20,
+#                             still in the warmup, so the curve is logged but does not pick.
 #   gradient_accumulation_steps: set so that the batch is Trust-Align's 2 GPUs x 2 x 18 = 72
 
 # Model arguments
@@ -65,7 +64,6 @@ report_to: "none"
 save_strategy: "steps"
 save_steps: 20
 save_only_model: True
-save_total_limit: 4
 seed: 42
 metric_for_best_model: 'perplexity'
 greater_is_better: false
