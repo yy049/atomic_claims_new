@@ -14,7 +14,9 @@
 # (TRAIN_GPUS=4,5,6,7 with "evidence align": evidence on 4,5, align on 6,7). Without it, the
 # GPU_COUNT x <versions> GPUs with the most free memory are picked here at once, so two versions
 # never get the same GPUs (scripts/pick_gpus.sh). The other settings of train_sft.sh (MODEL,
-# DATA_ROOT, MODEL_ROOT, MIN_FREE_MIB, SMOKE, ...) are passed on from the environment.
+# DATA_ROOT, MODEL_ROOT, MIN_FREE_MIB, SMOKE, SEED, ...) are passed on from the environment.
+#   SEED=43 bash scripts/run_train.sh evidence align   # a second training run of each, into
+#                                                      # sft-<version>-seed43/ (see train_sft.sh)
 # PBS does not know about these runs and may still place other jobs on the same GPUs.
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid> (accelerate and its workers)
 
@@ -54,7 +56,8 @@ for VERSION in "$@"; do
     GPUS=$(cut -d, -f"$((i * GPU_COUNT + 1))-$(((i + 1) * GPU_COUNT))" <<< "$ALL")
     i=$((i + 1))
     NAME=$VERSION
-    if [ -n "${SMOKE:-}" ]; then NAME="smoke-$VERSION"; fi
+    if [ -n "${SEED:-}" ] && [ "$SEED" != 42 ]; then NAME="$VERSION-seed$SEED"; fi
+    if [ -n "${SMOKE:-}" ]; then NAME="smoke-$NAME"; fi
     OUT="logs/train-$NAME-$STAMP.out"
     echo "run on $(hostname) at $(date) without PBS (scripts/run_train.sh); environment: $ENV_BIN" > "$OUT"
     # setsid: a session of its own, so logging out does not stop it and kill -- -<pid> stops all of it

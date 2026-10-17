@@ -5,7 +5,8 @@
 
 `generate` runs every checkpoint of <models-root>/sft-<version>/ (checkpoint-<step>, from
 scripts/train_sft.sh) over the validation split <data-root>/<version>/sft/test.jsonl
-(scripts/export_training.py), one checkpoint at a time, each in a process of its own (vLLM does
+(scripts/export_training.py; a second training run of a version, <version>-seed<N> from SEED=<N>
+scripts/train_sft.sh, uses the version's split), one checkpoint at a time, each in a process of its own (vLLM does
 not give its GPU memory back), and writes <out-dir>/<version>/checkpoint-<step>.jsonl, one line
 per record (the output, the target answer, how generation ended), then checkpoint-<step>.json
 with the settings. The prompt is the record's user message in the checkpoint's own chat template
@@ -55,6 +56,7 @@ CLASSES = ("refuse", "marked", "answer")
 CLASS_NAMES = {"refuse": "拒答", "marked": "带标记作答", "answer": "作答"}
 _CHECKPOINT = re.compile(r"^checkpoint-(\d+)$")
 _DOCUMENT = re.compile(r"^Document \[(\d+)\]", re.M)
+_SEED_RUN = re.compile(r"-seed\d+$")       # sft-<version>-seed<N>: another training run of <version>
 
 
 def normalize_answer(text):
@@ -194,7 +196,7 @@ def generate(args, cfg):
     """Every checkpoint of every version not generated yet, each in a fresh process."""
     for version in args.versions:
         model_dir = os.path.join(args.models_root, f"sft-{version}")
-        data = os.path.join(args.data_root, version, "sft", "test.jsonl")
+        data = os.path.join(args.data_root, _SEED_RUN.sub("", version), "sft", "test.jsonl")
         for path, what in ((model_dir, "训练输出"), (data, "验证集")):
             if not os.path.exists(path):
                 print(f"{version}：{what} {path} 不存在。", file=sys.stderr)

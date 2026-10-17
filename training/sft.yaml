@@ -12,6 +12,8 @@
 #                             from the validation curve; in our first run its minimum came at step 20,
 #                             still in the warmup, so the curve is logged but does not pick.
 #   gradient_accumulation_steps: set so that the batch is Trust-Align's 2 GPUs x 2 x 18 = 72
+#   seed                      42, Trust-Align's, unless SEED is set: another seed (the data order) is a
+#                             second training run of the same version, for the training noise (plan doc §27)
 
 # Model arguments
 model_name_or_path: __MODEL__
@@ -64,6 +66,6 @@ report_to: "none"
 save_strategy: "steps"
 save_steps: 20
 save_only_model: True
-seed: 42
+seed: __SEED__
 metric_for_best_model: 'perplexity'
 greater_is_better: false

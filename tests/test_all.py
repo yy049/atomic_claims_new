@@ -3151,6 +3151,14 @@ class SelectCheckpointTest(unittest.TestCase):
                 code, text = self.run_script(*argv)
             self.assertEqual((code, call.call_count), (3, 1))       # stops at the first failure
             self.assertIn("checkpoint-40 生成失败", text)
+            # a second training run of a version (SEED=43 train_sft.sh) generates on the version's split
+            os.makedirs(os.path.join(models, "sft-evidence-seed43", "checkpoint-20"))
+            with mock.patch.object(select_checkpoint.subprocess, "call", return_value=0) as call:
+                code, text = self.run_script("generate", "evidence-seed43", "--models-root", models,
+                                             "--data-root", data, "--out-dir", out)
+            self.assertEqual(code, 0, text)
+            self.assertEqual(call.call_args.args[0][4:6], [os.path.join(data, "evidence", "sft", "test.jsonl"),
+                                                           os.path.join(out, "evidence-seed43", "checkpoint-20")])
 
     def test_one_checkpoint_is_generated_as_trust_eval_does_it(self):
         class Tokenizer:

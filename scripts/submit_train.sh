@@ -12,7 +12,7 @@
 # Settings from environment variables:
 #   QUEUE=gllgdx NODE=C3-H200 PPN=16 MEM=160GB WALLTIME=72:00:00 (02:00:00 with SMOKE)   AFTER=<id>
 #   TRUST_ALIGN / MODEL / DATA_ROOT / MODEL_ROOT / GPU_COUNT / PER_DEVICE / BATCH /
-#   TRAIN_GPUS / MIN_FREE_MIB / PORT / SMOKE are passed on to train_sft.sh
+#   TRAIN_GPUS / MIN_FREE_MIB / PORT / SMOKE / SEED are passed on to train_sft.sh
 # Two versions can train at once on one node when it has four free GPUs; give each its own
 # with TRAIN_GPUS, or start the second with AFTER=<first job>.
 # Job output: logs/train-<version>-<timestamp>.out (train-smoke-<version>-...)   Monitor: qstat -u $USER
@@ -25,7 +25,8 @@ NODE=${NODE:-C3-H200}
 PPN=${PPN:-16}
 MEM=${MEM:-160GB}
 NAME=$VERSION
-if [ -n "${SMOKE:-}" ]; then NAME="smoke-$VERSION"; fi
+if [ -n "${SEED:-}" ] && [ "$SEED" != 42 ]; then NAME="$VERSION-seed$SEED"; fi
+if [ -n "${SMOKE:-}" ]; then NAME="smoke-$NAME"; fi
 if [ -n "${SMOKE:-}" ]; then WALLTIME=${WALLTIME:-02:00:00}; else WALLTIME=${WALLTIME:-72:00:00}; fi
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,7 +44,7 @@ OUT="$REPO/logs/train-$NAME-$STAMP.out"
 
 {
     echo '#!/bin/bash'
-    for name in TRUST_ALIGN MODEL DATA_ROOT MODEL_ROOT GPU_COUNT PER_DEVICE BATCH TRAIN_GPUS MIN_FREE_MIB PORT SMOKE; do
+    for name in TRUST_ALIGN MODEL DATA_ROOT MODEL_ROOT GPU_COUNT PER_DEVICE BATCH TRAIN_GPUS MIN_FREE_MIB PORT SMOKE SEED; do
         if [ -n "${!name:-}" ]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
     done
     printf 'CONDA_ENV=%q\nENV_BIN=%q\nREPO=%q\n' "$CONDA_ENV" "${ENV_BIN:-}" "$REPO"

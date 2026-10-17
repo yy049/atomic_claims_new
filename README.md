@@ -409,6 +409,9 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在当前终端前�
   实测 12 分钟（其中每次评估约 1.5 分钟）。PBS 的默认时限是 2 小时，作业名和日志带 `smoke-`。每个检查点和最后的模型
   都是约 16 GB 的 bf16 权重，冒烟运行留下约 50 GB，正式训练每个版本约 350 GB（第 20、40……400 步和第 408 步共 21 个检查点，加最后的模型）。
   训练结束时打印各检查点的验证集困惑度和留下的检查点个数。
+- `SEED=43`：同一个版本换一个训练 seed（数据顺序）再训一次，估训练本身的噪声，写到 `outputs_models/sft-<版本>-seed43/`，
+  日志名也带 `-seed43`；不设或设 42 时和原来一样（Trust-Align 的 seed）。比如 `SEED=43 bash scripts/run_train.sh evidence align`。
+  挑检查点时版本名写 `evidence-seed43`，用的是 `evidence` 的验证集：`python scripts/select_checkpoint.py generate evidence-seed43`。
 - 用 conda 环境 `CONDA_ENV`（默认 `trust_align`，装法见下）跑，与提交时激活的是哪个环境无关；
   也可以用 `ENV_BIN=/path/to/env/bin` 指定。作业到了 GPU 节点上才找这个环境（`scripts/find_env.sh`：
   `conda env list`，再 `~/.conda/envs/`），找不到就停下：提交作业的 gatk1 上看不到 C3-H200 上的环境，
@@ -417,7 +420,7 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在当前终端前�
   `/data/t_2014041/models/Meta-Llama-3-8B-Instruct`；路径里必须有 `llama-3`，Trust-Align 的脚本按它选对话模板）、
   `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU，必须是 nvidia-smi
   列出的 `GPU_COUNT` 个不同编号，空闲显存不到 `MIN_FREE_MIB` 时提示；不指定就挑空闲显存最多的 `GPU_COUNT` 张，一样多时挑不忙的，每张至少 `MIN_FREE_MIB`，
-  默认 120,000 MiB：冒烟运行两张卡的峰值是 106,187 和 117,435 MiB）、`DATA_ROOT`、`MODEL_ROOT`、`SMOKE`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
+  默认 120,000 MiB：冒烟运行两张卡的峰值是 106,187 和 117,435 MiB）、`DATA_ROOT`、`MODEL_ROOT`、`SMOKE`、`SEED`；PBS 的 `QUEUE` / `NODE` / `PPN` / `MEM` / `WALLTIME` / `AFTER` 同 `submit_pbs.sh`。
 - 开跑前先确认 torch 在 `CUDA_VISIBLE_DEVICES=<选定的卡>` 下看得到 `GPU_COUNT` 张卡。看不到的话进程会落到 CPU 上，
   要等数据处理完、加载模型时才报 "Flash Attention 2 is not available on CPU"。
 - 我们的版本要求导出时 `targets.mark_answer_flips` 是 `false`（看 `export_stats.json`），否则不训。

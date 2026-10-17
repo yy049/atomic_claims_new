@@ -27,6 +27,9 @@
 #                                     at least MIN_FREE_MIB=120000; the less busy one on a tie). The
 #                                     smoke run peaked at 106,187 and 117,435 MiB (nvidia-smi).
 #   PORT                              accelerate's main process port (else a free one)
+#   SEED=42                           the training seed (Trust-Align's); another one (the data order)
+#                                     trains into <MODEL_ROOT>/sft-<version>-seed<SEED>/: a second run
+#                                     of the same version, for the training noise
 
 set -euo pipefail
 VERSION=${1:?usage: train_sft.sh <evidence|certain|follow|align>}
@@ -38,10 +41,14 @@ MODEL_ROOT=${MODEL_ROOT:-$REPO/outputs_models}
 GPU_COUNT=${GPU_COUNT:-2}
 PER_DEVICE=${PER_DEVICE:-2}
 BATCH=${BATCH:-72}
+SEED=${SEED:-42}
 source "$REPO/scripts/pick_gpus.sh"          # gpus_now, pick_gpus, MIN_FREE_MIB
 DATA="$DATA_ROOT/$VERSION/sft"
-OUT="$MODEL_ROOT/sft-$VERSION"
-if [ -n "${SMOKE:-}" ]; then OUT="$MODEL_ROOT/smoke-sft-$VERSION"; fi
+[[ "$SEED" =~ ^[0-9]+$ ]] || { echo "ERROR: SEED=$SEED is not a number"; exit 1; }
+RUN=$VERSION
+if [ "$SEED" != 42 ]; then RUN="$VERSION-seed$SEED"; fi
+OUT="$MODEL_ROOT/sft-$RUN"
+if [ -n "${SMOKE:-}" ]; then OUT="$MODEL_ROOT/smoke-sft-$RUN"; fi
 
 case "${MODEL,,}" in
     *llama-3*) ;;
@@ -121,7 +128,7 @@ if [ -n "${SMOKE:-}" ]; then rm -rf "$OUT"; fi       # only smoke runs write the
 mkdir -p "$OUT"
 sed -e "s|__MODEL__|$MODEL|" -e "s|__DATA__|$DATA|" -e "s|__OUTPUT__|$OUT|" \
     -e "s|__PER_DEVICE__|$PER_DEVICE|" -e "s|__ACCUMULATION__|$ACCUMULATION|" \
-    -e "s|__RUN_NAME__|llama3-8b-sft-$VERSION|" "$REPO/training/sft.yaml" > "$OUT/train_config.yaml"
+    -e "s|__SEED__|$SEED|" -e "s|__RUN_NAME__|llama3-8b-sft-$RUN|" "$REPO/training/sft.yaml" > "$OUT/train_config.yaml"
 sed -e "s|^num_processes: .*|num_processes: $GPU_COUNT|" \
     "$TRUST_ALIGN/trust_align/training_configs/deepspeed_zero3.yaml" > "$OUT/accelerate.yaml"
 if [ -n "${SMOKE:-}" ]; then
@@ -132,6 +139,7 @@ cp "$DATA_ROOT/$VERSION/export_stats.json" "$OUT/"
 {
     echo "version: $VERSION${SMOKE:+ (smoke run: 4 steps)}"
     echo "data: $DATA"
+    echo "seed: $SEED"
     echo "model: $MODEL"
     echo "gpus: $TRAIN_GPUS on $(hostname); batch $GPU_COUNT x $PER_DEVICE x $ACCUMULATION = $BATCH"
     echo "atomic_claims: $(git -C "$REPO" rev-parse HEAD 2> /dev/null || echo '?')"
