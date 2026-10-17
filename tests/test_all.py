@@ -3082,6 +3082,11 @@ class SelectCheckpointTest(unittest.TestCase):
         self.assertAlmostEqual(select_checkpoint.mean_f1([("a", "a"), ("b", "a")], ["a", "b"]), 1 / 3)
         self.assertEqual(select_checkpoint.smooth([1, 0, 1], 1), [0.5, 2 / 3, 0.5])
         self.assertEqual(select_checkpoint.pick([0.5, 0.7, 0.7]), 2)
+        # fuzzywuzzy itself where it is installed, as in the trust_eval environment
+        fuzz = types.SimpleNamespace(partial_ratio=lambda a, b: 86, SequenceMatcher=types.SimpleNamespace)
+        with mock.patch.object(select_checkpoint, "_fuzz", fuzz):
+            self.assertEqual(read("anything at all"), "refuse")
+            self.assertIn("fuzzywuzzy", select_checkpoint.matcher())
 
     def test_score_picks_the_best_smoothed_checkpoint_and_flags_an_early_one(self):
         r, m, a = self.REFUSAL, self.MARKED, self.ANSWER
@@ -3164,11 +3169,9 @@ class SelectCheckpointTest(unittest.TestCase):
                 self.outputs = [types.SimpleNamespace(text=text, finish_reason="stop", token_ids=[5, 6, 7])]
                 self.prompt_token_ids = [1, 1, 9]
 
-        class LLM:
+        class LLM:                  # nothing of vLLM's engine API is used: it changes between versions
             def __init__(self, path, **kwargs):
                 self.kwargs, self.prompts = kwargs, []
-                config = types.SimpleNamespace(hf_config=types.SimpleNamespace(eos_token_id=128009))
-                self.llm_engine = types.SimpleNamespace(get_model_config=lambda: config)
 
             def get_tokenizer(self):
                 return Tokenizer()
@@ -3192,8 +3195,11 @@ class SelectCheckpointTest(unittest.TestCase):
             data = os.path.join(root, "test.jsonl")
             with open(data, "w", encoding="utf-8") as f:
                 f.writelines(json.dumps(row) + "\n" for row in rows)
-            base = os.path.join(root, "checkpoint-40")
-            code, text = self.run_script("one", "/hpc/checkpoint-40", data, base, "--set", "select.max_length=50")
+            checkpoint, base = os.path.join(root, "sft", "checkpoint-40"), os.path.join(root, "checkpoint-40")
+            os.makedirs(checkpoint)
+            with open(os.path.join(checkpoint, "config.json"), "w") as f:
+                json.dump({"eos_token_id": 128009}, f)                 # the eos generation stops at
+            code, text = self.run_script("one", checkpoint, data, base, "--set", "select.max_length=50")
             self.assertEqual(code, 0, text)
             llm, prompts, params = fake.made[0]
             self.assertEqual(llm.kwargs["seed"], 42)

@@ -4,10 +4,13 @@
 # per version, with its output in logs/select-<version>-<timestamp>.out.
 #
 #   bash scripts/run_select.sh evidence align
-#   python scripts/select_checkpoint.py score evidence align     # afterwards (or meanwhile)
+#   python scripts/select_checkpoint.py score evidence align     # afterwards (or meanwhile), in
+#                                                                # trust_eval: fuzzywuzzy as Trust-Score
 #
-# The environment must have vLLM: CONDA_ENV (default data-labeling) or ENV_BIN=/path/to/env/bin,
-# found as scripts/find_env.sh finds it: nothing needs to be activated.
+# The environment must have vLLM: CONDA_ENV (default trust_eval, the environment Trust-Score's
+# evaluation runs in, with the vLLM it pins: 0.6.6.post1) or ENV_BIN=/path/to/env/bin, found as
+# scripts/find_env.sh finds it: nothing needs to be activated. Step 15 generates there too, so the
+# checkpoint is picked on what the same vLLM makes of the same kind of prompt.
 # GPUs: SELECT_GPUS=4,5 names one per version, in the order of the versions. Without it, the GPUs
 # with the most free memory, each with at least MIN_FREE_MIB free (default 80000: vLLM takes
 # select.gpu_memory_utilization = 0.5 of an H200), are picked here at once (scripts/pick_gpus.sh).
@@ -18,7 +21,7 @@ set -euo pipefail
 [ $# -ge 1 ] || { echo "usage: run_select.sh <evidence|align|...> [more versions]"; exit 1; }
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO"
-CONDA_ENV=${CONDA_ENV:-data-labeling}
+CONDA_ENV=${CONDA_ENV:-trust_eval}
 source scripts/find_env.sh
 "$ENV_BIN/python" -c "import vllm" 2> /dev/null \
     || { echo "ERROR: no vllm in $ENV_BIN on $(hostname) - set CONDA_ENV or ENV_BIN=/path/to/env/bin"; exit 1; }

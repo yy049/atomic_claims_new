@@ -468,6 +468,7 @@ echo "cd $PWD && bash scripts/check_train_env.sh --gpu" | \
 
 ```bash
 bash scripts/run_select.sh evidence align                   # 后台跑，一个版本一张卡
+conda activate trust_eval
 python scripts/select_checkpoint.py score evidence align    # 生成完以后挑；没跑完时先算已有的检查点
 ```
 
@@ -483,17 +484,22 @@ python scripts/select_checkpoint.py score evidence align    # 生成完以后挑
   - 输出去掉首尾空白和结尾的 "End."；
   - 超过 2,048 token 的提示词不生成，记为 `prompt_too_long`。
 - **认档次**（目标回答也这样认）：
-  - 拒答：按 Trust-Score 的规则，与 "I apologize, but I couldn't find an answer" 的 partial_ratio 大于 85；
+  - 拒答：按 Trust-Score 的规则，与 "I apologize, but I couldn't find an answer" 的 partial_ratio 大于 85。
+    装了 fuzzywuzzy 就用它自己的 partial_ratio，`trust_eval` 环境里有，又装了 python-Levenshtein，和 Trust-Score
+    用的是同一个函数；没装时用按它的算法重写的版本，在 85 附近可能差一分。所以正式的打分在超算的 `trust_eval` 环境里跑，
+    `selection.json` 里的 `matcher` 记了用的是哪个；
   - 其余的回答里有 "(uncertain)" 算带标记作答，没有就算作答。
 - **打分和挑选**：
   - 打分用各档 F1 的平均：evidence 三档，align 两档（align 的输出带标记也算作答）；
   - 每个检查点的分数和前后各一个检查点平均，取最高的，平分时取靠后的；
   - 选到第 100 步以前的，先拿来讨论。
 - **另记，不参与挑选**：带标记的比例、引用了提示词里没有的文档的条数、作答平均词数、被 300 token 截断的条数、验证集困惑度。
-- **结果**写到 `outputs_select/<版本>/selection.json`。打分不需要 GPU，把 `outputs_select/` 同步回来，本地也能跑。
+- **结果**写到 `outputs_select/<版本>/selection.json`。打分不需要 GPU，把 `outputs_select/` 同步回来，本地也能跑
+  （用的是重写的 partial_ratio）。
 - **设置和环境**：
   - 设置在 `configs/default.yaml` 的 `select` 一节；
-  - 环境用 `CONDA_ENV`（默认 `data-labeling`）或 `ENV_BIN` 指定，要装有 vLLM；
+  - 环境用 `CONDA_ENV`（默认 `trust_eval`）或 `ENV_BIN` 指定，要装有 vLLM。默认用 `trust_eval`，是因为它装的是
+    trust_eval 固定的 vLLM 0.6.6.post1，第 15 步也在这个环境里生成；`data-labeling` 的 vLLM 是 0.23.0，接口和采样都不一样；
   - 选卡：`SELECT_GPUS=4,6` 手动指定；不指定就挑空闲显存最多的卡，每张至少 `MIN_FREE_MIB`（默认 80,000 MiB）。
 
 ### 评测集

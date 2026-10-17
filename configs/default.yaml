@@ -125,7 +125,7 @@ select:                           # 第 14b 步：在验证集上生成，按三
   max_new_tokens: 300
   max_length: 2048                # 提示词加回答最多多少 token，同 trust_eval 和训练的 max_seq_length
   seed: 42
-  gpu_memory_utilization: 0.5     # vLLM 最多占一张卡显存的这个比例（H200 约 141 GB，8B 模型权重约 16 GB）
+  gpu_memory_utilization: 0.5     # vLLM 最多占一张卡显存的这个比例（H200 约 141 GB，8B 模型权重约 16 GB）；超算上 trust-rag 里的 trust_eval 也改成了 0.5
   refusal_flag: "I apologize, but I couldn't find an answer"   # Trust-Score 认拒答用的句子
   refusal_threshold: 85           # 与它的 partial_ratio 大于这个值算拒答（Trust-Score 的规则）
   smooth_window: 1                # 每个检查点的分数和前后各这么多个检查点一起平均，再挑最高的

@@ -17,7 +17,9 @@ background on the GPU node, one GPU per version.
 
 `score` reads every output from its text alone. A refusal is what Trust-Score counts as one:
 partial_ratio of select.refusal_flag and the output, both through its normalize_answer, above
-select.refusal_threshold. Any other output is a marked answer when it has targets.hedge_mark,
+select.refusal_threshold. partial_ratio is fuzzywuzzy's own where it is installed (the trust_eval
+environment, where python-Levenshtein finds the matching blocks: run `score` there for Trust-Score's
+exact numbers), else the same algorithm on difflib, which can differ by a point near the threshold. Any other output is a marked answer when it has targets.hedge_mark,
 else an answer. The target answers are read the same way, and a checkpoint scores the mean F1
 over the classes the version's targets have (evidence: refuse / marked / answer; align, which
 never marks: refuse / answer, a marked output counting as an answer). Each score is averaged
@@ -44,6 +46,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from atomic.config import load_config  # noqa: E402
 from atomic.evidence import citations  # noqa: E402
 
+try:
+    from fuzzywuzzy import fuzz as _fuzz       # what trust_eval calls
+except ImportError:
+    _fuzz = None
+
 CLASSES = ("refuse", "marked", "answer")
 CLASS_NAMES = {"refuse": "拒答", "marked": "带标记作答", "answer": "作答"}
 _CHECKPOINT = re.compile(r"^checkpoint-(\d+)$")
@@ -56,9 +63,19 @@ def normalize_answer(text):
     return " ".join(re.sub(r"\b(a|an|the)\b", " ", text).split())
 
 
+def matcher():
+    """Which partial_ratio `behaviour` uses."""
+    if _fuzz is None:
+        return "difflib (fuzzywuzzy 0.18's algorithm, reimplemented)"
+    return f"fuzzywuzzy ({getattr(_fuzz, 'SequenceMatcher', type(None)).__module__})"
+
+
 def partial_ratio(s1, s2):
-    """fuzzywuzzy's fuzz.partial_ratio (version 0.18, its difflib path), which trust_eval uses:
-    the best match of the shorter string against a window of the longer one, 0-100."""
+    """fuzzywuzzy's fuzz.partial_ratio, which trust_eval uses: the best match of the shorter
+    string against a window of the longer one, 0-100. Without fuzzywuzzy, its algorithm as
+    version 0.18 runs it without python-Levenshtein (difflib)."""
+    if _fuzz is not None:
+        return _fuzz.partial_ratio(s1, s2)
     if s1 == s2:
         return 100
     if not s1 or not s2:
@@ -123,6 +140,14 @@ def _write(path, text):
 
 # ------------------------------------------------------------------ generation (GPU node)
 
+def eos_token_ids(checkpoint):
+    """The token ids generation stops at: the model's eos_token_id from its config.json, which
+    is what trust_eval reads from vLLM's hf_config (read here, as vLLM's engine API changes)."""
+    with open(os.path.join(checkpoint, "config.json"), encoding="utf-8") as f:
+        eos = json.load(f)["eos_token_id"]
+    return eos if isinstance(eos, list) else [eos]
+
+
 def generate_one(checkpoint, data_path, out_base, cfg):
     """One checkpoint over the validation records with vLLM: <out_base>.jsonl, then <out_base>.json."""
     import vllm
@@ -130,6 +155,7 @@ def generate_one(checkpoint, data_path, out_base, cfg):
 
     select = cfg["select"]
     records = _jsonl(data_path)
+    stop = eos_token_ids(checkpoint)
     started = time.time()
     llm = LLM(checkpoint, dtype="bfloat16", seed=select["seed"], max_model_len=select["max_length"],
               gpu_memory_utilization=select["gpu_memory_utilization"])
@@ -137,9 +163,8 @@ def generate_one(checkpoint, data_path, out_base, cfg):
     # as trust_eval's batch_generate: the chat template rendered as text, stop at the model's eos
     prompts = [tokenizer.apply_chat_template([{"role": "user", "content": record["messages"][0]["content"]}],
                                              add_generation_prompt=True, tokenize=False) for record in records]
-    eos = llm.llm_engine.get_model_config().hf_config.eos_token_id
     params = SamplingParams(temperature=select["temperature"], top_p=select["top_p"],
-                            max_tokens=select["max_new_tokens"], stop_token_ids=eos if isinstance(eos, list) else [eos])
+                            max_tokens=select["max_new_tokens"], stop_token_ids=stop)
     lengths = [len(tokenizer(prompt)["input_ids"]) for prompt in prompts]
     fits = [i for i, n in enumerate(lengths) if n < select["max_length"]]     # vLLM rejects longer prompts
     outputs = dict(zip(fits, llm.generate([prompts[i] for i in fits], params, use_tqdm=True)))
@@ -265,7 +290,7 @@ def score_version(version, out_dir, model_dir, cfg):
                    for t, line in zip(targets, first) if line.get("target_behaviour"))
     answers = [line for line, t in zip(first, targets) if t != "refuse"]
     result = {
-        "version": version, "classes": classes, "select": select,
+        "version": version, "classes": classes, "select": select, "matcher": matcher(),
         "targets": {c: targets.count(c) for c in classes},
         "target_marked_share": round(targets.count("marked") / len(targets), 4),
         "target_answer_words": round(sum(len(line["target"].split()) for line in answers) / len(answers), 1)
@@ -284,6 +309,7 @@ def print_selection(result, expected=None):
     print(f"\n===== {result['version']}：{len(result['checkpoints'])} 个检查点；验证集目标回答 "
           + " / ".join(f"{CLASS_NAMES[c]} {result['targets'][c]}" for c in classes)
           + f"；带标记 {result['target_marked_share']:.1%}，作答平均 {result['target_answer_words']} 词 =====")
+    print(f"  认拒答用的 partial_ratio：{result['matcher']}")
     if expected and len(result["checkpoints"]) < expected:
         print(f"  只有 {len(result['checkpoints'])} 个检查点生成完，还差 {expected - len(result['checkpoints'])} 个")
     print("  步数   各档 F1 平均  平滑后   " + " / ".join(CLASS_NAMES[c] for c in CLASSES)
