@@ -461,6 +461,41 @@ echo "cd $PWD && bash scripts/check_train_env.sh --gpu" | \
 - 导出训练数据最好也在这个环境里跑：`save_to_disk` 写的格式随 datasets 版本变，高版本写的目录旧版可能读不了，
   检查脚本会报出来。
 
+### 挑检查点（第 14b 步）
+
+每个版本的 21 个检查点都在验证集（763 条，160 题）上生成回答，看三档行为学得像不像，按这个挑评测用的检查点
+（规则 2026-10-17 定，见计划文档第 25 节）。在 C3-H200 的 shell 里：
+
+```bash
+bash scripts/run_select.sh evidence align                   # 后台跑，一个版本一张卡
+python scripts/select_checkpoint.py score evidence align    # 生成完以后挑；没跑完时先算已有的检查点
+```
+
+- **生成**（`select_checkpoint.py generate`，由 `run_select.sh` 在后台调用）：
+  - 读 `outputs_train/<版本>/sft/test.jsonl` 和 `outputs_models/sft-<版本>/checkpoint-*`；
+  - 每个检查点单独开一个进程跑 vLLM（vLLM 不归还显存）；
+  - 结果写到 `outputs_select/<版本>/checkpoint-<步数>.jsonl`：每条记录的输出、目标回答、生成怎么结束的；
+  - 同名的 `.json` 记设置、用时、vLLM 版本和第一条提示词；
+  - 已有 `.json` 的检查点跳过，中途停了重跑同一条命令就行。
+- **和 Trust-Score 评测一样地生成**，照 trust_eval 的 `batch_generate` 做：
+  - 提示词是记录里的用户消息，套上检查点自带的对话模板（训练时 Trust-Align 设的 Llama-3 模板），以文本交给 vLLM；
+  - 解码：temperature 0.5、top_p 0.95、最多 300 个新 token、seed 42，遇到模型的 eos 就停；
+  - 输出去掉首尾空白和结尾的 "End."；
+  - 超过 2,048 token 的提示词不生成，记为 `prompt_too_long`。
+- **认档次**（目标回答也这样认）：
+  - 拒答：按 Trust-Score 的规则，与 "I apologize, but I couldn't find an answer" 的 partial_ratio 大于 85；
+  - 其余的回答里有 "(uncertain)" 算带标记作答，没有就算作答。
+- **打分和挑选**：
+  - 打分用各档 F1 的平均：evidence 三档，align 两档（align 的输出带标记也算作答）；
+  - 每个检查点的分数和前后各一个检查点平均，取最高的，平分时取靠后的；
+  - 选到第 100 步以前的，先拿来讨论。
+- **另记，不参与挑选**：带标记的比例、引用了提示词里没有的文档的条数、作答平均词数、被 300 token 截断的条数、验证集困惑度。
+- **结果**写到 `outputs_select/<版本>/selection.json`。打分不需要 GPU，把 `outputs_select/` 同步回来，本地也能跑。
+- **设置和环境**：
+  - 设置在 `configs/default.yaml` 的 `select` 一节；
+  - 环境用 `CONDA_ENV`（默认 `data-labeling`）或 `ENV_BIN` 指定，要装有 vLLM；
+  - 选卡：`SELECT_GPUS=4,6` 手动指定；不指定就挑空闲显存最多的卡，每张至少 `MIN_FREE_MIB`（默认 80,000 MiB）。
+
 ### 评测集
 
 Trust-Score 的四个评测文件也按训练侧的做法过三关，得到每道评测题前 5 篇文档"能回答的内容"，

@@ -8,6 +8,7 @@ import io
 import os
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -30,6 +31,7 @@ import inspect_prompts  # noqa: E402
 import export_csv  # noqa: E402
 import export_annotation  # noqa: E402
 import export_training  # noqa: E402
+import select_checkpoint  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -3041,6 +3043,172 @@ class ExportTrainingTest(unittest.TestCase):
             code, text = self.run_script(root, "--rules", "evidence", "--force")
             self.assertEqual(code, 1)
             self.assertIn("--targets --render", text)
+
+
+class SelectCheckpointTest(unittest.TestCase):
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+    MARKED, ANSWER = "Paris is in France [1]. (uncertain)", "Paris is in France [1]."
+
+    def run_script(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = select_checkpoint.main(list(argv))
+        return code, out.getvalue() + err.getvalue()
+
+    @staticmethod
+    def write_generations(folder, step, targets, outputs, cut=()):
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f"checkpoint-{step}.jsonl"), "w", encoding="utf-8") as f:
+            for n, (target, output) in enumerate(zip(targets, outputs)):
+                f.write(json.dumps({"id": f"r{n}", "dataset": "asqa" if n else "eli5", "target": target,
+                                    "target_behaviour": "refuse" if target.startswith("I apologize") else "answer",
+                                    "ndocs": 5, "output": output,
+                                    "finish_reason": "length" if n in cut else "stop"}) + "\n")
+        with open(os.path.join(folder, f"checkpoint-{step}.json"), "w", encoding="utf-8") as f:
+            json.dump({"checkpoint": f"/hpc/sft/checkpoint-{step}", "bos_tokens_at_start": 2}, f)
+
+    def test_responses_are_read_as_trust_score_reads_refusals(self):
+        cfg = load_config()
+        self.assertEqual(select_checkpoint.partial_ratio("abc", "xxabcxx"), 100)
+        self.assertEqual(select_checkpoint.partial_ratio("", "abc"), 0)
+        self.assertEqual(select_checkpoint.normalize_answer("The answer, isn't it?"), "answer isnt it")
+        read = lambda text: select_checkpoint.behaviour(text, cfg)
+        self.assertEqual(read(self.REFUSAL), "refuse")
+        self.assertEqual(read(self.REFUSAL + " No answer was found in the search results for: Who?"), "refuse")
+        self.assertEqual(read("I apologize, but I could not find an answer to your question."), "refuse")
+        self.assertEqual(read(self.MARKED), "marked")
+        self.assertEqual(read(self.ANSWER + " No answer was found in the search results for: When?"), "answer")
+        self.assertEqual(read("I found the answer: Paris [1]."), "answer")
+        # the mean F1 over the classes, the smoothing and the later checkpoint on a tie
+        self.assertAlmostEqual(select_checkpoint.mean_f1([("a", "a"), ("b", "a")], ["a", "b"]), 1 / 3)
+        self.assertEqual(select_checkpoint.smooth([1, 0, 1], 1), [0.5, 2 / 3, 0.5])
+        self.assertEqual(select_checkpoint.pick([0.5, 0.7, 0.7]), 2)
+
+    def test_score_picks_the_best_smoothed_checkpoint_and_flags_an_early_one(self):
+        r, m, a = self.REFUSAL, self.MARKED, self.ANSWER
+        with tempfile.TemporaryDirectory() as root:
+            out, models = os.path.join(root, "select"), os.path.join(root, "models")
+            folder = os.path.join(out, "evidence")
+            # mean F1 by step: 20 -> 1/6, 40 -> 1, 60 -> 5/9, 80 -> 1
+            for step, outputs in ((20, [a, a, a]), (40, [r, m, "Paris is in France [7]."]), (60, [r, a, a]),
+                                  (80, [r, m, a])):
+                self.write_generations(folder, step, [r, m, a], outputs, cut=(2,) if step == 80 else ())
+            os.makedirs(os.path.join(models, "sft-evidence"))
+            with open(os.path.join(models, "sft-evidence", "trainer_state.json"), "w") as f:
+                json.dump({"global_step": 80, "log_history": [{"step": s, "eval_perplexity": 2 + s / 100}
+                                                               for s in (20, 40, 60)] + [{"step": 80, "loss": 0.1}]}, f)
+            with open(os.path.join(models, "sft-evidence", "eval_results.json"), "w") as f:
+                json.dump({"eval_perplexity": 2.5}, f)
+            self.write_generations(os.path.join(out, "align"), 20, [r, a, a], [r, m, a])
+            code, text = self.run_script("score", "evidence", "align", "--out-dir", out, "--models-root", models)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(folder, "selection.json"), encoding="utf-8") as f:
+                result = json.load(f)
+            self.assertEqual(result["classes"], ["refuse", "marked", "answer"])
+            self.assertEqual(result["targets"], {"refuse": 1, "marked": 1, "answer": 1})
+            rows = {row["step"]: row for row in result["checkpoints"]}
+            self.assertEqual([rows[s]["score"] for s in (20, 40, 60, 80)], [round(1 / 6, 4), 1.0, round(5 / 9, 4), 1.0])
+            # smoothed with one neighbour each side, 60 comes out best though 40 and 80 score higher alone
+            self.assertEqual(result["picked"]["step"], 60)
+            self.assertEqual(result["picked"]["checkpoint"], "/hpc/sft/checkpoint-60")
+            self.assertTrue(result["picked"]["before_earliest_step"])
+            self.assertEqual((rows[40]["bad_citations"], rows[80]["cut_off"], rows[80]["perplexity"]), (1, 1, 2.5))
+            self.assertEqual(rows[60]["perplexity"], 2.6)
+            self.assertIn("选中 checkpoint-60", text)
+            self.assertIn("先拿来讨论", text)
+            self.assertIn("2 个 <|begin_of_text|>", text)
+            # the control group never marks: two classes, and a marked output counts as an answer
+            with open(os.path.join(out, "align", "selection.json"), encoding="utf-8") as f:
+                align = json.load(f)
+            self.assertEqual((align["classes"], align["checkpoints"][0]["score"]), (["refuse", "answer"], 1.0))
+
+    def test_generate_runs_every_missing_checkpoint_in_a_process_of_its_own(self):
+        with tempfile.TemporaryDirectory() as root:
+            models, data, out = (os.path.join(root, name) for name in ("models", "train", "select"))
+            for step in (20, 40, 100):
+                os.makedirs(os.path.join(models, "sft-evidence", f"checkpoint-{step}"))
+            os.makedirs(os.path.join(data, "evidence", "sft"))
+            open(os.path.join(data, "evidence", "sft", "test.jsonl"), "w").close()
+            self.write_generations(os.path.join(out, "evidence"), 20, [], [])
+            argv = ["generate", "evidence", "--models-root", models, "--data-root", data, "--out-dir", out,
+                    "--set", "select.seed=7"]
+            with mock.patch.object(select_checkpoint.subprocess, "call", return_value=0) as call:
+                code, text = self.run_script(*argv)
+            self.assertEqual(code, 0, text)
+            self.assertIn("3 个检查点，已生成 1 个，这次跑 2 个", text)
+            commands = [c.args[0] for c in call.call_args_list]
+            self.assertEqual([c[3] for c in commands], [os.path.join(models, "sft-evidence", f"checkpoint-{s}")
+                                                        for s in (40, 100)])       # by step, not by name
+            self.assertEqual(commands[0][2], "one")
+            self.assertEqual(commands[0][4:6], [os.path.join(data, "evidence", "sft", "test.jsonl"),
+                                                os.path.join(out, "evidence", "checkpoint-40")])
+            self.assertIn("--set=select.seed=7", commands[0])
+            with mock.patch.object(select_checkpoint.subprocess, "call", return_value=3) as call:
+                code, text = self.run_script(*argv)
+            self.assertEqual((code, call.call_count), (3, 1))       # stops at the first failure
+            self.assertIn("checkpoint-40 生成失败", text)
+
+    def test_one_checkpoint_is_generated_as_trust_eval_does_it(self):
+        class Tokenizer:
+            bos_token_id = 1
+
+            def apply_chat_template(self, messages, add_generation_prompt, tokenize):
+                assert add_generation_prompt and not tokenize and messages[0]["role"] == "user"
+                return ("<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\n" + messages[0]["content"].strip()
+                        + "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n")
+
+            def __call__(self, text):
+                return {"input_ids": [1] + text.split()}
+
+        class Output:
+            def __init__(self, text):
+                self.outputs = [types.SimpleNamespace(text=text, finish_reason="stop", token_ids=[5, 6, 7])]
+                self.prompt_token_ids = [1, 1, 9]
+
+        class LLM:
+            def __init__(self, path, **kwargs):
+                self.kwargs, self.prompts = kwargs, []
+                config = types.SimpleNamespace(hf_config=types.SimpleNamespace(eos_token_id=128009))
+                self.llm_engine = types.SimpleNamespace(get_model_config=lambda: config)
+
+            def get_tokenizer(self):
+                return Tokenizer()
+
+            def generate(self, prompts, params, use_tqdm):
+                fake.made.append((self, prompts, params))
+                return [Output(" Paris [1]. End.") for _ in prompts]
+
+        class SamplingParams:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+
+        fake = types.SimpleNamespace(LLM=LLM, SamplingParams=SamplingParams, __version__="0.6.6", made=[])
+        docs = "Document [1](Title: A): one\nDocument [2](Title: B): two"
+        rows = [{"id": "r0", "dataset": "asqa", "question": "Q?", "behaviour": "answer",
+                 "messages": [{"role": "user", "content": f"  Answer it.\n\nQuestion: Q?\n\n{docs}\n\nAnswer:"},
+                              {"role": "assistant", "content": self.ANSWER}]},
+                {"id": "r1", "dataset": "eli5", "question": "Long?", "behaviour": "refuse",
+                 "messages": [{"role": "user", "content": "word " * 60}, {"role": "assistant", "content": self.REFUSAL}]}]
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(sys.modules, {"vllm": fake}):
+            data = os.path.join(root, "test.jsonl")
+            with open(data, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            base = os.path.join(root, "checkpoint-40")
+            code, text = self.run_script("one", "/hpc/checkpoint-40", data, base, "--set", "select.max_length=50")
+            self.assertEqual(code, 0, text)
+            llm, prompts, params = fake.made[0]
+            self.assertEqual(llm.kwargs["seed"], 42)
+            self.assertEqual((params.temperature, params.top_p, params.max_tokens, params.stop_token_ids),
+                             (0.5, 0.95, 300, [128009]))
+            self.assertEqual(len(prompts), 1)                       # the 61-token prompt does not fit in 50
+            self.assertTrue(prompts[0].startswith("<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nAnswer it."))
+            lines = select_checkpoint._jsonl(base + ".jsonl")
+            self.assertEqual(lines[0]["output"], "Paris [1]. ")      # stripped, "End." cut as trust_eval does
+            self.assertEqual((lines[0]["ndocs"], lines[0]["target"], lines[0]["output_tokens"]), (2, self.ANSWER, 3))
+            self.assertEqual((lines[1]["output"], lines[1]["finish_reason"]), ("", "prompt_too_long"))
+            with open(base + ".json", encoding="utf-8") as f:
+                info = json.load(f)
+            self.assertEqual((info["too_long"], info["bos_tokens_at_start"], info["vllm"]), (1, 2, "0.6.6"))
+            self.assertFalse(os.path.exists(base + ".jsonl.tmp"))
 
 
 if __name__ == "__main__":

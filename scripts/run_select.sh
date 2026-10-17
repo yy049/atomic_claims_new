@@ -1,0 +1,54 @@
+#!/bin/bash
+# Step 14b on the GPU node (C3-H200) without PBS: scripts/select_checkpoint.py generate for every
+# version in the background, detached from the terminal (it goes on after you log out), one GPU
+# per version, with its output in logs/select-<version>-<timestamp>.out.
+#
+#   bash scripts/run_select.sh evidence align
+#   python scripts/select_checkpoint.py score evidence align     # afterwards (or meanwhile)
+#
+# The environment must have vLLM: CONDA_ENV (default data-labeling) or ENV_BIN=/path/to/env/bin,
+# found as scripts/find_env.sh finds it: nothing needs to be activated.
+# GPUs: SELECT_GPUS=4,5 names one per version, in the order of the versions. Without it, the GPUs
+# with the most free memory, each with at least MIN_FREE_MIB free (default 80000: vLLM takes
+# select.gpu_memory_utilization = 0.5 of an H200), are picked here at once (scripts/pick_gpus.sh).
+# A run stopped half-way goes on where it left off: generated checkpoints are skipped.
+# Follow a run: tail -f <its output>   Stop it: kill -- -<pid>
+
+set -euo pipefail
+[ $# -ge 1 ] || { echo "usage: run_select.sh <evidence|align|...> [more versions]"; exit 1; }
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+cd "$REPO"
+CONDA_ENV=${CONDA_ENV:-data-labeling}
+source scripts/find_env.sh
+"$ENV_BIN/python" -c "import vllm" 2> /dev/null \
+    || { echo "ERROR: no vllm in $ENV_BIN on $(hostname) - set CONDA_ENV or ENV_BIN=/path/to/env/bin"; exit 1; }
+export PATH="$ENV_BIN:$PATH"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export CUDA_DEVICE_ORDER=PCI_BUS_ID              # make CUDA indices match nvidia-smi
+MIN_FREE_MIB=${MIN_FREE_MIB:-80000}
+source scripts/pick_gpus.sh
+if [ -n "${SELECT_GPUS:-}" ]; then
+    GPUS=$(tr -d ' ' <<< "$SELECT_GPUS")
+else
+    GPUS=$(gpus_now | pick_gpus "$#")
+fi
+if [ "$(tr ',' '\n' <<< "$GPUS" | grep -c .)" -ne "$#" ]; then
+    echo "ERROR: need $# GPUs with $MIN_FREE_MIB MiB free, one for each of: $*; got '$GPUS'"
+    nvidia-smi
+    exit 1
+fi
+
+mkdir -p logs
+STAMP=$(date +%Y%m%d-%H%M%S)
+i=0
+for VERSION in "$@"; do
+    i=$((i + 1))
+    GPU=$(cut -d, -f"$i" <<< "$GPUS")
+    OUT="logs/select-$VERSION-$STAMP.out"
+    echo "run on $(hostname) at $(date), GPU $GPU, environment $ENV_BIN," \
+         "atomic_claims $(git rev-parse --short HEAD 2> /dev/null || echo '?')" > "$OUT"
+    # setsid: a session of its own, so logging out does not stop it and kill -- -<pid> stops all of it
+    CUDA_VISIBLE_DEVICES=$GPU setsid python scripts/select_checkpoint.py generate "$VERSION" >> "$OUT" 2>&1 < /dev/null &
+    echo "$VERSION: pid $!, GPU $GPU, output $OUT"
+done
+echo "follow: tail -f logs/select-*-$STAMP.out"
