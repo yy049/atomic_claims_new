@@ -2818,13 +2818,15 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertIn("两边都作答的记录", text)
 
     def test_task_five_draws_disagreements_with_trust_score_and_scores_who_is_right(self):
-        quotas = {"asqa": {"ours_answer": 2, "ours_refuse": 2}, "expertqa": {"ours_answer": 1, "ours_refuse": 1}}
+        quotas = {"asqa": {"ours_answer": 2, "ours_refuse": 2}, "eli5": {"ours_answer": 1, "ours_refuse": 1},
+                  "expertqa": {"ours_answer": 1, "ours_refuse": 1}}
         cases = [   # number, dataset, our labels, Trust-Score answerable, claims cut at max_claims
             (1, "asqa", ["1"], False, 0), (2, "asqa", ["4"], False, 0), (3, "asqa", ["1"], False, 0),
             (4, "asqa", ["insufficient"], True, 0), (5, "asqa", ["2"], True, 0),
             (6, "asqa", ["1"], True, 0), (7, "asqa", ["insufficient"], False, 0),
             (8, "asqa", ["insufficient"], True, 3),                 # not every claim labelled: left out
-            (9, "expertqa", ["4"], False, 0), (10, "expertqa", ["insufficient"], False, 0)]
+            (9, "expertqa", ["4"], False, 0), (10, "expertqa", ["insufficient"], False, 0),
+            (11, "eli5", ["1"], False, 0), (12, "eli5", ["insufficient"], True, 0)]
         with tempfile.TemporaryDirectory() as root:
             run, sheets = os.path.join(root, "run"), os.path.join(root, "sheets")
             records = []
@@ -2843,6 +2845,8 @@ class ExportAnnotationTest(unittest.TestCase):
                 self.assertEqual(self.run_script(run, "--eval", "--out-dir", sheets)[0], 1)   # not overwritten
                 rows = self.read_sheet(os.path.join(sheets, "eval.csv"))
                 second = self.read_sheet(os.path.join(sheets, "second", "eval.csv"))
+                apart = self.read_sheet(os.path.join(sheets, "eval_expertqa.csv"))
+                second_apart = self.read_sheet(os.path.join(sheets, "second", "eval_expertqa.csv"))
                 with open(os.path.join(sheets, "eval_key.jsonl"), encoding="utf-8") as f:
                     key = {entry["row"]: entry for entry in map(json.loads, f)}
                 with open(os.path.join(sheets, "eval_sampling.json"), encoding="utf-8") as f:
@@ -2850,36 +2854,48 @@ class ExportAnnotationTest(unittest.TestCase):
                 # nothing either side concluded is in the sheet
                 self.assertEqual(list(rows[0])[:5], ["编号", "问题", export_annotation.ANSWERABLE,
                                                      export_annotation.DOCS, "备注"])
-                self.assertEqual(len(rows), 5)
-                self.assertTrue(all(row[export_annotation.ANSWERABLE] == "" for row in rows))
+                self.assertTrue(all(row[export_annotation.ANSWERABLE] == "" for row in rows + apart))
                 self.assertEqual(collections.Counter((e["dataset"], e["stratum"]) for e in key.values()),
-                                 {("asqa", "ours_answer"): 2, ("asqa", "ours_refuse"): 2, ("expertqa", "ours_answer"): 1})
+                                 {("asqa", "ours_answer"): 2, ("asqa", "ours_refuse"): 2, ("eli5", "ours_answer"): 1,
+                                  ("eli5", "ours_refuse"): 1, ("expertqa", "ours_answer"): 1})
+                # ExpertQA has a sheet of its own, with row ids of its own
+                self.assertEqual({key[row["编号"]]["dataset"] for row in rows}, {"asqa", "eli5"})
+                self.assertEqual(len(rows), 6)
+                self.assertEqual([row["编号"] for row in apart], ["ex-001"])
+                self.assertEqual(key["ex-001"]["dataset"], "expertqa")
                 self.assertNotIn("trust_score/asqa/8", {e["id"] for e in key.values()})
                 self.assertEqual(sampling["strata"]["asqa"], {
                     "ours_answer": {"population": 3, "sample": 2}, "ours_refuse": {"population": 2, "sample": 2},
                     "both_answer": {"population": 1, "sample": 0}, "both_refuse": {"population": 1, "sample": 0}})
                 self.assertEqual(sampling["excluded"], {"asqa": 1})
-                # the second annotator gets one question of every cell, with the same row ids
+                self.assertEqual(sampling["sheets"], {"in_domain": {"questions": 6, "second": 3},
+                                                      "expertqa": {"questions": 1, "second": 1}})
+                # the second annotator gets 3 of eval.csv, spread over the cells, and all of
+                # eval_expertqa.csv, with the same row ids
                 self.assertEqual(sorted((key[row["编号"]]["dataset"], key[row["编号"]]["stratum"]) for row in second),
-                                 [("asqa", "ours_answer"), ("asqa", "ours_refuse"), ("expertqa", "ours_answer")])
-                self.assertEqual({row["编号"] for row in second}, {row for row, e in key.items() if e["second"]})
+                                 [("asqa", "ours_answer"), ("asqa", "ours_refuse"), ("eli5", "ours_answer")])
+                self.assertEqual([row["编号"] for row in second_apart], ["ex-001"])
+                self.assertEqual({row["编号"] for row in second + second_apart},
+                                 {row for row, e in key.items() if e["second"]})
                 self.assertEqual(self.run_script("--score", sheets)[0], 1)          # nothing filled in yet
 
-                # the annotator: the documents answer every question we answer (one only in part),
-                # and one of the two we refuse; the second annotator differs on that one
-                refused = sorted(row for row, e in key.items() if e["stratum"] == "ours_refuse")
+                # the annotator: the documents answer every question we answer (ExpertQA's only in
+                # part), one of the two ASQA questions we refuse and the ELI5 one; the second
+                # annotator differs on the ASQA refusal
+                refused = sorted(row for row, e in key.items() if e["stratum"] == "ours_refuse" and e["dataset"] == "asqa")
                 for row in rows:
-                    entry = key[row["编号"]]
-                    row[export_annotation.ANSWERABLE] = ("部分" if entry["dataset"] == "expertqa" else
-                                                         "不能" if row["编号"] == refused[0] else "能")
+                    row[export_annotation.ANSWERABLE] = "不能" if row["编号"] == refused[0] else "能"
                     row["备注"] = "边界" if row["编号"] == refused[1] else ""
+                apart[0][export_annotation.ANSWERABLE] = second_apart[0][export_annotation.ANSWERABLE] = "部分"
                 self.save_sheet(os.path.join(sheets, "eval.csv"), rows)
+                self.save_sheet(os.path.join(sheets, "eval_expertqa.csv"), apart)
                 first = {row["编号"]: row[export_annotation.ANSWERABLE] for row in rows}
                 for row in second:
                     flip = key[row["编号"]]["stratum"] == "ours_refuse"
                     row[export_annotation.ANSWERABLE] = ({"能": "不能", "不能": "能"}[first[row["编号"]]] if flip
                                                          else first[row["编号"]])
                 self.save_sheet(os.path.join(sheets, "second", "eval.csv"), second)
+                self.save_sheet(os.path.join(sheets, "second", "eval_expertqa.csv"), second_apart)
                 code, text = self.run_script("--score", sheets)
                 self.assertEqual(code, 0, text)
             with open(os.path.join(sheets, "eval_score.json"), encoding="utf-8") as f:
@@ -2898,12 +2914,21 @@ class ExportAnnotationTest(unittest.TestCase):
             # ExpertQA: the cell we refuse is empty, so only half its two questions disagree
             expertqa = report["expertqa"]["weighted"]
             self.assertEqual((expertqa["ours_right"], expertqa["ours_minus_trust_score"]), (1.0, 0.5))
-            self.assertEqual(report["all"]["weighted"]["questions"], 9)
-            self.assertEqual(report["all"]["weighted"]["ours_minus_trust_score"], round(4 / 9, 4))
-            # the two annotators differ only on whether the documents answer the one refusal
+            # eval.csv at once, ExpertQA not in it: the annotator sides with us on 4 of ASQA's 5
+            # weighted disagreements and 1 of ELI5's 2, over 7 + 2 questions
+            in_domain = report["in_domain"]["weighted"]
+            self.assertEqual((in_domain["annotated"], in_domain["questions"]), (6, 9))
+            self.assertEqual((in_domain["ours_right"], in_domain["ours_minus_trust_score"]),
+                             (round(5 / 7, 4), round(3 / 9, 4)))
+            self.assertNotIn("all", report)
+            # the two annotators, per sheet: they differ only on whether the documents answer
+            # the ASQA refusal
             pair = report["inter_annotator"]
-            self.assertEqual((pair["answerable"]["n"], pair["answerable"]["agree"]), (3, round(2 / 3, 4)))
+            self.assertEqual((pair["in_domain"]["answerable"]["n"], pair["in_domain"]["answerable"]["agree"]),
+                             (3, round(2 / 3, 4)))
+            self.assertEqual((pair["expertqa"]["answerable"]["n"], pair["expertqa"]["answerable"]["agree"]), (1, 1.0))
             self.assertIn("分歧题里人工站在我们这边", text)
+            self.assertIn("ASQA、ELI5、QAMPARI 合计", text)
             self.assertIn("两位标注者", text)
 
 

@@ -564,20 +564,24 @@ python scripts/export_annotation.py --score annotation/compare_full
 标注任务五（评测题的可回答性，第 13c 步）：
 
 ```bash
-python scripts/export_annotation.py outputs_label_eval --eval --second 30 --out-dir annotation/eval_records
+python scripts/export_annotation.py outputs_label_eval --eval --second 23 --out-dir annotation/eval_records
 python scripts/export_annotation.py --score annotation/eval_records
 ```
 
 - **表格**：一题一行，只有问题和文档。标注者判"文档能否回答"，标准和任务三相同。
+  ASQA、ELI5、QAMPARI 的题在 `eval.csv`（编号 `ev-`）；ExpertQA 不在任何训练集里，单独放在
+  `eval_expertqa.csv`（编号 `ex-`），在 `eval.csv` 之后标（`EVAL_SHEETS`）。
 - **抽哪些题**：在评测侧的标注（`atomic.label --eval`）上，只抽我们的可答性和 Trust-Score 的判得不一样的题，
   也就是"我们答、Trust-Score 判不可答"和"我们拒、Trust-Score 判可答"两格。每格的题数见 `EVAL_QUOTAS`。
   两边一致的题对错也一致，不用抽。陈述超过 `labeling.max_claims`、没标全的题不抽。
-- **`--second N`**：按各格的题数比例抽 N 题，放到 `second/` 给第二个人独立重标。
+- **`--second N`**：从 `eval.csv` 按各格的题数比例抽 N 题，连同 `eval_expertqa.csv` 的全部题，
+  放到 `second/` 给第二个人独立重标，编号和主表相同。
 - **评分报这几项**：
   - 每格的"能答"比例；
   - 每个数据集的分歧题里，人工站在我们这边的比例（按两格的题数加权）；
   - 全部评测题上，我们的可答性比 Trust-Score 的与人工一致的比例多几个点。两项都带分层重抽样的 95% 区间；
-  - 有第二人的表时，加报两人的一致率和 κ。
+  - 后两项另报 ASQA、ELI5、QAMPARI 的合计；ExpertQA 只单独报，不并进合计；
+  - 有第二人的表时，加报两人的一致率和 κ，两张表分开算。
 
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 

@@ -52,18 +52,20 @@ and per dataset, weighted by the size of the cells, how often each answer-or-ref
 (the dataset's, and targets.when_dataset_refuses evidence / certain / follow) agrees with
 the annotator, and by how much the evidence rule beats each other one, with 95% intervals.
 
-    python scripts/export_annotation.py outputs_label_eval --eval --second 30 --out-dir annotation/eval_records
+    python scripts/export_annotation.py outputs_label_eval --eval --second 23 --out-dir annotation/eval_records
 
 --eval (task five) works on a run over the Trust-Score evaluation sets (atomic.label --eval)
-and writes eval.csv, one row per question: the question and its documents. Only the
-questions on which our answerability (answer or partial vs refuse) and Trust-Score's
-disagree are drawn, per dataset and cell (EVAL_QUOTAS); where the two agree they are right
-or wrong together. Questions whose claims were cut at labeling.max_claims are left out.
-The annotator fills in 文档能否回答 as in task three. --second N copies N of the rows, spread
-over the cells, into second/ for a second annotator. --score reports every cell, and per
-dataset, weighted by the cells, how often the annotator sides with us on the disagreements
-and by how many points our answerability agrees with the annotator more often than
-Trust-Score's over all the questions, with 95% intervals.
+and writes one row per question: the question and its documents. ASQA, ELI5 and QAMPARI go
+to eval.csv, ExpertQA, which no training set covers, to eval_expertqa.csv (EVAL_SHEETS).
+Only the questions on which our answerability (answer or partial vs refuse) and
+Trust-Score's disagree are drawn, per dataset and cell (EVAL_QUOTAS); where the two agree
+they are right or wrong together. Questions whose claims were cut at labeling.max_claims are
+left out. The annotator fills in 文档能否回答 as in task three. --second N copies N of the
+rows of eval.csv, spread over the cells, and all of eval_expertqa.csv into second/ for a
+second annotator. --score reports every cell, and per dataset and for eval.csv as a whole,
+weighted by the cells, how often the annotator sides with us on the disagreements and by how
+many points our answerability agrees with the annotator more often than Trust-Score's over
+all the questions, with 95% intervals; the two annotators are compared per sheet.
 
     python scripts/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5
     python scripts/export_annotation.py --score annotation/readings_v5
@@ -175,9 +177,15 @@ SIDE_NAMES = {"ours": "我们", "dataset": "数据集正例"}
 # Task five: questions of the evaluation sets on which our answerability and Trust-Score's
 # disagree. QAMPARI has 7 questions we refuse and Trust-Score counts answerable (and whose
 # claims are all labelled), so that cell is drawn whole.
-EVAL_SHEET, EVAL_KEY, EVAL_SAMPLING = "eval.csv", "eval_key.jsonl", "eval_sampling.json"
+EVAL_KEY, EVAL_SAMPLING = "eval_key.jsonl", "eval_sampling.json"
 EVAL_QUOTAS = {dataset: {"ours_answer": 20, "ours_refuse": 10} for dataset in ("asqa", "eli5", "expertqa", "qampari")}
 EVAL_CELLS = ("ours_answer", "ours_refuse", "both_answer", "both_refuse")
+# ExpertQA is in none of the training sets: it gets a sheet of its own, labelled after the
+# other one and scored apart, and the second annotator labels all of it.
+EVAL_SHEETS = {
+    "in_domain": {"file": "eval.csv", "prefix": "ev", "datasets": ("asqa", "eli5", "qampari"),
+                  "title": "ASQA、ELI5、QAMPARI 合计"},
+    "expertqa": {"file": "eval_expertqa.csv", "prefix": "ex", "datasets": ("expertqa",), "second_whole": True}}
 
 RULES = ("dataset", "evidence", "certain", "follow")
 RULE_NAMES = {"dataset": "数据集", "evidence": "照证据", "certain": "有确定事实才答", "follow": "跟数据集拒答"}
@@ -607,9 +615,16 @@ def spread(chosen, n):
     return picked
 
 
+def eval_sheet(dataset):
+    """The name of the EVAL_SHEETS entry a dataset's questions go to."""
+    return next(name for name, sheet in EVAL_SHEETS.items() if dataset in sheet["datasets"])
+
+
 def export_eval(args):
     """Task five (see EVAL_QUOTAS): evaluation questions on which our answerability and
-    Trust-Score's disagree, one a row with its documents; --second N of them in second/."""
+    Trust-Score's disagree, one a row with its documents, in the sheets of EVAL_SHEETS;
+    --second N of the questions of eval.csv, and every question of a sheet marked
+    second_whole, in second/."""
     labels = read_records(os.path.join(args.run_dir, "labels.jsonl"))
     records = [relabel(record) for record in labels.values() if record.get("trust_score")]
     if not records:
@@ -617,8 +632,9 @@ def export_eval(args):
               file=sys.stderr)
         return 1
     out_dir = args.out_dir or os.path.join(args.run_dir, "annotation")
-    sheet, second = os.path.join(out_dir, EVAL_SHEET), os.path.join(out_dir, SECOND, EVAL_SHEET)
-    if not args.force and _refuse_existing([sheet, second]):
+    paths = {name: (os.path.join(out_dir, sheet["file"]), os.path.join(out_dir, SECOND, sheet["file"]))
+             for name, sheet in EVAL_SHEETS.items()}
+    if not args.force and _refuse_existing([path for pair in paths.values() for path in pair]):
         return 1
     population, excluded = collections.defaultdict(collections.Counter), collections.Counter()
     pools = collections.defaultdict(list)
@@ -655,36 +671,46 @@ def export_eval(args):
                                          for cell in quotas)
               + (f"；陈述没标全、不抽的 {excluded[dataset]} 题" if excluded[dataset] else ""))
     random.Random(f"{args.seed}:eval").shuffle(chosen)          # the order hints at nothing
-    again = spread(chosen, args.second) if args.second else set()
+    again = set()
+    if args.second:
+        whole = {name for name, sheet in EVAL_SHEETS.items() if sheet.get("second_whole")}
+        again = spread([row for row in chosen if eval_sheet(row[0]) not in whole], args.second)
+        again |= {record_id for dataset, _, record_id in chosen if eval_sheet(dataset) in whole}
 
-    width = max(len(labels[record_id]["docs"]) for _, _, record_id in chosen)
-    header = ["编号", "问题", ANSWERABLE, DOCS, NOTE] + [f"文档{n}" for n in range(1, width + 1)]
-    rows, second_rows, key = [], [], []
-    for number, (dataset, cell, record_id) in enumerate(chosen, 1):
-        record = labels[record_id]
-        row_id = f"ev-{number:03d}"
-        docs = _docs(record)
-        rows.append([row_id, record["question"], "", "", ""] + docs + [""] * (width - len(docs)))
-        if record_id in again:
-            second_rows.append(rows[-1])
-        key.append({"row": row_id, "dataset": dataset, "id": record_id, "question": record["question"],
-                    "stratum": cell, "second": record_id in again, "ours": record["coverage"]["behaviour"],
-                    "points": record["coverage"]["points"], "ask_points": record["ask_points"],
-                    "certain": any(claim["label"] == "1" for claim in record["claims"]),
-                    "labels": dict(collections.Counter(claim["label"] for claim in record["claims"])),
-                    "trust_score_found": record["trust_score"].get("found")})
-    _write_sheet(sheet, header, rows)
-    if again:
-        _write_sheet(second, header, second_rows)
+    key, counts = [], {}
+    for name, sheet in EVAL_SHEETS.items():
+        mine = [row for row in chosen if eval_sheet(row[0]) == name]
+        if not mine:
+            continue
+        width = max(len(labels[record_id]["docs"]) for _, _, record_id in mine)
+        header = ["编号", "问题", ANSWERABLE, DOCS, NOTE] + [f"文档{n}" for n in range(1, width + 1)]
+        rows, second_rows = [], []
+        for number, (dataset, cell, record_id) in enumerate(mine, 1):
+            record = labels[record_id]
+            row_id = f"{sheet['prefix']}-{number:03d}"
+            docs = _docs(record)
+            rows.append([row_id, record["question"], "", "", ""] + docs + [""] * (width - len(docs)))
+            if record_id in again:
+                second_rows.append(rows[-1])
+            key.append({"row": row_id, "dataset": dataset, "id": record_id, "question": record["question"],
+                        "stratum": cell, "second": record_id in again, "ours": record["coverage"]["behaviour"],
+                        "points": record["coverage"]["points"], "ask_points": record["ask_points"],
+                        "certain": any(claim["label"] == "1" for claim in record["claims"]),
+                        "labels": dict(collections.Counter(claim["label"] for claim in record["claims"])),
+                        "trust_score_found": record["trust_score"].get("found")})
+        first, second = paths[name]
+        _write_sheet(first, header, rows)
+        print(f"{len(rows)} 道题 -> {first}")
+        if second_rows:
+            _write_sheet(second, header, second_rows)
+            print(f"第二人重标：{len(second_rows)} 道题 -> {second}")
+        counts[name] = {"questions": len(rows), "second": len(second_rows)}
     with open(os.path.join(out_dir, EVAL_KEY), "w", encoding="utf-8") as f:
         for entry in key:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     with open(os.path.join(out_dir, EVAL_SAMPLING), "w", encoding="utf-8") as f:
-        json.dump({"run_dir": args.run_dir, "seed": args.seed, "second": len(second_rows),
+        json.dump({"run_dir": args.run_dir, "seed": args.seed, "sheets": counts,
                    "excluded": dict(excluded), "strata": strata}, f, indent=2, ensure_ascii=False)
-    print(f"{len(rows)} 道题 -> {sheet}")
-    if again:
-        print(f"第二人重标：{len(second_rows)} 道题 -> {second}")
     print(f"标注时不要打开 {os.path.join(out_dir, EVAL_KEY)}（里面是两种可答性的结论）。")
     return 0
 
@@ -980,7 +1006,7 @@ def weighted_gates(rows, weight):
 
 
 def score(sheet_dir, run_dir=None):
-    if os.path.exists(os.path.join(sheet_dir, EVAL_SHEET)):
+    if os.path.exists(os.path.join(sheet_dir, EVAL_KEY)):
         return score_eval(sheet_dir)
     if os.path.exists(os.path.join(sheet_dir, COMPARE_SHEET)):
         return score_compare(sheet_dir)
@@ -1471,7 +1497,7 @@ def eval_report(rows, strata):
     """The figures of task five from annotated questions (key entries with "row", "dataset",
     "stratum", "certain"; annotations with "answerable" and "note")."""
     report, weights = {}, {}
-    for dataset in [d for d in EVAL_QUOTAS if d in strata]:
+    for dataset in [d for sheet in EVAL_SHEETS.values() for d in sheet["datasets"] if d in EVAL_QUOTAS and d in strata]:
         population = {cell: figures["population"] for cell, figures in strata[dataset].items()}
         cells = {}
         for cell in EVAL_QUOTAS[dataset]:
@@ -1495,38 +1521,49 @@ def eval_report(rows, strata):
         weights.update({entry["row"]: population[entry["stratum"]] / cells[entry["stratum"]]["n"] for entry, _ in mine})
         report[dataset] = {"cells": cells, "weighted": eval_summary(mine, weights, population),
                            "population": population}
-    if len(report) > 1:                         # every dataset at once, cells weighted the same way
-        population = {f"{d}:{cell}": n for d, part in report.items() for cell, n in part["population"].items()}
-        report["all"] = {"cells": {}, "population": population,
-                         "weighted": eval_summary([(e, h) for e, h in rows if e["row"] in weights], weights, population)}
-    return report
+    ordered = {}
+    for name, sheet in EVAL_SHEETS.items():     # the datasets of a sheet, then all of them at once,
+        parts = {d: report[d] for d in sheet["datasets"] if d in report}    # cells weighted the same way
+        ordered.update(parts)
+        if len(parts) > 1:
+            population = {f"{d}:{cell}": n for d, part in parts.items() for cell, n in part["population"].items()}
+            mine = [(e, h) for e, h in rows if e["dataset"] in parts and e["row"] in weights]
+            ordered[name] = {"cells": {}, "population": population, "weighted": eval_summary(mine, weights, population)}
+    return ordered
 
 
 def score_eval(sheet_dir):
     """Task five: per dataset and cell, how often the documents answer by the annotator; per
-    dataset, who the annotator sides with; with second/, how the two annotators agree."""
+    dataset and per sheet, who the annotator sides with; with second/, per sheet, how the two
+    annotators agree."""
     key = {entry["row"]: entry for entry in _jsonl(os.path.join(sheet_dir, EVAL_KEY))}
     with open(os.path.join(sheet_dir, EVAL_SAMPLING), encoding="utf-8") as f:
         strata = json.load(f)["strata"]
-    humans, unknown = read_record_annotations(os.path.join(sheet_dir, EVAL_SHEET))
-    if unknown:
-        print("看不懂的填写（已忽略）：" + "，".join(f"{v!r}×{n}" for v, n in unknown.most_common(8)),
-              file=sys.stderr)
+    humans, others = {}, {}
+    for sheet in EVAL_SHEETS.values():
+        for path, found in ((os.path.join(sheet_dir, sheet["file"]), humans),
+                            (os.path.join(sheet_dir, SECOND, sheet["file"]), others)):
+            if not os.path.exists(path):
+                continue
+            annotations, unknown = read_record_annotations(path)
+            if unknown:
+                print(f"{path} 里看不懂的填写（已忽略）：" + "，".join(
+                    f"{v!r}×{n}" for v, n in unknown.most_common(8)), file=sys.stderr)
+            found.update(annotations)
     rows = [(key[row], human) for row, human in humans.items() if row in key and human["answerable"]]
     if not rows:
         print("还没有填写任何“文档能否回答”。", file=sys.stderr)
         return 1
     report = eval_report(rows, strata)
-    second = os.path.join(sheet_dir, SECOND, EVAL_SHEET)
-    if os.path.exists(second):
-        others, unknown = read_record_annotations(second)
-        if unknown:
-            print("第二人的表格里看不懂的填写（已忽略）：" + "，".join(
-                f"{v!r}×{n}" for v, n in unknown.most_common(8)), file=sys.stderr)
-        both = [(humans[row]["answerable"], other["answerable"]) for row, other in others.items() if row in humans]
+    pairs = collections.defaultdict(list)
+    for row, other in others.items():
+        if row in humans and row in key:
+            pairs[eval_sheet(key[row]["dataset"])].append((humans[row]["answerable"], other["answerable"]))
+    if pairs:
         report["inter_annotator"] = {
-            "answerable": agreement(both),
-            "answerable_or_not": agreement([(a != "no", b != "no") for a, b in both if a and b])}
+            name: {"answerable": agreement(pairs[name]),
+                   "answerable_or_not": agreement([(a != "no", b != "no") for a, b in pairs[name] if a and b])}
+            for name in EVAL_SHEETS if name in pairs}
     with open(os.path.join(sheet_dir, "eval_score.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
 
@@ -1534,7 +1571,8 @@ def score_eval(sheet_dir):
         if dataset == "inter_annotator":
             continue
         summary = part["weighted"]
-        print(f"\n===== {dataset}：已标注 {summary['annotated']} 道题"
+        title = EVAL_SHEETS.get(dataset, {}).get("title", dataset)        # a sheet's datasets at once
+        print(f"\n===== {title}：已标注 {summary['annotated']} 道题"
               f"（{summary['questions']} 题里两种可答性不一致的 {summary['disagreements']} 题） =====")
         for cell, figures in part["cells"].items():
             low, high = figures["answerable_interval"]
@@ -1553,9 +1591,11 @@ def score_eval(sheet_dir):
               f"（{_points(low)} 到 {_points(high)}）")
     if report.get("inter_annotator"):
         names = {"answerable": "能 / 部分 / 不能", "answerable_or_not": "能否回答（能、部分算能）"}
-        print("\n两位标注者：" + "；".join(
-            f"{names[field]}一致 {value['agree']:.1%}（κ={_number(value['kappa'])}，{value['n']} 道）"
-            for field, value in report["inter_annotator"].items() if value))
+        print("\n两位标注者：")
+        for name, fields in report["inter_annotator"].items():
+            print(f"  {EVAL_SHEETS[name]['file']}：" + "；".join(
+                f"{names[field]}一致 {value['agree']:.1%}（κ={_number(value['kappa'])}，{value['n']} 道）"
+                for field, value in fields.items() if value))
     print(f"\n详细结果 -> {os.path.join(sheet_dir, 'eval_score.json')}")
     return 0
 
@@ -1584,8 +1624,8 @@ def main(argv=None):
     parser.add_argument("--avoid", nargs="+", metavar="DIR",
                         help="leave out the questions of these runs (labels.jsonl) or sheets (key files)")
     parser.add_argument("--second", type=int, default=0, metavar="N",
-                        help="also copy whole questions, about N rows (with --eval: N questions), into "
-                             "second/ for a second annotator")
+                        help="also copy whole questions, about N rows (with --eval: N questions of eval.csv, "
+                             "and all of eval_expertqa.csv), into second/ for a second annotator")
     parser.add_argument("--per-question", type=int, default=4, help="at most this many claims of one question")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--force", action="store_true", help="overwrite existing sheets")
