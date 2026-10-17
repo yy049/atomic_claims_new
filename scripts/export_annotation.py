@@ -52,6 +52,19 @@ and per dataset, weighted by the size of the cells, how often each answer-or-ref
 (the dataset's, and targets.when_dataset_refuses evidence / certain / follow) agrees with
 the annotator, and by how much the evidence rule beats each other one, with 95% intervals.
 
+    python scripts/export_annotation.py outputs_label_eval --eval --second 30 --out-dir annotation/eval_records
+
+--eval (task five) works on a run over the Trust-Score evaluation sets (atomic.label --eval)
+and writes eval.csv, one row per question: the question and its documents. Only the
+questions on which our answerability (answer or partial vs refuse) and Trust-Score's
+disagree are drawn, per dataset and cell (EVAL_QUOTAS); where the two agree they are right
+or wrong together. Questions whose claims were cut at labeling.max_claims are left out.
+The annotator fills in 文档能否回答 as in task three. --second N copies N of the rows, spread
+over the cells, into second/ for a second annotator. --score reports every cell, and per
+dataset, weighted by the cells, how often the annotator sides with us on the disagreements
+and by how many points our answerability agrees with the annotator more often than
+Trust-Score's over all the questions, with 95% intervals.
+
     python scripts/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5
     python scripts/export_annotation.py --score annotation/readings_v5
 
@@ -144,7 +157,8 @@ RECORD_QUOTAS = {
 CELL_NAMES = {"dataset_refuses/ours_answer": "数据集拒答、我们作答",
               "dataset_answers/ours_refuse": "数据集作答、我们拒答",
               "both_answer": "两边都答", "both_refuse": "两边都拒",
-              "certain": "有确定事实", "uncertain_only": "只有不确定事实"}
+              "certain": "有确定事实", "uncertain_only": "只有不确定事实",
+              "ours_answer": "我们答、Trust-Score 判不可答", "ours_refuse": "我们拒、Trust-Score 判可答"}
 # Task four: the dataset's positive response next to our target answer. New records are
 # drawn where both answer (to compare the answers) and where both refuse (for the
 # answerability of the largest cells, which task three drew least); task three's records
@@ -158,6 +172,12 @@ BETTER = "哪个更好(A/B/差不多)"
 BETTER_VALUES = {"a": "A", "b": "B", "差不多": "tie", "一样": "tie"}
 ALREADY = "—"                                   # answerability judged in task three
 SIDE_NAMES = {"ours": "我们", "dataset": "数据集正例"}
+# Task five: questions of the evaluation sets on which our answerability and Trust-Score's
+# disagree. QAMPARI has 7 questions we refuse and Trust-Score counts answerable (and whose
+# claims are all labelled), so that cell is drawn whole.
+EVAL_SHEET, EVAL_KEY, EVAL_SAMPLING = "eval.csv", "eval_key.jsonl", "eval_sampling.json"
+EVAL_QUOTAS = {dataset: {"ours_answer": 20, "ours_refuse": 10} for dataset in ("asqa", "eli5", "expertqa", "qampari")}
+EVAL_CELLS = ("ours_answer", "ours_refuse", "both_answer", "both_refuse")
 
 RULES = ("dataset", "evidence", "certain", "follow")
 RULE_NAMES = {"dataset": "数据集", "evidence": "照证据", "certain": "有确定事实才答", "follow": "跟数据集拒答"}
@@ -561,6 +581,114 @@ def export_compare(args):
     return 0
 
 
+def eval_cell(record):
+    """The cell of an evaluation question: do we answer it (answer or partial), does
+    Trust-Score count it answerable."""
+    ours, theirs = record["coverage"]["behaviour"] != "refuse", bool(record["trust_score"]["answerable"])
+    return ("both_answer" if ours and theirs else "both_refuse" if not (ours or theirs)
+            else "ours_answer" if ours else "ours_refuse")
+
+
+def spread(chosen, n):
+    """The record ids of n of the `chosen` rows, shared out over their (dataset, cell) strata
+    in proportion to the rows drawn there (largest remainders), taken in the order of
+    `chosen`, which is random."""
+    n = min(n, len(chosen))
+    sizes = collections.Counter((dataset, cell) for dataset, cell, _ in chosen)
+    shares = {stratum: n * size / len(chosen) for stratum, size in sizes.items()}
+    take = {stratum: int(share) for stratum, share in shares.items()}
+    for stratum in sorted(shares, key=lambda s: (int(shares[s]) - shares[s], s))[:n - sum(take.values())]:
+        take[stratum] += 1
+    picked = set()
+    for dataset, cell, record_id in chosen:
+        if take[(dataset, cell)] > 0:
+            take[(dataset, cell)] -= 1
+            picked.add(record_id)
+    return picked
+
+
+def export_eval(args):
+    """Task five (see EVAL_QUOTAS): evaluation questions on which our answerability and
+    Trust-Score's disagree, one a row with its documents; --second N of them in second/."""
+    labels = read_records(os.path.join(args.run_dir, "labels.jsonl"))
+    records = [relabel(record) for record in labels.values() if record.get("trust_score")]
+    if not records:
+        print(f"{args.run_dir}/labels.jsonl 不存在、是空的，或者不是评测集的标注（记录里没有 trust_score）。",
+              file=sys.stderr)
+        return 1
+    out_dir = args.out_dir or os.path.join(args.run_dir, "annotation")
+    sheet, second = os.path.join(out_dir, EVAL_SHEET), os.path.join(out_dir, SECOND, EVAL_SHEET)
+    if not args.force and _refuse_existing([sheet, second]):
+        return 1
+    population, excluded = collections.defaultdict(collections.Counter), collections.Counter()
+    pools = collections.defaultdict(list)
+    for record in records:
+        if record.get("truncated_claims"):      # not every claim labelled: a refusal may still turn
+            excluded[record["dataset"]] += 1    # into an answer
+            continue
+        cell = eval_cell(record)
+        population[record["dataset"]][cell] += 1
+        pools[(record["dataset"], cell)].append(record["id"])
+
+    chosen, strata, used = [], {}, set()
+    for dataset, quotas in EVAL_QUOTAS.items():
+        if dataset not in population:
+            continue
+        rng = random.Random(f"{args.seed}:eval:{dataset}")
+        sample = {}
+        for cell, want in quotas.items():
+            pool = sorted(pools[(dataset, cell)])
+            rng.shuffle(pool)
+            taken = 0
+            for record_id in pool:
+                question = (dataset, normalize(labels[record_id]["question"]))
+                if taken < want and question not in used:
+                    used.add(question)
+                    chosen.append((dataset, cell, record_id))
+                    taken += 1
+            sample[cell] = taken
+            if taken < want:
+                print(f"  {dataset} {cell_name(cell)}：只有 {taken} 题可抽，少于 {want} 题", file=sys.stderr)
+        strata[dataset] = {cell: {"population": population[dataset][cell], "sample": sample.get(cell, 0)}
+                           for cell in EVAL_CELLS}
+        print(f"{dataset}: " + "  ".join(f"{cell_name(cell)} {sample[cell]}（共 {population[dataset][cell]}）"
+                                         for cell in quotas)
+              + (f"；陈述没标全、不抽的 {excluded[dataset]} 题" if excluded[dataset] else ""))
+    random.Random(f"{args.seed}:eval").shuffle(chosen)          # the order hints at nothing
+    again = spread(chosen, args.second) if args.second else set()
+
+    width = max(len(labels[record_id]["docs"]) for _, _, record_id in chosen)
+    header = ["编号", "问题", ANSWERABLE, DOCS, NOTE] + [f"文档{n}" for n in range(1, width + 1)]
+    rows, second_rows, key = [], [], []
+    for number, (dataset, cell, record_id) in enumerate(chosen, 1):
+        record = labels[record_id]
+        row_id = f"ev-{number:03d}"
+        docs = _docs(record)
+        rows.append([row_id, record["question"], "", "", ""] + docs + [""] * (width - len(docs)))
+        if record_id in again:
+            second_rows.append(rows[-1])
+        key.append({"row": row_id, "dataset": dataset, "id": record_id, "question": record["question"],
+                    "stratum": cell, "second": record_id in again, "ours": record["coverage"]["behaviour"],
+                    "points": record["coverage"]["points"], "ask_points": record["ask_points"],
+                    "certain": any(claim["label"] == "1" for claim in record["claims"]),
+                    "labels": dict(collections.Counter(claim["label"] for claim in record["claims"])),
+                    "trust_score_found": record["trust_score"].get("found")})
+    _write_sheet(sheet, header, rows)
+    if again:
+        _write_sheet(second, header, second_rows)
+    with open(os.path.join(out_dir, EVAL_KEY), "w", encoding="utf-8") as f:
+        for entry in key:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with open(os.path.join(out_dir, EVAL_SAMPLING), "w", encoding="utf-8") as f:
+        json.dump({"run_dir": args.run_dir, "seed": args.seed, "second": len(second_rows),
+                   "excluded": dict(excluded), "strata": strata}, f, indent=2, ensure_ascii=False)
+    print(f"{len(rows)} 道题 -> {sheet}")
+    if again:
+        print(f"第二人重标：{len(second_rows)} 道题 -> {second}")
+    print(f"标注时不要打开 {os.path.join(out_dir, EVAL_KEY)}（里面是两种可答性的结论）。")
+    return 0
+
+
 def export_readings(args):
     """The questions of a run whose ask-points come from readings, for a human to say
     whether the split is right. Nothing is hidden here: the split itself is judged."""
@@ -852,6 +980,8 @@ def weighted_gates(rows, weight):
 
 
 def score(sheet_dir, run_dir=None):
+    if os.path.exists(os.path.join(sheet_dir, EVAL_SHEET)):
+        return score_eval(sheet_dir)
     if os.path.exists(os.path.join(sheet_dir, COMPARE_SHEET)):
         return score_compare(sheet_dir)
     if os.path.exists(os.path.join(sheet_dir, RECORDS_SHEET)):
@@ -1304,6 +1434,132 @@ def score_compare(sheet_dir):
     return 0
 
 
+# ------------------------------------------------------------------ task five
+
+def sides_with_us(entry, human):
+    """The annotator agrees with our answerability on a disagreement: the documents answer
+    where we answer, or do not where we refuse."""
+    return (human["answerable"] != "no") == (entry["stratum"] == "ours_answer")
+
+
+def eval_figures(rows, weight, questions):
+    """Over annotated disagreements, each weighted by the size of its cell: the share on which
+    the annotator sides with us, and by how much more often our answerability than
+    Trust-Score's agrees with the annotator over all `questions` (where the two agree, they
+    are right or wrong together, so only the disagreements count)."""
+    total = sum(weight[entry["row"]] for entry, _ in rows)
+    right = sum(weight[entry["row"]] for entry, human in rows if sides_with_us(entry, human))
+    return {"ours_right": right / total, "ours_minus_trust_score": (2 * right - total) / questions}
+
+
+def eval_summary(rows, weight, population):
+    """eval_figures with 95% intervals. `population` gives the number of questions of every
+    cell (the agreeing ones too) by its name, or by "<dataset>:<cell>" over several datasets."""
+    questions = sum(population.values())
+    disagreements = sum(n for name, n in population.items() if name.split(":")[-1] in ("ours_answer", "ours_refuse"))
+    annotated = {name for entry, _ in rows for name in (entry["stratum"], f"{entry['dataset']}:{entry['stratum']}")}
+    covered = sum(n for name, n in population.items() if name in annotated)
+    figures = eval_figures(rows, weight, questions)
+    intervals = bootstrap(rows, lambda row: (row[0]["dataset"], row[0]["stratum"]),
+                          lambda sample: eval_figures(sample, weight, questions))
+    return {"annotated": len(rows), "questions": questions, "disagreements": disagreements,
+            "covered": round(covered / disagreements, 4) if disagreements else None,
+            **{name: round(value, 4) for name, value in figures.items()}, "intervals": intervals}
+
+
+def eval_report(rows, strata):
+    """The figures of task five from annotated questions (key entries with "row", "dataset",
+    "stratum", "certain"; annotations with "answerable" and "note")."""
+    report, weights = {}, {}
+    for dataset in [d for d in EVAL_QUOTAS if d in strata]:
+        population = {cell: figures["population"] for cell, figures in strata[dataset].items()}
+        cells = {}
+        for cell in EVAL_QUOTAS[dataset]:
+            mine = [(entry, human) for entry, human in rows if entry["dataset"] == dataset and entry["stratum"] == cell]
+            if not mine:
+                continue
+            counts = collections.Counter(human["answerable"] for _, human in mine)
+            answerable = counts["yes"] + counts["partial"]
+            cells[cell] = {"n": len(mine), "population": population[cell],
+                           **{value: counts[value] for value in ("yes", "partial", "no")},
+                           "answerable": round(answerable / len(mine), 4),
+                           "answerable_interval": wilson(answerable, len(mine)),
+                           "borderline": sum("边界" in human["note"] for _, human in mine)}
+            if cell == "ours_answer":           # with a "1" claim or with "4" claims only
+                for certain, name in ((True, "certain"), (False, "uncertain_only")):
+                    part = [human for entry, human in mine if entry["certain"] == certain]
+                    cells[cell][name] = {"n": len(part), "answerable": _mean([h["answerable"] != "no" for h in part])}
+        if not cells:
+            continue
+        mine = [(entry, human) for entry, human in rows if entry["dataset"] == dataset and entry["stratum"] in cells]
+        weights.update({entry["row"]: population[entry["stratum"]] / cells[entry["stratum"]]["n"] for entry, _ in mine})
+        report[dataset] = {"cells": cells, "weighted": eval_summary(mine, weights, population),
+                           "population": population}
+    if len(report) > 1:                         # every dataset at once, cells weighted the same way
+        population = {f"{d}:{cell}": n for d, part in report.items() for cell, n in part["population"].items()}
+        report["all"] = {"cells": {}, "population": population,
+                         "weighted": eval_summary([(e, h) for e, h in rows if e["row"] in weights], weights, population)}
+    return report
+
+
+def score_eval(sheet_dir):
+    """Task five: per dataset and cell, how often the documents answer by the annotator; per
+    dataset, who the annotator sides with; with second/, how the two annotators agree."""
+    key = {entry["row"]: entry for entry in _jsonl(os.path.join(sheet_dir, EVAL_KEY))}
+    with open(os.path.join(sheet_dir, EVAL_SAMPLING), encoding="utf-8") as f:
+        strata = json.load(f)["strata"]
+    humans, unknown = read_record_annotations(os.path.join(sheet_dir, EVAL_SHEET))
+    if unknown:
+        print("看不懂的填写（已忽略）：" + "，".join(f"{v!r}×{n}" for v, n in unknown.most_common(8)),
+              file=sys.stderr)
+    rows = [(key[row], human) for row, human in humans.items() if row in key and human["answerable"]]
+    if not rows:
+        print("还没有填写任何“文档能否回答”。", file=sys.stderr)
+        return 1
+    report = eval_report(rows, strata)
+    second = os.path.join(sheet_dir, SECOND, EVAL_SHEET)
+    if os.path.exists(second):
+        others, unknown = read_record_annotations(second)
+        if unknown:
+            print("第二人的表格里看不懂的填写（已忽略）：" + "，".join(
+                f"{v!r}×{n}" for v, n in unknown.most_common(8)), file=sys.stderr)
+        both = [(humans[row]["answerable"], other["answerable"]) for row, other in others.items() if row in humans]
+        report["inter_annotator"] = {
+            "answerable": agreement(both),
+            "answerable_or_not": agreement([(a != "no", b != "no") for a, b in both if a and b])}
+    with open(os.path.join(sheet_dir, "eval_score.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+
+    for dataset, part in report.items():
+        if dataset == "inter_annotator":
+            continue
+        summary = part["weighted"]
+        print(f"\n===== {dataset}：已标注 {summary['annotated']} 道题"
+              f"（{summary['questions']} 题里两种可答性不一致的 {summary['disagreements']} 题） =====")
+        for cell, figures in part["cells"].items():
+            low, high = figures["answerable_interval"]
+            print(f"  {cell_name(cell)}（{figures['n']} 道，共 {figures['population']} 道）："
+                  f"能 {figures['yes']}  部分 {figures['partial']}  不能 {figures['no']}，"
+                  f"能答 {figures['answerable']:.0%}（{low:.0%}–{high:.0%}）；备注“边界” {figures['borderline']}")
+            if cell == "ours_answer":
+                print("    " + "，".join(f"{title} 的 {figures[name]['n']} 道能答 {_percent(figures[name]['answerable'])}"
+                                       for name, title in (("certain", "有 ①"), ("uncertain_only", "只有 ④"))
+                                       if figures[name]["n"]))
+        low, high = summary["intervals"]["ours_right"]
+        print(f"  分歧题里人工站在我们这边（按两格的题数加权）：{summary['ours_right']:.1%}（{low:.0%}–{high:.0%}）"
+              + (f"；只覆盖分歧题的 {summary['covered']:.0%}" if summary["covered"] != 1 else ""))
+        low, high = summary["intervals"]["ours_minus_trust_score"]
+        print(f"  全部题上与人工一致的比例：我们的可答性比 Trust-Score 的多 {_points(summary['ours_minus_trust_score'])} 个点"
+              f"（{_points(low)} 到 {_points(high)}）")
+    if report.get("inter_annotator"):
+        names = {"answerable": "能 / 部分 / 不能", "answerable_or_not": "能否回答（能、部分算能）"}
+        print("\n两位标注者：" + "；".join(
+            f"{names[field]}一致 {value['agree']:.1%}（κ={_number(value['kappa'])}，{value['n']} 道）"
+            for field, value in report["inter_annotator"].items() if value))
+    print(f"\n详细结果 -> {os.path.join(sheet_dir, 'eval_score.json')}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("run_dir", nargs="?", help="a finished atomic.label run, e.g. outputs_pilot_v3")
@@ -1322,10 +1578,14 @@ def main(argv=None):
     parser.add_argument("--compare", metavar="RECORDS_DIR",
                         help="export task four: the dataset's positive response next to our target answer, "
                              "around the task-three sheets in RECORDS_DIR")
+    parser.add_argument("--eval", action="store_true",
+                        help="export task five from a run over the evaluation sets: the questions on which "
+                             "our answerability and Trust-Score's disagree")
     parser.add_argument("--avoid", nargs="+", metavar="DIR",
                         help="leave out the questions of these runs (labels.jsonl) or sheets (key files)")
     parser.add_argument("--second", type=int, default=0, metavar="N",
-                        help="also copy whole questions, about N rows, into second/ for a second annotator")
+                        help="also copy whole questions, about N rows (with --eval: N questions), into "
+                             "second/ for a second annotator")
     parser.add_argument("--per-question", type=int, default=4, help="at most this many claims of one question")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--force", action="store_true", help="overwrite existing sheets")
@@ -1342,6 +1602,8 @@ def main(argv=None):
         return export_readings(args)
     if args.compare:
         return export_compare(args)
+    if args.eval:
+        return export_eval(args)
     return export_records(args) if args.records else export(args)
 
 
