@@ -32,6 +32,7 @@ import export_csv  # noqa: E402
 import export_annotation  # noqa: E402
 import export_training  # noqa: E402
 import select_checkpoint  # noqa: E402
+import download_model  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -3223,6 +3224,22 @@ class SelectCheckpointTest(unittest.TestCase):
                 info = json.load(f)
             self.assertEqual((info["too_long"], info["bos_tokens_at_start"], info["vllm"]), (1, 2, "0.6.6"))
             self.assertFalse(os.path.exists(base + ".jsonl.tmp"))
+
+
+class DownloadModelTest(unittest.TestCase):
+    def test_version_reads_major_and_minor(self):
+        self.assertEqual(download_model._version("0.20.3"), (0, 20))
+        self.assertEqual(download_model._version("0.26.5"), (0, 26))
+        self.assertLess(download_model._version("0.22.2"), (0, 23))
+
+    def test_a_directory_with_files_is_refused_without_resume_before_anything_is_fetched(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "config.json"), "w").close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = download_model.main(["some/repo", d, "--revision", "0" * 40])
+            self.assertEqual(code, 1)
+            self.assertIn("--resume", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -105,6 +105,8 @@ Fine-tuning runs Trust-Align's own `sft_only_out.py` from its repository (on the
 
 `scripts/select_checkpoint.py` picks the checkpoint each version is evaluated with (step 14b of the plan): `generate` runs every checkpoint over the validation split with vLLM, each in a process of its own, prompting and decoding as trust_eval's `batch_generate` does (settings in `select.*`); `score` reads refuse / marked answer / answer from the text alone (Trust-Score's refusal rule, `targets.hedge_mark`), scores each checkpoint by the mean F1 against the version's own targets, and picks the best score averaged over neighbouring checkpoints. Scoring needs no GPU. `scripts/run_select.sh` runs `generate` in the background on the GPU node, one GPU per version, in the conda environment `trust_eval` by default (`CONDA_ENV`): it has the vLLM trust_eval pins (0.6.6.post1), where step 15 generates as well; `data-labeling` has vLLM 0.23.0, whose engine API differs. `partial_ratio` is fuzzywuzzy's own where installed (the `trust_eval` environment, with python-Levenshtein) and a difflib reimplementation of its algorithm otherwise.
 
+`scripts/download_model.py` downloads a Hub model at a fixed commit straight into a directory (not the home-directory cache) and checks every file's size, and the sha256 of LFS files, against the Hub; it fetches Trust-Align's released Llama-3-8B, the reference row of step 15.
+
 ### Resumability conventions
 
 Both stages are built to be killed and restarted with the same command:

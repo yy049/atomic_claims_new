@@ -505,6 +505,25 @@ python scripts/select_checkpoint.py score evidence align    # 生成完以后挑
     trust_eval 固定的 vLLM 0.6.6.post1，第 15 步也在这个环境里生成；`data-labeling` 的 vLLM 是 0.23.0，接口和采样都不一样；
   - 选卡：`SELECT_GPUS=4,6` 手动指定；不指定就挑空闲显存最多的卡，每张至少 `MIN_FREE_MIB`（默认 80,000 MiB）。
 
+### 下载 Trust-Align 公开的模型（第 15 步的参照行）
+
+在能连外网的节点上：
+
+```bash
+conda activate trust_eval      # 有 huggingface_hub 就行，trust_align 环境也可以
+python scripts/download_model.py declare-lab/trustalign_llama3_8b \
+    /data/t_2014041/models/trustalign_llama3_8b --revision 44cdf0daafc255499efa337b7fb16d1662a8b243
+# 连不上 huggingface.co：命令前加 HF_ENDPOINT=https://hf-mirror.com
+# 中途断了：同一条命令加 --resume 再跑，下完的文件跳过
+```
+
+- 这就是 Trust-Align 自己评测用的模型：Llama-3-8B 先 SFT，再从 SFT 第 110 步做 DPO，取 DPO 第 90 步（他们的评测配置里叫
+  `trustalign_llama3_8b_ckpt90`）。全量权重，约 16 GB。
+- 固定下载这个提交。文件直接写进输出目录，不进家目录下的缓存。
+- 下完逐个对照 Hub 上该提交的文件：比大小，大文件（权重）再比 sha256。对不上就列出来、以状态 1 退出；都对上才写
+  `download_info.txt`（仓库、提交、下载地址）。
+- 输出目录里已经有文件时拒绝运行，除非加 `--resume`。
+
 ### 评测集
 
 Trust-Score 的四个评测文件也按训练侧的做法过三关，得到每道评测题前 5 篇文档"能回答的内容"，
