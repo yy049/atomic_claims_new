@@ -524,6 +524,54 @@ python scripts/download_model.py declare-lab/trustalign_llama3_8b \
   `download_info.txt`（仓库、提交、下载地址）。
 - 输出目录里已经有文件时拒绝运行，除非加 `--resume`。
 
+### Trust-Score 评测（第 15 步）
+
+在 C3-H200 的 shell 里（`git pull` 之后，Trust-Align 公开的模型已下载）：
+
+```bash
+# 0. 试跑：每个评测集只跑前 20 条，写到另一个目录，生成、打分、汇总整条走一遍（前台，一张卡）
+conda activate trust_eval
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<一张空闲卡>
+python scripts/trust_score.py generate base evidence trustalign --seeds 42 --limit 20 --out-dir outputs_trust_smoke
+python scripts/trust_score.py score base evidence trustalign --out-dir outputs_trust_smoke
+python scripts/trust_score.py report --out-dir outputs_trust_smoke
+# 1. 生成：每行一张卡，后台跑；每行跑 trust.seeds 的 3 个生成 seed
+bash scripts/run_trust_score.sh generate base align evidence trustalign align-seed43 evidence-seed43
+TEMPERATURE=0.1 SEEDS=42 bash scripts/run_trust_score.sh generate trustalign evidence align
+# 2. 打分：同样每行一张卡；这一行生成完、还没打分的文件都打，原样和去掉固定写法各一次
+bash scripts/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
+# 3. 汇总：只读结果文件，同步回来以后本地也能跑
+python scripts/trust_score.py report
+```
+
+- **行**（`configs/default.yaml` 的 `trust.rows`）：每行一个模型和它的示例数（trust_eval 的 shot）。
+  - 不训练的底座 `base` 给 2 个示例（1 个作答、1 个拒答），同 Trust-Score 对未训练模型的做法；其余都不带示例。
+  - `align`、`evidence` 用第 14b 步选的检查点；`trustalign` 是 Trust-Align 公开的模型；
+    `align-seed43`、`evidence-seed43` 是估训练噪声的第二次训练。
+- **生成**（`trust_score.py generate`，由 `run_trust_score.sh` 在后台调用）：
+  - 读 `paths.evidence.trust_score` 下的四个评测文件和 trust-align 仓库里 trust_eval 的提示词文件
+    （`trust.prompts`，`<数据集>_refusal.json`）；
+  - 提示词用 trust_eval 自己的 `construct_prompt` 拼，每题前 5 篇文档；对话模板转成文本交给 vLLM，解码
+    temperature 0.5、top_p 0.95、最多 300 个新 token，输入最长 8192 token，停在模型 config.json 的 eos；
+  - 每个生成 seed 单独开一个进程（vLLM 不归还显存）；seed 既是 vLLM 的 seed，也是抽示例的 seed；
+  - 结果写到 `outputs_trust/<行>/t<温度>-s<seed>/<数据集>.json`，是 trust_eval 自己的生成文件格式
+    （`{"data": [...], "config": {...}}`）。每条另记 `eval_id`（`trust_score/<数据集>/<序号>`，和评测侧标注的
+    记录 id 一样）、生成怎么结束的（`finish_reason`）；
+  - 已有的文件跳过，中途停了重跑同一条命令就行。每个评测集前重新设一次 seed，接着跑的结果和一口气跑完的一样。
+- **打分**（`trust_score.py score`）：
+  - 原样调用 trust_eval 的 `Evaluator`（TRUE 用 `trust.true_model`），结果写到 `<数据集>.result.json`；
+  - 再把输出里的不确定标记和缺答句去掉，写成 `<数据集>.stripped.json`，打分写到 `<数据集>.stripped.result.json`。
+    拒答句留着（Trust-Score 靠它认拒答）；去掉后什么都不剩的换成拒答句。没有输出变化时直接沿用原样的结果；
+  - TRUE 的判定存在 `outputs_trust/true_cache/`，同一对（文档、陈述）再问时直接用，分数不变（`--no-cache` 每次都问）；
+  - 第一次打分前要有 NLTK 的分句数据：没有时脚本会提示，在能上外网的节点上运行
+    `python -c "import nltk; nltk.download('punkt_tab')"`。
+- **汇总**（`trust_score.py report`）：每个评测集、每行，TRUST、F1_GR、F1_AC、F1_GC、作答比例，三个 seed 的平均和
+  最低–最高，再列三项各自的两半（F1_GR 的拒答 / 作答 F1，F1_AC 的已答 / 可答一侧，F1_GC 的召回 / 精确）；
+  原样、去掉固定写法后各一张，temperature 0.1 的单列。详细结果写到 `outputs_trust/report.json`。
+- **环境和选卡**：环境用 `CONDA_ENV`（默认 `trust_eval`）或 `ENV_BIN` 指定，要装有 vLLM 和 trust_eval。
+  `TRUST_GPUS=4,5,6` 手动指定，一行一张；不指定就挑空闲显存最多的卡，生成每张至少 80,000 MiB，打分至少
+  40,000 MiB（`MIN_FREE_MIB`）。
+
 ### 评测集
 
 Trust-Score 的四个评测文件也按训练侧的做法过三关，得到每道评测题前 5 篇文档"能回答的内容"，

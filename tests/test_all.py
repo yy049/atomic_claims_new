@@ -6,6 +6,7 @@ import contextlib
 import csv
 import io
 import os
+import random
 import sys
 import tempfile
 import types
@@ -33,6 +34,7 @@ import export_annotation  # noqa: E402
 import export_training  # noqa: E402
 import select_checkpoint  # noqa: E402
 import download_model  # noqa: E402
+import trust_score  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -3240,6 +3242,242 @@ class DownloadModelTest(unittest.TestCase):
                 code = download_model.main(["some/repo", d, "--revision", "0" * 40])
             self.assertEqual(code, 1)
             self.assertIn("--resume", out.getvalue())
+
+
+class TrustScoreTest(unittest.TestCase):
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+    GAP = "No answer was found in the search results for: "
+
+    def run_script(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = trust_score.main(list(argv))
+        return code, out.getvalue() + err.getvalue()
+
+    def test_fixed_forms_are_stripped_and_an_empty_output_becomes_the_refusal(self):
+        t = load_config()["targets"]
+        strip = lambda text: trust_score.strip_fixed_forms(text, t)
+        self.assertEqual(strip("Paris is in France (uncertain) [1]. Lyon is too [2]."),
+                         ("Paris is in France [1]. Lyon is too [2].", False))
+        self.assertEqual(strip("Heena (uncertain) [3], Bandhan [3]."), ("Heena [3], Bandhan [3].", False))
+        self.assertEqual(strip("Planes have wings [2]. " + self.GAP + "Are there planes without wings?"),
+                         ("Planes have wings [2].", False))
+        self.assertEqual(strip(self.REFUSAL + " " + self.GAP + "Who? " + self.GAP + "When?"), (self.REFUSAL, False))
+        self.assertEqual(strip(self.GAP + "Who? " + self.GAP + "When?"), (self.REFUSAL, False))
+        self.assertEqual(strip("Paris [1]. " + self.GAP + "Who? Lyon [2]."), ("Paris [1].", True))
+        self.assertEqual(strip("Paris\n\nis in France [1]."), ("Paris\n\nis in France [1].", False))
+        self.assertEqual(trust_score.run_name(0.5, 42), "t0.5-s42")
+        self.assertEqual(trust_score.run_name(1, 7), "t1-s7")
+        self.assertEqual(trust_score.clean(" Paris [1]. End."), "Paris [1]. ")   # as trust_eval leaves it
+
+    @staticmethod
+    def fake_trust_eval(evaluate=None, true=None):
+        """Stand-ins for numpy, nltk and the parts of trust_eval the script calls."""
+        fake_np = types.ModuleType("numpy")
+        fake_np.random = types.SimpleNamespace(state=[0])
+        fake_np.random.seed = lambda s: fake_np.random.state.__setitem__(0, s)
+
+        def choice(n, k, replace=False):
+            fake_np.random.state[0] += 1
+            return [fake_np.random.state[0] % n][:k]
+        fake_np.random.choice = choice
+
+        class ResponseGeneratorConfig:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+
+        class ResponseGenerator:
+            def construct_prompt(self, item):
+                demos = (f"{choice(len(self.prompt_data['positive_demos']), 1)}{random.random():.3f}|"
+                         if not self.config.no_demo else "")
+                return f"{demos}{self.prompt_data['instruction']}|{item['question']}|{len(item['docs'])} docs"
+
+        class EvaluationConfig:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+
+        metrics = types.ModuleType("trust_eval.metrics")
+        metrics._run_nli_autoais = true
+
+        class Evaluator:
+            def __init__(self, config):
+                self.config = config
+
+            def compute_metrics(self):
+                with open(self.config.eval_file) as f:
+                    data = json.load(f)["data"]
+                return evaluate(self.config, data, metrics)
+
+        modules = {"numpy": fake_np, "nltk": types.SimpleNamespace(sent_tokenize=lambda text: [text]),
+                   "trust_eval": types.ModuleType("trust_eval"), "trust_eval.metrics": metrics,
+                   "trust_eval.config": types.SimpleNamespace(ResponseGeneratorConfig=ResponseGeneratorConfig,
+                                                              EvaluationConfig=EvaluationConfig),
+                   "trust_eval.response_generator": types.SimpleNamespace(ResponseGenerator=ResponseGenerator),
+                   "trust_eval.evaluator": types.SimpleNamespace(Evaluator=Evaluator)}
+        return mock.patch.dict(sys.modules, modules)
+
+    def test_prompts_come_from_trust_eval_with_the_generation_seed_and_five_documents(self):
+        records = [{"question": f"Q{n}", "answers": [["a"]], "docs": [{"title": "t", "text": "x", "answers_found": [0]}] * 9}
+                   for n in range(3)]
+        with tempfile.TemporaryDirectory() as root, self.fake_trust_eval():
+            prompts = os.path.join(root, "asqa_refusal.json")
+            with open(prompts, "w") as f:
+                json.dump({"instruction": "Instruction: answer.", "positive_demos": [1, 2], "refusal_demos": [1, 2]}, f)
+            build = lambda shot, seed: trust_score.build_items(copy_records(), "asqa", "data.json", prompts, 5, shot, seed)
+            copy_records = lambda: json.loads(json.dumps(records))
+            zero, two, again, other = build(0, 42), build(2, 42), build(2, 42), build(2, 43)
+        self.assertEqual(zero[1]["prompt"], "Instruction: answer.|Q1|9 docs")       # the prompt sees every document,
+        self.assertEqual([len(item["docs"]) for item in zero], [5, 5, 5])            # the saved item the first five
+        self.assertEqual([item["eval_id"] for item in zero], [f"trust_score/asqa/{n}" for n in range(3)])
+        self.assertEqual([item["prompt"] for item in two], [item["prompt"] for item in again])
+        self.assertNotEqual([item["prompt"] for item in two], [item["prompt"] for item in other])
+        self.assertEqual(len(records[0]["docs"]), 9)                                 # the records are not changed
+
+    def setup_paths(self, root, rows=("evidence",)):
+        ts, prompts = os.path.join(root, "ts"), os.path.join(root, "prompts")
+        os.makedirs(ts)
+        os.makedirs(prompts)
+        for dataset in ("asqa", "qampari", "eli5", "expertqa"):
+            open(os.path.join(ts, f"{dataset}_eval_top100_calibrated.json"), "w").close()
+            open(os.path.join(prompts, f"{dataset}_refusal.json"), "w").close()
+        args = ["--out-dir", os.path.join(root, "out"), "--set", f"paths.evidence.trust_score={ts}",
+                "--set", f"trust.prompts={prompts}", "--set", f"trust.true_model={root}"]
+        for row in rows:
+            model = os.path.join(root, "models", row)
+            os.makedirs(model)
+            open(os.path.join(model, "config.json"), "w").close()
+            args += ["--set", f"trust.rows.{row}.model={model}"]
+        return args
+
+    def test_generate_runs_every_seed_not_generated_in_a_process_of_its_own(self):
+        with tempfile.TemporaryDirectory() as root:
+            paths = self.setup_paths(root)
+            done = os.path.join(root, "out", "evidence", "t0.5-s42")
+            os.makedirs(done)
+            for dataset in ("asqa", "qampari", "eli5", "expertqa"):
+                open(os.path.join(done, f"{dataset}.json"), "w").close()
+            os.makedirs(os.path.join(root, "out", "evidence", "t0.5-s43"))
+            open(os.path.join(root, "out", "evidence", "t0.5-s43", "asqa.json"), "w").close()
+            with mock.patch.object(trust_score.subprocess, "call", return_value=0) as call:
+                code, text = self.run_script("generate", "evidence", *paths)
+            self.assertEqual(code, 0, text)
+            runs = [c.args[0] for c in call.call_args_list]
+            self.assertEqual([r[r.index("--seeds") + 1] for r in runs], ["43", "44"])
+            self.assertEqual(runs[0][2:6], ["one", "evidence", "--temperature", "0.5"])
+            self.assertIn("t0.5-s42：已生成", text)
+            with mock.patch.object(trust_score.subprocess, "call", return_value=0) as call:
+                code, _ = self.run_script("generate", "evidence", "--temperature", "0.1", "--seeds", "42", *paths)
+            self.assertEqual((code, call.call_args.args[0][5]), (0, "0.1"))
+            self.assertNotIn("--limit", call.call_args.args[0])
+            with mock.patch.object(trust_score.subprocess, "call", return_value=0) as call:
+                code, _ = self.run_script("generate", "evidence", "--seeds", "44", "--limit", "20", *paths)
+            command = call.call_args.args[0]
+            self.assertEqual((code, command[command.index("--limit") + 1]), (0, "20"))
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                trust_score.main(["generate", "evidence", "--limit", "20"])      # not into the real results
+            code, text = self.run_script("generate", "nobody", *paths)
+            self.assertEqual(code, 1)
+            self.assertIn("trust.rows", text)
+            os.remove(os.path.join(root, "prompts", "eli5_refusal.json"))
+            code, text = self.run_script("generate", "evidence", *paths)
+            self.assertEqual(code, 1)
+            self.assertIn("eli5_refusal.json", text)
+
+    @staticmethod
+    def write_generated(run_dir, dataset, outputs):
+        os.makedirs(run_dir, exist_ok=True)
+        items = [{"question": f"Q{n}", "answers": [["a"]], "docs": [], "prompt": "p", "output": o,
+                  "finish_reason": "length" if n == 0 else "stop"} for n, o in enumerate(outputs)]
+        with open(os.path.join(run_dir, f"{dataset}.json"), "w") as f:
+            json.dump({"data": items, "config": {"seed": 42}}, f)
+
+    def test_score_runs_trust_eval_on_both_versions_and_reuses_true_verdicts(self):
+        marked, refusal_gaps = "Paris (uncertain) [1].", self.REFUSAL + " " + self.GAP + "Who?"
+        asked, evaluated = [], []
+
+        def true(passage, claim, args):
+            asked.append((passage, claim))
+            return int("Paris" in passage)
+
+        def evaluate(config, data, metrics):
+            evaluated.append((os.path.basename(config.eval_file), config.eval_type, config.data_type))
+            support = [metrics._run_nli_autoais(item["output"], "claim", config) for item in data]
+            value = 100 * sum(support) / len(support)
+            keys = ("trust_score", "macro_f1", "answered_citation_f1", "answered_ratio", "refuse_f1", "answerable_f1",
+                    "answered_citation_rec", "answered_citation_prec") + trust_score.CORRECTNESS[config.eval_type]
+            result = {key: value for key in keys}
+            result["marked_outputs"] = sum("(uncertain)" in item["output"] for item in data)
+            return result
+
+        with tempfile.TemporaryDirectory() as root, self.fake_trust_eval(evaluate, true):
+            paths = self.setup_paths(root, rows=("evidence", "align"))
+            run = os.path.join(root, "out", "evidence", "t0.5-s42")
+            self.write_generated(run, "asqa", [marked, refusal_gaps, "Lyon [2]."])
+            self.write_generated(run, "qampari", ["Paris [1], Lyon [2]."])
+            code, text = self.run_script("score", "evidence", *paths)
+            self.assertEqual(code, 0, text)
+            self.assertEqual(evaluated, [("asqa.json", "em", "asqa"), ("asqa.stripped.json", "em", "asqa"),
+                                         ("qampari.json", "em5", "qampari")])
+            read = lambda name: trust_score._json(os.path.join(run, name))
+            self.assertEqual(read("asqa.result.json")["marked_outputs"], 1)
+            self.assertEqual(read("asqa.result.json")["_score"]["cut_off"], 1)
+            stripped = read("asqa.stripped.result.json")
+            self.assertEqual((stripped["marked_outputs"], stripped["_score"]["changed"]), (0, 2))
+            items = read("asqa.stripped.json")["data"]
+            self.assertEqual([i["output"] for i in items], ["Paris [1].", self.REFUSAL, "Lyon [2]."])
+            self.assertEqual(items[0]["output_generated"], marked)
+            self.assertNotIn("prompt", items[0])
+            self.assertEqual(read("qampari.stripped.result.json")["_score"]["changed"], 0)   # nothing to strip
+            n = len(asked)
+            cache = os.path.join(root, "out", "true_cache", os.path.basename(root))
+            self.assertEqual(len(os.listdir(cache)), 1)
+            with open(os.path.join(cache, os.listdir(cache)[0]), "a") as f:
+                f.write('{"k": "cut off')                    # a process stopped while writing
+            sys.modules["trust_eval.metrics"]._run_nli_autoais = true      # a fresh process reads the files
+            # a second row with the same outputs asks TRUE nothing new; a scored file is not scored again
+            for dataset in ("asqa", "qampari"):
+                os.makedirs(os.path.join(root, "out", "align", "t0.5-s42"), exist_ok=True)
+                with open(os.path.join(run, f"{dataset}.json")) as src, \
+                        open(os.path.join(root, "out", "align", "t0.5-s42", f"{dataset}.json"), "w") as dst:
+                    dst.write(src.read())
+            code, text = self.run_script("score", "evidence", "align", *paths)
+            self.assertEqual((code, len(asked), len(evaluated)), (0, n, 6), text)
+            code, text = self.run_script("score", "align", "--no-cache", *paths)
+            self.assertIn("这次打分 0 个结果", text)
+
+    def test_score_stops_when_the_true_model_is_missing(self):
+        with tempfile.TemporaryDirectory() as root, self.fake_trust_eval():
+            paths = self.setup_paths(root)
+            code, text = self.run_script("score", "evidence", *paths, "--set", f"trust.true_model={root}/none")
+        self.assertEqual(code, 1)
+        self.assertIn("TRUE", text)
+
+    def test_report_averages_each_figure_over_the_seeds(self):
+        def result(trust, kind, variant="generated"):
+            keys = ("macro_f1", "answered_citation_f1", "answered_ratio", "refuse_f1", "answerable_f1",
+                    "answered_citation_rec", "answered_citation_prec") + trust_score.CORRECTNESS[kind]
+            return {"trust_score": trust, **{key: 50.0 for key in keys}, "_score": {"variant": variant}}
+
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "out")
+            for row, run, trust in (("evidence", "t0.5-s42", 40.0), ("evidence", "t0.5-s43", 44.0),
+                                    ("evidence", "t0.1-s42", 30.0), ("align", "t0.5-s42", 50.0)):
+                os.makedirs(os.path.join(out, row, run))
+                for dataset, kind in (("asqa", "em"), ("qampari", "em5"), ("eli5", "cm"), ("expertqa", "cm")):
+                    for suffix, value in (("result", trust), ("stripped.result", trust + 1)):
+                        with open(os.path.join(out, row, run, f"{dataset}.{suffix}.json"), "w") as f:
+                            json.dump(result(value + (dataset == "asqa"), kind), f)
+            code, text = self.run_script("report", "--out-dir", out)
+            self.assertEqual(code, 0, text)
+            self.assertLess(text.index("temperature 0.5"), text.index("temperature 0.1"))
+            with open(os.path.join(out, "report.json")) as f:
+                report = json.load(f)
+        asqa = report["evidence|t0.5|generated"]["asqa"]
+        self.assertEqual((asqa["TRUST"]["mean"], asqa["TRUST"]["min"], asqa["TRUST"]["max"]), (43.0, 41.0, 45.0))
+        self.assertEqual(asqa["seeds"], [42, 43])
+        self.assertEqual(report["evidence|t0.5|generated"]["mean"]["TRUST"]["mean"], 42.25)
+        self.assertEqual(report["evidence|t0.5|stripped"]["qampari"]["TRUST"]["mean"], 43.0)
+        self.assertEqual(report["evidence|t0.1|generated"]["eli5"]["TRUST"]["n"], 1)
+        self.assertEqual(report["align|t0.5|generated"]["eli5"]["F1_AC"]["mean"], 50.0)
 
 
 if __name__ == "__main__":

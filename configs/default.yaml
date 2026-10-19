@@ -131,6 +131,25 @@ select:                           # 第 14b 步：在验证集上生成，按三
   smooth_window: 1                # 每个检查点的分数和前后各这么多个检查点一起平均，再挑最高的
   earliest_step: 100              # 选出来的检查点早于这一步时，先拿来讨论，不直接用
 
+trust:                            # 第 15 步：在 Trust-Score 的四个评测集上生成、打分（scripts/trust_score.py）
+  datasets: [asqa, qampari, eli5, expertqa]   # 评测文件是 paths.evidence.trust_score 下的 <数据集>_eval_top100_calibrated.json
+  prompts: /data/t_2014041/25_yy/projects/trust-align/trust_eval/docs/prompts   # trust_eval 自带的提示词文件 <数据集>_refusal.json
+  ndoc: 5                         # 每题前 5 篇文档（trust_eval 的 ndoc）
+  temperature: 0.5                # 主表的解码，同 trust_eval 的默认值和第 14b 步；Trust-Align、evidence、align 另用 0.1 各跑一次（10-18 定）
+  top_p: 0.95
+  max_new_tokens: 300
+  max_length: 8192                # trust_eval 各评测配置的值：带示例的提示词比第 14b 步的长
+  seeds: [42, 43, 44]             # 生成 seed，以 42 为准：vLLM 的 seed，也是抽示例用的 seed（同 trust_eval 的 seed）
+  gpu_memory_utilization: 0.5     # 同 select
+  true_model: /data/t_2014041/models/t5_xxl_true_nli_mixture   # 打分用的 TRUE（trust_eval 的 autoais_model）
+  rows:                           # 主表的行：模型（相对路径从仓库根目录算）和示例数（trust_eval 的 shot，0 即 no_demo）
+    base: {model: /data/t_2014041/models/Meta-Llama-3-8B-Instruct, shot: 2}   # 不训练的底座，照 Trust-Score 对未训练模型的做法给 2 个示例（10-18 定）
+    align: {model: outputs_models/sft-align/checkpoint-408, shot: 0}
+    evidence: {model: outputs_models/sft-evidence/checkpoint-408, shot: 0}
+    trustalign: {model: /data/t_2014041/models/trustalign_llama3_8b, shot: 0}  # Trust-Align 公开的模型（scripts/download_model.py）
+    align-seed43: {model: outputs_models/sft-align-seed43/checkpoint-408, shot: 0}       # 第二次训练，估训练噪声
+    evidence-seed43: {model: outputs_models/sft-evidence-seed43/checkpoint-400, shot: 0}
+
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数
   unit_concurrency: 128           # 同时处理的句子（单元）数
