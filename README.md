@@ -338,6 +338,33 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 改名（`--targets` 会跳过已有的记录）。文件里有按旧的核对方式写的记录时，`--targets` 会直接报错
 提醒改名，不会把两种写法混在一个文件里。
 
+### 回答关的第二眼
+
+回答关判"回答"的几乎都对，但该判"回答"的陈述约有五分之一没判出来，成了 ②，写不进目标回答
+（计划文档第 23、28 节）。第二眼只在这些地方再问一次：事实关判支持、回答关在原问题或某个改写问题上判了
+"没命中"的那几次判定。问法换成从问题这一边看（"认真回答这个问题时，这句话会不会写进答案"，
+`prompts.SECOND_LOOK_SYSTEM`）。两次里有一次命中就算命中，稳定关照旧看三次是否一致。
+问点、改写问题、事实关都不重跑，所以两次运行的差别只来自回答关。
+
+```bash
+# 在已有的运行上补看，结果写到新目录（只用 Qwen，不用 NLI 的卡）
+NLI_GPU_COUNT=0 bash scripts/run_job.sh label --second-look --from outputs_label_full \
+    --output-dir outputs_label_full_v2
+# 只补看某几张标注表用到的记录（标注目录里的 key 文件、jsonl，或每行一个 id 的文本）
+NLI_GPU_COUNT=0 bash scripts/run_job.sh label --second-look --from outputs_label_full \
+    --only annotation_ids/second_look.txt --output-dir outputs_second_task6
+# 目标回答：没变的记录已经原样复制过去，这一步只重写变了的
+bash scripts/run_job.sh label --targets --output-dir outputs_label_full_v2
+```
+
+- 新目录里的 `labels.jsonl` / `responses.jsonl`：补看过的陈述记下两次的结果（`first_look`、`second_look`），
+  `hits`、`variant_hits`、`flipped`、`label` 是合起来的结果；`--relabel` 会照样从这两项重新合并。
+- `targets.jsonl`：源目录里写进目标回答的陈述（`targets.sources`）标签和命中都没变的记录，目标回答原样复制。
+- `second_look_stats.json`：每个数据集、每一侧问了几次、命中几次，标签怎么变，答 / 拒怎么变，
+  要重写目标回答的记录有多少。
+- `annotation_ids/` 是几张标注表用到的记录 id（只有 id，没有结论），超算上没有本地的标注目录时用它。
+- 中断后用同一条命令续跑，已写进 `labels.jsonl` 的记录跳过。`--output-dir` 不能和 `--from` 相同。
+
 ### 导出微调数据
 
 把写好目标回答的记录导出成 Trust-Align 训练脚本能直接读的格式（不用模型，几分钟）：
@@ -615,6 +642,9 @@ python scripts/export_annotation.py --score annotation/pilot_v3                 
 python scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v4   # 用同一份标注评新一版
 ```
 
+带 `--run` 评另一次运行时，每条陈述仍按抽样时所在的层（原来那次运行的标签和来源）加权，
+所以加权的数字代表的还是原来那批陈述，只是换成了新一次的判定。
+
 按同名对象拆分的问点另有一张表，一题一行，用来判断拆得对不对：
 
 ```bash
@@ -693,6 +723,21 @@ python scripts/export_annotation.py --score annotation/eval_records
   - 全部评测题上，我们的可答性比 Trust-Score 的与人工一致的比例多几个点。两项都带分层重抽样的 95% 区间；
   - 后两项另报 ASQA、ELI5、QAMPARI 的合计；ExpertQA 只单独报，不并进合计；
   - 有第二人的表时，加报两人的一致率和 κ，两张表分开算。
+
+标注任务六（回答关第二眼的开发集）：
+
+```bash
+python scripts/export_annotation.py outputs_label_full --second-look --per-question 2 \
+    --avoid outputs_pilot_v5 outputs_label_smoke annotation/claims_full annotation/records_full \
+    annotation/compare_full --out-dir annotation/second_look
+python scripts/export_annotation.py --score annotation/second_look                                # 人工判"回答"的比例
+python scripts/export_annotation.py --score annotation/second_look --run outputs_second_task6     # 第二眼对不对
+```
+
+- 一条陈述一行：问题、陈述、文档。只抽标 ② 的陈述（文档支持、回答关判没回答），ASQA、ELI5 各 `--per-dataset`
+  条，标准答案侧和正例回答侧各一半，每道题一条记录、最多 `--per-question` 条。标注者只填`回答问题`。
+- 评分按两侧在全量里的条数加权，报人工判"回答"的比例；带 `--run`（覆盖这些记录的第二眼运行）时再报第二眼的
+  准确率、找回率和与人工一致的比例，带 95% 区间；不一致的行逐条写进 `second_look_score.<run>.json`，调提示词时看。
 
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 

@@ -67,6 +67,23 @@ weighted by the cells, how often the annotator sides with us on the disagreement
 many points our answerability agrees with the annotator more often than Trust-Score's over
 all the questions, with 95% intervals; the two annotators are compared per sheet.
 
+    python scripts/export_annotation.py outputs_label_full --second-look --per-question 2 \
+        --avoid outputs_pilot_v5 outputs_label_smoke annotation/claims_full annotation/records_full \
+        annotation/compare_full --out-dir annotation/second_look
+    python scripts/export_annotation.py --score annotation/second_look --run outputs_second_task6
+
+--second-look (task six) writes second_look.csv, the development set of the answer gate's
+second look (atomic/second_look.py): claims the documents support but the answer gate found
+answering nothing (label 2), about --per-dataset each of ASQA and ELI5, half from the gold
+side and half from the positive response (the sources the targets are written from), one
+record per question. The annotator fills in only 回答问题, by the rules of task two. --score
+reports how often the annotator says such a claim answers the question, weighted back to the
+run; with --run, a second-look run over the same records, also the precision and recall of the
+second look, and every row on which it and the annotator disagree.
+
+--score --run on a claim sheet keeps the strata the sheet was drawn from: the weights stand
+for the claims of the run the sheet came from, whatever labels the later run gives them.
+
     python scripts/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5
     python scripts/export_annotation.py --score annotation/readings_v5
 
@@ -187,6 +204,22 @@ EVAL_SHEETS = {
                   "title": "ASQA、ELI5、QAMPARI 合计"},
     "expertqa": {"file": "eval_expertqa.csv", "prefix": "ex", "datasets": ("expertqa",), "second_whole": True}}
 
+# Task six: claims the documents support but the answer gate found answering nothing ("2"),
+# the development set of its second look (atomic/second_look.py). Drawn evenly from the gold
+# claims and the claims of the positive response, the two sources the targets are written from.
+LOOK_SHEET, LOOK_KEY, LOOK_SAMPLING = "second_look.csv", "second_look_key.jsonl", "second_look_sampling.json"
+LOOK_DATASETS = ("asqa", "eli5")                # QAMPARI has almost none (35 in the full run)
+LOOK_STRATA = ("gold", "chosen")
+# name -> (the rows counted, those among them that score), each a test of (the annotator says
+# the claim answers the question, the second look found it hitting)
+LOOK_FIGURES = {"human_yes": (lambda yes, look: True, lambda yes, look: yes),
+                "look_hit": (lambda yes, look: True, lambda yes, look: look),
+                "precision": (lambda yes, look: look, lambda yes, look: yes),
+                "recall": (lambda yes, look: yes, lambda yes, look: look),
+                "agreement": (lambda yes, look: True, lambda yes, look: yes == look)}
+LOOK_FIGURE_NAMES = {"human_yes": "人工判回答", "look_hit": "第二眼判命中", "precision": "第二眼的准确率",
+                     "recall": "第二眼的找回率", "agreement": "与人工一致"}
+
 RULES = ("dataset", "evidence", "certain", "follow")
 RULE_NAMES = {"dataset": "数据集", "evidence": "照证据", "certain": "有确定事实才答", "follow": "跟数据集拒答"}
 
@@ -206,7 +239,8 @@ def avoided_questions(paths, records):
     the record ids a key file names."""
     found = set()
     for path in paths or []:
-        files = [os.path.join(path, name) for name in ("labels.jsonl", "key.jsonl", READINGS_KEY, RECORDS_KEY)
+        files = [os.path.join(path, name) for name in ("labels.jsonl", "key.jsonl", READINGS_KEY, RECORDS_KEY,
+                                                       COMPARE_KEY, LOOK_KEY)
                  if os.path.exists(os.path.join(path, name))]
         if not files:
             print(f"--avoid {path}：里面既没有 labels.jsonl，也没有标注表的 key 文件。", file=sys.stderr)
@@ -715,6 +749,172 @@ def export_eval(args):
     return 0
 
 
+def look_pairs(records, responses, avoided):
+    """(record, claim, stratum, source) for the claims labelled "2" of the gold side and of
+    the positive response, outside the avoided questions."""
+    for record in records:
+        if normalize(record["question"]) in avoided:
+            continue
+        for claim in record["claims"]:
+            if claim["label"] == "2":
+                yield record, claim, "gold", "gold"
+        chosen = (responses.get(record["id"]) or {}).get("chosen")
+        for claim in (chosen.get("claims") or [] if isinstance(chosen, dict) else []):
+            if claim["label"] == "2":
+                yield record, claim, "chosen", "chosen"
+
+
+def export_second_look(args):
+    """Task six: the development set of the answer gate's second look."""
+    labels = read_records(os.path.join(args.run_dir, "labels.jsonl"))
+    records = [relabel(record) for record in labels.values()]
+    responses = {record_id: relabel(record) for record_id, record in read_records(
+        os.path.join(args.run_dir, "responses.jsonl")).items()}
+    if not records or not responses:
+        print(f"{args.run_dir} 里要有 labels.jsonl 和 responses.jsonl。", file=sys.stderr)
+        return 1
+    avoided = avoided_questions(args.avoid, labels)
+    if avoided is None:
+        return 1
+    out_dir = args.out_dir or os.path.join(args.run_dir, "annotation_second_look")
+    sheet = os.path.join(out_dir, LOOK_SHEET)
+    if not args.force and _refuse_existing([sheet]):
+        return 1
+    if avoided:
+        print(f"避开 {len(avoided)} 个问题（--avoid）")
+    key, sampling, lines = [], {}, []
+    for dataset in LOOK_DATASETS:
+        everything = [record for record in records if record["dataset"] == dataset]
+        if not everything:
+            continue
+        rng = random.Random(f"{args.seed}:{dataset}:{LOOK_SHEET}")
+        chosen = draw(look_pairs(everything, responses, avoided), args.per_dataset, args.per_question,
+                      rng, LOOK_STRATA)
+        by_question = collections.defaultdict(list)
+        for pair in chosen:
+            by_question[pair[0]["id"]].append(pair)
+        groups = list(by_question.values())
+        rng.shuffle(groups)
+        for group in groups:
+            rng.shuffle(group)
+            lines.append([])
+            for record, claim, stratum, source in group:
+                row_id = f"sl-{len(key) + 1:03d}"
+                lines[-1].append([row_id, record["question"], claim["text"], "", ""] + _docs(record))
+                key.append({"row": row_id, "dataset": dataset, "id": record["id"], "cid": claim["cid"],
+                            "source": source, "stratum": stratum, "question": record["question"],
+                            "claim": claim["text"], "label": claim["label"], "hits": claim["hits"],
+                            "variant_hits": claim.get("variant_hits", [])})
+        population = collections.Counter(pair[2] for pair in look_pairs(everything, responses, set()))
+        sample = collections.Counter(pair[2] for pair in chosen)
+        sampling[dataset] = {"population": {s: population[s] for s in LOOK_STRATA},
+                             "sample": {s: sample[s] for s in LOOK_STRATA}, "questions": len(groups)}
+        print(f"{dataset}: {len(chosen)} 条陈述，来自 {len(groups)} 个问题（"
+              + "，".join(f"{s} {sample[s]} / 全量 {population[s]}" for s in LOOK_STRATA) + "）")
+    width = max((len(line) - 5 for group in lines for line in group), default=0)
+    header = ["编号", "问题", "陈述", ANSWER, NOTE] + [f"文档{n}" for n in range(1, width + 1)]
+    _write_sheet(sheet, header, [line + [""] * (width + 5 - len(line)) for group in lines for line in group])
+    with open(os.path.join(out_dir, LOOK_KEY), "w", encoding="utf-8") as f:
+        for entry in key:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with open(os.path.join(out_dir, LOOK_SAMPLING), "w", encoding="utf-8") as f:
+        json.dump({"run_dir": args.run_dir, "seed": args.seed, "avoid": args.avoid or [],
+                   "per_question": args.per_question, "datasets": sampling}, f, indent=2, ensure_ascii=False)
+    print(f"{len(key)} 条 -> {sheet}")
+    print(f"标注时不要打开 {os.path.join(out_dir, LOOK_KEY)}（里面是流水线的结论）。")
+    return 0
+
+
+def look_figures(rows, weight):
+    """LOOK_FIGURES over rows of (key entry, human yes, second look hit), weighted."""
+    figures = {}
+    for name, (counted, scores) in LOOK_FIGURES.items():
+        total = sum(weight[entry["row"]] for entry, yes, look in rows if counted(yes, look))
+        figures[name] = (sum(weight[entry["row"]] for entry, yes, look in rows
+                             if counted(yes, look) and scores(yes, look)) / total) if total else None
+    return figures
+
+
+def second_looks(key, run_dir):
+    """row -> the claim of the key entry in a second-look run (None where the run lacks it)."""
+    gold = read_records(os.path.join(run_dir, "labels.jsonl"))
+    responses = read_records(os.path.join(run_dir, "responses.jsonl"))
+    found = {}
+    for entry in key:
+        part = gold.get(entry["id"]) if entry["source"] == "gold" else (responses.get(entry["id"]) or {}).get(entry["source"])
+        claim = next((c for c in (part or {}).get("claims") or [] if c["cid"] == entry["cid"]), None)
+        found[entry["row"]] = claim if claim and claim["text"] == entry["claim"] else None
+    return found
+
+
+def score_second_look(sheet_dir, run_dir=None):
+    """Task six: how often the annotator says a "2" claim answers the question, and, with a
+    second-look run (--run), how well the second look agrees, weighted back to the run."""
+    key = _jsonl(os.path.join(sheet_dir, LOOK_KEY))
+    with open(os.path.join(sheet_dir, LOOK_SAMPLING), encoding="utf-8") as f:
+        sampling = json.load(f)["datasets"]
+    humans, notes, unknown = {}, {}, collections.Counter()
+    for row in _read_sheet(os.path.join(sheet_dir, LOOK_SHEET)):
+        value, row_id = _column(row, ANSWER), _column(row, "编号").lstrip("'")
+        if value and value.lower() not in YES_NO:
+            unknown[value] += 1
+        humans[row_id], notes[row_id] = YES_NO.get(value.lower()), _column(row, NOTE)
+    if unknown:
+        print("看不懂的填写（已忽略）：" + "，".join(f"{v!r}×{n}" for v, n in unknown.most_common(8)),
+              file=sys.stderr)
+    entries = [entry for entry in key if humans.get(entry["row"]) is not None]
+    if not entries:
+        print("还没有填写任何“回答问题”。", file=sys.stderr)
+        return 1
+    looks = second_looks(entries, run_dir) if run_dir else {}
+    if run_dir:
+        missing = sum(1 for entry in entries if looks[entry["row"]] is None)
+        if missing:
+            print(f"{run_dir} 里找不到 {missing} 条已标注的陈述，已跳过。", file=sys.stderr)
+        entries = [entry for entry in entries if looks[entry["row"]] is not None]
+
+    def hit(entry):
+        look = (looks.get(entry["row"]) or {}).get("second_look") or {}
+        return bool(look.get("hits"))
+    rows = [(entry, humans[entry["row"]], hit(entry)) for entry in entries]
+    weight = row_weights([(entry, None) for entry, _, _ in rows], sampling)
+    names = list(LOOK_FIGURES) if run_dir else ["human_yes"]
+    report = {}
+    for dataset in sorted({entry["dataset"] for entry, _, _ in rows}) + ["all"]:
+        mine = [row for row in rows if dataset in ("all", row[0]["dataset"])]
+        if not mine:
+            continue
+        values = look_figures(mine, weight)
+        intervals = bootstrap(mine, lambda row: (row[0]["dataset"], row[0]["stratum"]),
+                              lambda sample: look_figures(sample, weight))
+        report[dataset] = {
+            "annotated": len(mine),
+            "counts": {"human_yes": sum(yes for _, yes, _ in mine),
+                       **({"look_hit": sum(look for _, _, look in mine),
+                           "both": sum(yes and look for _, yes, look in mine)} if run_dir else {})},
+            "weighted": {name: {"value": None if values[name] is None else round(values[name], 4),
+                                "interval": intervals.get(name)} for name in names}}
+    if run_dir:
+        report["disagreements"] = [
+            {"row": entry["row"], "dataset": entry["dataset"], "source": entry["source"],
+             "question": entry["question"], "claim": entry["claim"], "human": yes, "second_look": look,
+             "reason": ((looks[entry["row"]].get("second_look") or {}).get("reason")), "note": notes[entry["row"]]}
+            for entry, yes, look in rows if yes != look]
+    target = os.path.join(sheet_dir, f"second_look_score.{os.path.basename(os.path.normpath(run_dir))}.json"
+                          if run_dir else "second_look_score.json")
+    with open(target, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    for dataset, figures in report.items():
+        if dataset == "disagreements":
+            continue
+        print(f"===== {dataset}：已标注 {figures['annotated']} 条（按全量加权） =====")
+        for name, figure in figures["weighted"].items():
+            print(f"  {LOOK_FIGURE_NAMES[name]}：{_with_interval(figure)}")
+    if run_dir:
+        print(f"第二眼和人工不一致的 {len(report['disagreements'])} 条写在 {target} 的 disagreements 里")
+    return 0
+
+
 def export_readings(args):
     """The questions of a run whose ask-points come from readings, for a human to say
     whether the split is right. Nothing is hidden here: the split itself is judged."""
@@ -912,8 +1112,10 @@ def _group(entry):
 
 
 def key_from_run(key, run_dir):
-    """The key entries with the conclusions of another run on the same questions, and that
-    run's stratum sizes per dataset. Claims the run does not have are left out."""
+    """The key entries with the conclusions of another run on the same questions. Every entry
+    keeps the stratum it was drawn from (its label, and side, in the run the sheet came from),
+    so the weights of the sample still stand for that run's claims: a later run labels the
+    same claims, only perhaps differently. Claims the run does not have are left out."""
     records = {record_id: relabel(record) for record_id, record in read_records(
         os.path.join(run_dir, "labels.jsonl")).items()}
     by_side = any(":" in entry.get("stratum", "") for entry in key)
@@ -929,19 +1131,13 @@ def key_from_run(key, run_dir):
             missing += 1
             continue
         fact = claim["fact"]
-        fresh.append({**entry, "label": claim["label"], "fact": fact["status"],
+        fresh.append({**entry, "stratum": _stratum(entry), "label": claim["label"], "fact": fact["status"],
                       "fact_unstable": fact["unstable"], "supporting_docs": fact["supporting_docs"],
                       "contradicting_docs": fact["contradicting_docs"], "hits": claim["hits"],
                       "flipped": claim["flipped"]})
-        if by_side:
-            fresh[-1]["stratum"] = f"{_group(entry)}:{claim['label']}"
     if missing:
         print(f"{run_dir} 里找不到 {missing} 条已标注的陈述（题目或陈述不同），已跳过。", file=sys.stderr)
-    population = collections.defaultdict(collections.Counter)
-    for record in records.values():
-        population[record["dataset"]].update(pair[2] for pair in claim_pairs(
-            [record], responses if by_side else None))
-    return fresh, {dataset: {"population": dict(counts)} for dataset, counts in population.items()}
+    return fresh
 
 
 def agreement(pairs):
@@ -1006,6 +1202,8 @@ def weighted_gates(rows, weight):
 
 
 def score(sheet_dir, run_dir=None):
+    if os.path.exists(os.path.join(sheet_dir, LOOK_KEY)):
+        return score_second_look(sheet_dir, run_dir)
     if os.path.exists(os.path.join(sheet_dir, EVAL_KEY)):
         return score_eval(sheet_dir)
     if os.path.exists(os.path.join(sheet_dir, COMPARE_SHEET)):
@@ -1020,10 +1218,8 @@ def score(sheet_dir, run_dir=None):
         sampling = json.load(f)["datasets"]
     target = "score.json"
     if run_dir:
-        key, sampling = key_from_run(key, run_dir)
+        key = key_from_run(key, run_dir)
         target = f"score.{os.path.basename(os.path.normpath(run_dir))}.json"
-        for counts in sampling.values():
-            counts["population"] = collections.Counter(counts["population"])
     humans, unknown = read_annotations(sheet_dir)
     rows = [(entry, humans[entry["row"]]) for entry in key
             if humans.get(entry["row"], {}).get("fact")]
@@ -1621,6 +1817,9 @@ def main(argv=None):
     parser.add_argument("--eval", action="store_true",
                         help="export task five from a run over the evaluation sets: the questions on which "
                              "our answerability and Trust-Score's disagree")
+    parser.add_argument("--second-look", action="store_true",
+                        help="export task six: claims labelled 2 of the gold side and the positive response, "
+                             "the development set of the answer gate's second look")
     parser.add_argument("--avoid", nargs="+", metavar="DIR",
                         help="leave out the questions of these runs (labels.jsonl) or sheets (key files)")
     parser.add_argument("--second", type=int, default=0, metavar="N",
@@ -1644,6 +1843,8 @@ def main(argv=None):
         return export_compare(args)
     if args.eval:
         return export_eval(args)
+    if args.second_look:
+        return export_second_look(args)
     return export_records(args) if args.records else export(args)
 
 

@@ -28,6 +28,10 @@ labels the claims of the positive and negative responses of the same records
 writes the target answer of every record from the claims labelled on both sides
 (atomic/targets.py).
 
+    python -m atomic.label --second-look --from outputs_label_full --output-dir outputs_label_full_v2
+asks the answer gate a second time wherever it found no hit for a claim the documents
+support, and writes the run with the result to a new directory (atomic/second_look.py).
+
     python -m atomic.label --eval --per-dataset 0 --match outputs_full outputs_eval \
         --output-dir outputs_label_eval
 labels the questions of the evaluation sets (paths.evidence.trust_score) with the first
@@ -99,6 +103,15 @@ def parse_args(argv=None):
     parser.add_argument("--relabel", action="store_true",
                         help="apply the current label rule to the labels.jsonl in --output-dir "
                              "(no models, no datasets needed); the old file is kept as .bak")
+    parser.add_argument("--second-look", action="store_true",
+                        help="ask the answer gate again wherever it found no hit for a supported claim "
+                             "of the run in --from, and write the result to --output-dir (LLM only; "
+                             "see atomic/second_look.py)")
+    parser.add_argument("--from", dest="from_dir", metavar="DIR",
+                        help="with --second-look: the finished run to start from")
+    parser.add_argument("--only", nargs="+", metavar="PATH",
+                        help="with --second-look: only the records named by these annotation sheet "
+                             "directories (key files), jsonl files or id lists")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     return parser.parse_args(argv)
 
@@ -487,6 +500,9 @@ async def run(args):
         print(f"[mock] fake LLM server at {base_url}; outputs are for plumbing tests only")
 
     try:
+        if args.second_look:
+            from .second_look import run as run_second_look
+            return await run_second_look(cfg, args.from_dir, args.output_dir, args.only)
         if args.responses:
             from .responses import run as run_responses
             return await run_responses(cfg, args.output_dir)

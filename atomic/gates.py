@@ -9,6 +9,9 @@ Three gates, in this order:
   stability gate  the same judgement under a reworded question and reshuffled evidence,
                   plus how clear-cut the NLI scores were.
 
+The answer gate can be asked a second time, from the side of the question, wherever it found
+no hit for a supported claim (`look_again`; run by atomic/second_look.py on a finished run).
+
 Label of a claim:
   "3"             contradicted by the evidence
   "insufficient"  no document supports or contradicts it
@@ -56,8 +59,24 @@ def fact_summary(verdicts):
     }
 
 
+def combine_looks(claim):
+    """The answer-gate outcome of a claim the answer gate was asked about twice (atomic/
+    second_look.py): a judgement hits when the first or the second look hits. `first_look`
+    keeps what the answer gate found the first time; `second_look` what the second look
+    found where it was asked (None where it was not). A claim without both is left alone."""
+    first, second = claim.get("first_look"), claim.get("second_look")
+    if not first or not second:
+        return claim
+    claim["hits"] = sorted(set(first["hits"]) | set(second.get("hits") or []))
+    claim["variant_hits"] = [bool(before) or bool(again) for before, again
+                             in zip(first["variant_hits"], second["variant_hits"])]
+    claim["flipped"] = any(hit != bool(claim["hits"]) for hit in claim["variant_hits"])
+    return claim
+
+
 def relabel_claims(claims):
     for claim in claims:
+        combine_looks(claim)
         claim["fact"] = fact_summary(claim["fact"]["docs"])
         claim["label"] = assign_label(claim["fact"]["status"], claim["fact"]["unstable"],
                                       bool(claim["hits"]), claim["flipped"])
@@ -227,6 +246,53 @@ class Gates:
 
         key = "\x00".join([question, *ask_points, claim])
         return await self._once("answer_gate", key, call)
+
+    async def second_look(self, question, ask_points, claim):
+        """The answer gate asked again, from the side of the question (prompts.SECOND_LOOK_SYSTEM)."""
+        async def call():
+            try:
+                out = await self.llm.chat_json(
+                    prompts.second_look_messages(question, ask_points, claim),
+                    prompts.ANSWER_GATE_SCHEMA, "second_look", max_tokens=200)
+            except LLMUnprocessable:           # runaway output: counted, and read as "no hit"
+                self._count("second_look.fallback")
+                out = {"reason": "(the judge gave no usable output)"}
+            hits = sorted({h for h in out.get("hits") or []
+                           if isinstance(h, int) and 1 <= h <= len(ask_points)})
+            return {"hits": hits, "reason": str(out.get("reason", ""))}
+
+        key = "\x00".join([question, *ask_points, claim])
+        return await self._once("second_look", key, call)
+
+    async def look_again(self, question, ask_points, variants, claim):
+        """A labelled claim with the answer gate's second look wherever its first look found no
+        hit although the documents support the claim: on the question, and on every reworded
+        variant ([{"question", "ask_points"}]). The claim keeps its first look (`first_look`),
+        the second one (`second_look`), and gets the combined outcome and label. A claim the
+        documents do not support, or that every first look found hitting, comes back as it was."""
+        if claim["fact"]["status"] != "supported":
+            return claim
+        first = claim.get("first_look") or {"hits": claim["hits"], "reason": claim.get("reason", ""),
+                                            "variant_hits": list(claim["variant_hits"]),
+                                            "flipped": claim["flipped"]}
+        asks = [] if first["hits"] else [(None, question, ask_points)]
+        asks += [(n, variant["question"], variant["ask_points"])
+                 for n, (variant, hit) in enumerate(zip(variants, first["variant_hits"])) if not hit]
+        if not asks:
+            return claim
+        found = await asyncio.gather(*(self.second_look(q, points, claim["text"]) for _, q, points in asks))
+        second = {"hits": None, "reason": None, "variant_hits": [None] * len(first["variant_hits"])}
+        for (where, _, _), out in zip(asks, found):
+            self._count("second_look.asked")
+            self._count("second_look.hit", bool(out["hits"]))
+            if where is None:
+                second["hits"], second["reason"] = out["hits"], out["reason"]
+            else:
+                second["variant_hits"][where] = bool(out["hits"])
+        again = combine_looks({**claim, "first_look": first, "second_look": second})
+        again["label"] = assign_label(again["fact"]["status"], again["fact"]["unstable"],
+                                      bool(again["hits"]), again["flipped"])
+        return again
 
     # ---------------------------------------------------------- fact gate
 

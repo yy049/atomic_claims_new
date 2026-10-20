@@ -20,7 +20,7 @@ from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
 from atomic.nli import MockNLI, NLIService
 from atomic.data import Sample
 from atomic.evidence import Doc, citations, is_refusal, iter_eval_samples, iter_prompt_samples, parse_prompt
-from atomic.gates import Gates, assign_label, coverage, relabel, valid_readings
+from atomic.gates import Gates, assign_label, coverage, fact_summary, relabel, valid_readings
 from atomic.pipeline import Pipeline, Unit, mask_answer
 from atomic.responses import list_items, sentence_citations, strip_citations
 from atomic import targets
@@ -1044,8 +1044,9 @@ class GateLLM:
     """LLM stub for the gates: fixed ask-points, hits looked up by (question, claim)."""
 
     def __init__(self, ask_points, hits, entail=True, contradicts=True, same_thing=True,
-                 paraphrases=("Q2?", "Q3?"), kind="fact"):
+                 paraphrases=("Q2?", "Q3?"), kind="fact", second=None):
         self.points, self.hits, self.entail, self.contradicts = ask_points, hits, entail, contradicts
+        self.second = second or {}                  # the second look: hits by (question, claim) or claim
         self.same_thing, self.kind = same_thing, kind
         self.rewordings = list(paraphrases)
         self.calls = collections.Counter()
@@ -1068,6 +1069,10 @@ class GateLLM:
             claim = user.rsplit("Claim: ", 1)[1]
             found = self.hits.get((question, claim), self.hits.get(claim, []))
             return {"reason": "stub", "hits": found}
+        if name == "second_look":
+            question = user.split("\n")[0][len("Question: "):]
+            claim = user.rsplit("Statement: ", 1)[1]
+            return {"reason": "second", "hits": self.second.get((question, claim), self.second.get(claim, []))}
         if name == "entail_judge":
             return {"entailed": self.entail}
         if name == "conflict_judge":
@@ -1115,6 +1120,47 @@ class GatesTest(unittest.TestCase):
         # the response side of a record is relabelled the same way
         self.assertEqual((record["chosen"]["claims"][0]["label"], record["chosen"]["coverage"]["behaviour"]),
                          ("3", "refuse"))
+
+    def test_second_look_is_asked_only_where_a_supported_claim_found_no_hit(self):
+        clear = fact_summary([{"doc": 1, "support": True, "clear": True}])
+        silent = fact_summary([{"doc": 1, "support": False, "clear": False}])
+
+        def claim(text, label, hits, variant_hits, fact=clear):
+            return {"cid": text, "text": text, "label": label, "hits": hits, "reason": "first",
+                    "variant_hits": variant_hits, "flipped": any(v != bool(hits) for v in variant_hits),
+                    "fact": fact}
+        claims = [claim("missed", "2", [], [False, False]), claim("answers", "1", [1], [True, True]),
+                  claim("wavers", "4", [1], [True, False]), claim("silent", "insufficient", [], [False, False], silent),
+                  claim("background", "2", [], [False, False])]
+        variants = [{"question": "Q2?", "ask_points": ["p2?"]}, {"question": "Q3?", "ask_points": ["p3?"]}]
+
+        async def go():
+            llm = GateLLM(["p?"], {}, second={"missed": [1], ("Q3?", "wavers"): [1]})
+            gates, stats = self.gates(llm, {})
+            again = [await gates.look_again("Q?", ["p?"], variants, c) for c in claims]
+            return again, llm.calls, stats
+        again, calls, stats = asyncio.run(go())
+        missed, answers, wavers, silent_claim, background = again
+        # asked on the question and both variants for the missed claim and the background, once for
+        # the variant the wavering claim missed; never for a claim every look found, or one without support
+        self.assertEqual((calls["second_look"], stats["second_look.asked"], stats["second_look.hit"]), (7, 7, 4))
+        self.assertEqual((missed["label"], missed["hits"], missed["variant_hits"], missed["flipped"]),
+                         ("1", [1], [True, True], False))
+        self.assertEqual(missed["first_look"], {"hits": [], "reason": "first", "variant_hits": [False, False],
+                                                "flipped": False})
+        self.assertEqual(missed["second_look"], {"hits": [1], "reason": "second", "variant_hits": [True, True]})
+        self.assertEqual((wavers["label"], wavers["second_look"]["hits"], wavers["second_look"]["variant_hits"]),
+                         ("1", None, [None, True]))
+        self.assertIs(answers, claims[1])
+        self.assertIs(silent_claim, claims[3])
+        self.assertEqual((background["label"], background["second_look"]["hits"]), ("2", []))
+        # --relabel keeps both looks: the combined outcome is derived again from them
+        record = {"ask_points": ["p?"], "coverage": None,
+                  "claims": [dict(missed, hits=[], label="2"), dict(wavers, flipped=True, label="4")]}
+        relabel(record)
+        self.assertEqual([(c["label"], c["hits"], c["flipped"]) for c in record["claims"]],
+                         [("1", [1], False), ("1", [1], False)])
+        self.assertEqual(record["coverage"]["behaviour"], "answer")
 
     def test_coverage_states(self):
         claims = [{"label": "1", "hits": [1]}, {"label": "4", "hits": [2]}, {"label": "insufficient", "hits": [3]},
@@ -1714,6 +1760,73 @@ class LabelCliTest(unittest.TestCase):
             self.assertEqual(code, 1)
             code, text = self.run_cli(root, "--targets", "--render")
             self.assertIn("1 条记录是按旧的核对方式写的", text)
+
+    def test_second_look_writes_a_new_run_and_keeps_the_targets_it_does_not_change(self):
+        question = "Which tribe was Squanto a member of?"
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            path = os.path.join(root, "align", "train", "data.jsonl")
+            with open(path) as f:
+                rows = [json.loads(line) for line in f]
+            rows.append({"prompt": alce_prompt(question, self.DOCS), "chosen": "Patuxet [2].",
+                         "rejected": "Wampanoag [1]."})
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            os.makedirs(os.path.join(root, "ours", "qampari"))
+            with open(os.path.join(root, "ours", "qampari", "claims.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "p1", "split": "train", "question": question,
+                                    "units": [{"idx": 0, "status": "passed", "text": "Patuxet"}],
+                                    "claims": [{"text": "Squanto was a member of the Patuxet tribe.", "type": "factual",
+                                                "flags": [], "sources": [0]}]}) + "\n")
+            for extra in ((), ("--responses",), ("--targets",)):
+                self.assertEqual(self.run_cli(root, *extra)[0], 0)
+            out, again = os.path.join(root, "out"), os.path.join(root, "again")
+            self.assertEqual(self.run_cli(root, "--second-look")[0], 1)                         # no --from
+            self.assertEqual(self.run_cli(root, "--second-look", "--from", out)[0], 1)          # into itself
+            code, text = self.run_cli(root, "--second-look", "--from", out, "--output-dir", again)
+            self.assertEqual(code, 0, text)
+
+            def read(directory, name):
+                with open(os.path.join(directory, name), encoding="utf-8") as f:
+                    return {r["id"]: r for r in map(json.loads, f)}
+            before, after = read(out, "labels.jsonl"), read(again, "labels.jsonl")
+            mayflower = [key for key, r in before.items() if r["dataset"] == "asqa"]
+            tribe = next(key for key, r in before.items() if r["dataset"] == "qampari")
+            # the background claim on Squanto now answers (the mock's second look takes everything)
+            squanto = {c["text"]: c for c in after[mayflower[0]]["claims"]}["Squanto was a member of the Patuxet tribe."]
+            self.assertEqual((squanto["first_look"]["hits"], squanto["second_look"]["hits"], squanto["label"]),
+                             ([], [1], "1"))
+            self.assertEqual([c["label"] for c in before[mayflower[0]]["claims"]], ["1", "3", "2", "insufficient"])
+            self.assertEqual([c["label"] for c in after[mayflower[0]]["claims"]], ["1", "3", "1", "insufficient"])
+            # nothing else is asked again: ask-points, variants and the fact gate stay as they were
+            self.assertEqual({k: v for k, v in after[mayflower[0]].items() if k not in ("claims", "coverage")},
+                             {k: v for k, v in before[mayflower[0]].items() if k not in ("claims", "coverage")})
+            self.assertEqual([c["fact"] for c in after[mayflower[0]]["claims"]],
+                             [c["fact"] for c in before[mayflower[0]]["claims"]])
+            self.assertEqual(after[tribe], before[tribe])
+            self.assertIn(tribe, read(again, "responses.jsonl"))
+            # only the target the second look did not change comes along; --targets writes the others
+            self.assertEqual(list(read(again, "targets.jsonl")), [tribe])
+            self.assertEqual(read(again, "targets.jsonl")[tribe], read(out, "targets.jsonl")[tribe])
+            with open(os.path.join(again, "second_look_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual((stats["all"]["gold"]["label_changes"], stats["all"]["records_to_rewrite"],
+                              stats["run"]["targets_kept"]), ({"2->1": len(mayflower)}, len(mayflower), 1))
+            self.assertIn(f"--targets --output-dir {again}", text)
+            self.assertIn(f"已完成 {len(before)} 条，待处理 0 条",
+                          self.run_cli(root, "--second-look", "--from", out, "--output-dir", again)[1])
+            code, text = self.run_cli(root, "--targets", "--output-dir", again)
+            self.assertEqual(code, 0, text)
+            written = read(again, "targets.jsonl")
+            self.assertEqual(len(written[mayflower[0]]["pool"]), len(read(out, "targets.jsonl")[mayflower[0]]["pool"]) + 1)
+            # --only: the records an annotation sheet names
+            ids = os.path.join(root, "ids.txt")
+            with open(ids, "w") as f:
+                f.write(tribe + "\n")
+            code, text = self.run_cli(root, "--second-look", "--from", out, "--only", ids,
+                                      "--output-dir", os.path.join(root, "only"))
+            self.assertEqual(code, 0, text)
+            self.assertEqual(list(read(os.path.join(root, "only"), "labels.jsonl")), [tribe])
 
     def test_responses_are_split_and_labelled_with_the_stored_ask_points(self):
         with tempfile.TemporaryDirectory() as root:
@@ -2629,6 +2742,92 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual(code, 0, text)
             with open(os.path.join(sheets, "score.run.json"), encoding="utf-8") as f:
                 self.assertEqual(json.load(f)["asqa"]["annotated"], 20)
+
+    def test_task_six_draws_background_claims_and_scores_the_second_look(self):
+        with tempfile.TemporaryDirectory() as root:
+            run, sheets, looked = (os.path.join(root, name) for name in ("run", "sheets", "looked"))
+            records, responses = [], []
+            for number in range(12):
+                for copy in range(2):                   # the same question with other documents
+                    record = self.record(number, ["1", "2", "2", "2", "insufficient"])
+                    record.update(id=f"align/train/{number}{copy}", dataset="eli5" if number % 2 else "asqa")
+                    records.append(record)
+                    side = [dict(claim, cid=f"c{n}", text=f"Response claim {n} of {record['id']}.")
+                            for n, claim in enumerate(self.record(number, ["2", "2", "1"])["claims"])]
+                    responses.append({"id": record["id"], "dataset": record["dataset"], "question": record["question"],
+                                      "ask_points": record["ask_points"], "chosen": {"text": "A.", "claims": side},
+                                      "rejected": {"text": "B.", "claims": side}})
+            self.write_jsonl(os.path.join(run, "labels.jsonl"), records)
+            self.write_jsonl(os.path.join(run, "responses.jsonl"), responses)
+            self.write_jsonl(os.path.join(root, "pilot", "labels.jsonl"), [self.record(0, ["1"])])
+            code, text = self.run_script(run, "--second-look", "--per-dataset", "8", "--per-question", "2",
+                                         "--avoid", os.path.join(root, "pilot"), "--out-dir", sheets)
+            self.assertEqual(code, 0, text)
+            self.assertEqual(self.run_script(run, "--second-look", "--out-dir", sheets)[0], 1)   # not overwritten
+            key = {entry["row"]: entry for entry in self.read_jsonl(os.path.join(sheets, export_annotation.LOOK_KEY))}
+            # claims labelled 2 only, evenly from the gold side and the positive response, per dataset
+            self.assertEqual({entry["label"] for entry in key.values()}, {"2"})
+            self.assertEqual(collections.Counter((e["dataset"], e["stratum"]) for e in key.values()),
+                             {(d, s): 4 for d in ("asqa", "eli5") for s in ("gold", "chosen")})
+            self.assertNotIn("= Question 0?", {e["question"] for e in key.values()})
+            records_of = collections.defaultdict(set)
+            for entry in key.values():
+                records_of[entry["question"]].add(entry["id"])
+            self.assertEqual({len(ids) for ids in records_of.values()}, {1})
+            self.assertLessEqual(max(collections.Counter(e["question"] for e in key.values()).values()), 2)
+            with open(os.path.join(sheets, export_annotation.LOOK_SAMPLING), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["datasets"]["asqa"]["population"], {"gold": 36, "chosen": 24})
+            rows = self.read_sheet(os.path.join(sheets, export_annotation.LOOK_SHEET))
+            self.assertEqual(list(rows[0])[:5], ["编号", "问题", "陈述", export_annotation.ANSWER, export_annotation.NOTE])
+            self.assertEqual(rows[0]["文档1"], "[1] T1\ntext one")
+            self.assertEqual(self.run_script("--score", sheets)[0], 1)                          # nothing filled in
+            # the annotator says a gold claim answers, a response claim does not
+            for row in rows:
+                row[export_annotation.ANSWER] = "是" if key[row["编号"]]["source"] == "gold" else "否"
+            self.save_sheet(os.path.join(sheets, export_annotation.LOOK_SHEET), rows)
+            code, text = self.run_script("--score", sheets)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "second_look_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            self.assertEqual(report["asqa"]["weighted"]["human_yes"]["value"], 0.6)           # 36 of 60, weighted
+            self.assertEqual(report["all"]["counts"], {"human_yes": 8})
+            # a second-look run that finds every gold claim and one response claim
+            gold_side = {r["id"]: r for r in records}
+            response_side = {r["id"]: r for r in responses}
+            extra = next(e for e in key.values() if e["source"] == "chosen")
+            for entry in key.values():
+                part = gold_side[entry["id"]] if entry["source"] == "gold" else response_side[entry["id"]]["chosen"]
+                claim = next(c for c in part["claims"] if c["cid"] == entry["cid"])
+                hits = [1] if entry["source"] == "gold" or entry is extra else []
+                claim["second_look"] = {"hits": hits, "reason": "why", "variant_hits": [None, None]}
+            self.write_jsonl(os.path.join(looked, "labels.jsonl"), gold_side.values())
+            self.write_jsonl(os.path.join(looked, "responses.jsonl"), response_side.values())
+            code, text = self.run_script("--score", sheets, "--run", looked)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "second_look_score.looked.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            figures = report["all"]["weighted"]
+            self.assertEqual((figures["recall"]["value"], report["all"]["counts"]),
+                             (1.0, {"human_yes": 8, "look_hit": 9, "both": 8}))
+            self.assertLess(figures["precision"]["value"], 1.0)
+            self.assertEqual([(d["row"], d["human"], d["second_look"], d["reason"]) for d in report["disagreements"]],
+                             [(extra["row"], False, True, "why")])
+
+    def test_another_run_is_scored_with_the_strata_the_sheet_was_drawn_from(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = os.path.join(root, "run")
+            record = self.record(0, ["2"])
+            record["claims"][0].update(label="2", hits=[1])            # the later run finds it answering
+            self.write_jsonl(os.path.join(run, "labels.jsonl"), [record])
+            entry = {"row": "asqa-001", "dataset": "asqa", "id": record["id"], "cid": "g0",
+                     "claim": record["claims"][0]["text"], "label": "2", "hits": []}
+            fresh = export_annotation.key_from_run([entry], run)
+            self.assertEqual((fresh[0]["label"], fresh[0]["hits"], fresh[0]["stratum"]), ("1", [1], "2"))
+
+    @staticmethod
+    def read_jsonl(path):
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
 
     def target(self, record_id, number, refuses, ours, levels, dataset="asqa"):
         pool = [{"pid": f"p{n}", "text": f"Fact {n}.", "level": level, "final": level, "hits": [1]}

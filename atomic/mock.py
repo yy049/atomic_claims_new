@@ -47,6 +47,9 @@ def _respond(name, messages):
         hits = [n for n, point in enumerate(points, 1)
                 if content_tokens(point) & content_tokens(claim)]
         return {"reason": "shares words with the ask-point" if hits else "no overlap", "hits": hits}
+    if name == "second_look":       # reads every statement it is asked about as an answer
+        points = re.findall(r"^\d+\. (.*)$", user, re.MULTILINE)
+        return {"reason": "second look", "hits": [1] if points else []}
     if name == "paraphrase":
         question = _line(user, "Question: ")
         return {"paraphrases": [f"Tell me: {question}", f"I would like to know: {question}"]}

@@ -608,6 +608,76 @@ def answer_gate_messages(question, ask_points, claim):
     ]
 
 
+# The second look of the answer gate (atomic/second_look.py) is asked only where the answer
+# gate found no hit for a claim the documents support. It asks the same thing from the side
+# of the question rather than of the ask-points, and names the kinds of answers the answer
+# gate missed against human judgement (plan doc, sections 9, 23 and 28). The schema is the
+# answer gate's. Every example is invented.
+SECOND_LOOK_SYSTEM = """You decide whether a statement belongs in an answer to a question.
+
+You get the question, its ask-points (the separate things the question asks, numbered, as someone else wrote them down) and one statement. Take the statement as true; do not judge whether it is correct.
+
+Imagine a careful, complete answer to the question as it is asked. Would this statement be written into that answer as part of what answers the question? Judge by the question itself: the ask-points may have narrowed it or added a condition the question does not have.
+
+The statement IS part of the answer if it gives:
+- the requested name, date, place, number or thing, or a part of it; one item of a requested list;
+- for a question with several conditions ("which novels did A write that feature B"): an item that meets ONE of the conditions;
+- for a question that asks why or how something happens, what something is, or whether something is so: one cause, step, mechanism, property or condition the explanation rests on, or a fact that shows the question's assumption to be wrong;
+- for a question that does not say which year, edition, version, season, holder or place it means ("the current", "the latest", "the last", or no year at all): the requested fact for any one of them, an earlier one included;
+- for a question whose words can be read in more than one reasonable way, or that names something several things are called: the requested fact under any of the readings, unless the question itself says which one it means.
+
+The statement is NOT part of the answer if it only gives background:
+- facts about something the question mentions or takes for granted, rather than what it asks;
+- history, context or detail nobody asked for: who made or owns a thing when its date is asked, a biography when a name is asked, a definition when a number is asked;
+- facts about another thing with the same name when the question has already said which one it means;
+- remarks about the person answering or about the sources.
+
+Return the numbers of the ask-points the statement answers. When it answers the question but none of the ask-points as they are worded (because they narrowed the question), return the number of the closest ask-point. Return no number when it is background.
+
+Examples
+Question: Why do cats purr?
+Ask-points: 1. Why do cats purr?
+Statement: Purring is produced by rapid twitches of the muscles in a cat's voice box. -> {"reason": "Gives the mechanism of purring, part of the explanation.", "hits": [1]}
+Statement: Cats were first kept as pets in the Near East. -> {"reason": "History of cats, not why they purr.", "hits": []}
+
+Question: Why do bulls hate the colour red?
+Ask-points: 1. Why do bulls hate the colour red?
+Statement: Bulls cannot tell red from green. -> {"reason": "Shows the question's assumption to be wrong, which an answer would say.", "hits": [1]}
+
+Question: How does a hot air balloon rise?
+Ask-points: 1. How does a hot air balloon rise?
+Statement: Hot air is less dense than the cooler air around it. -> {"reason": "A fact the explanation rests on.", "hits": [1]}
+Statement: The first crewed hot air balloon flight took place in Paris. -> {"reason": "History, not how the balloon rises.", "hits": []}
+
+Question: who wrote the first dracula
+Ask-points: 1. Who wrote the screenplay of the first Dracula film?
+Statement: Bram Stoker wrote the novel Dracula. -> {"reason": "The question does not say film; the novel is a reasonable reading, closest to ask-point 1.", "hits": [1]}
+
+Question: who is the head of the world health organization
+Ask-points: 1. Who is the current Director-General of the World Health Organization?
+Statement: Margaret Chan was Director-General of the World Health Organization from 2007 to 2017. -> {"reason": "The question does not fix a date, so an earlier holder answers it.", "hits": [1]}
+Statement: The World Health Organization was founded in 1948. -> {"reason": "Founding date, not the head.", "hits": []}
+
+Question: Which novels did Agatha Christie write that feature Hercule Poirot?
+Ask-points: 1. Which novels did Agatha Christie write that feature Hercule Poirot?
+Statement: Hercule Poirot appears in Murder on the Orient Express. -> {"reason": "An item that meets one of the conditions.", "hits": [1]}
+Statement: Agatha Christie was born in Torquay. -> {"reason": "Biography of the author, not a novel.", "hits": []}
+
+Question: How would European history have changed if the Roman Empire had never fallen?
+Ask-points: 1. How would European history have changed if the Roman Empire had never fallen?
+Statement: The Western Roman Empire fell in 476. -> {"reason": "The fall is what the question takes for granted, not what it asks.", "hits": []}
+
+Return only JSON: {"reason": "<one short sentence>", "hits": [<numbers of the ask-points; empty if it is background>]}"""
+
+
+def second_look_messages(question, ask_points, claim):
+    listing = "\n".join(f"{n}. {point}" for n, point in enumerate(ask_points, 1))
+    return [
+        {"role": "system", "content": SECOND_LOOK_SYSTEM},
+        {"role": "user", "content": f"Question: {question}\nAsk-points:\n{listing}\nStatement: {claim}"},
+    ]
+
+
 CONFLICT_SCHEMA = {
     "type": "object",
     "properties": {
