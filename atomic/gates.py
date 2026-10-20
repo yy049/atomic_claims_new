@@ -9,8 +9,8 @@ Three gates, in this order:
   stability gate  the same judgement under a reworded question and reshuffled evidence,
                   plus how clear-cut the NLI scores were.
 
-The answer gate can be asked a second time, from the side of the question, wherever it found
-no hit for a supported claim (`look_again`; run by atomic/second_look.py on a finished run).
+The answer gate can be asked a second time, from the question alone, wherever it found no hit
+for a supported claim (`look_again`; run by atomic/second_look.py on a finished run).
 
 Label of a claim:
   "3"             contradicted by the evidence
@@ -247,50 +247,77 @@ class Gates:
         key = "\x00".join([question, *ask_points, claim])
         return await self._once("answer_gate", key, call)
 
-    async def second_look(self, question, ask_points, claim):
-        """The answer gate asked again, from the side of the question (prompts.SECOND_LOOK_SYSTEM)."""
+    async def second_look(self, question, claim):
+        """The answer gate asked again from the question alone, without the ask-points: the
+        category of the claim (prompts.SECOND_LOOK_SYSTEM). {"category", "reason", "answers"}."""
         async def call():
             try:
-                out = await self.llm.chat_json(
-                    prompts.second_look_messages(question, ask_points, claim),
-                    prompts.ANSWER_GATE_SCHEMA, "second_look", max_tokens=200)
+                out = await self.llm.chat_json(prompts.second_look_messages(question, claim),
+                                               prompts.SECOND_LOOK_SCHEMA, "second_look", max_tokens=200)
             except LLMUnprocessable as err:    # runaway output: counted, and read as "no hit"
                 if err.code != "output_truncated":
                     raise                      # a rejected request says nothing about the claim
                 self._count("second_look.fallback")
                 out = {"reason": "(the judge gave no usable output)"}
-            hits = sorted({h for h in out.get("hits") or []
-                           if isinstance(h, int) and 1 <= h <= len(ask_points)})
-            return {"hits": hits, "reason": str(out.get("reason", ""))}
+            category = str(out.get("category") or "")
+            return {"category": category, "reason": str(out.get("reason", "")),
+                    "answers": category in prompts.SECOND_LOOK_ANSWERS}
 
-        key = "\x00".join([question, *ask_points, claim])
-        return await self._once("second_look", key, call)
+        return await self._once("second_look", "\x00".join([question, claim]), call)
+
+    async def closest_point(self, question, ask_points, claim):
+        """The ask-point a claim the second look found answering is put on: the only one there
+        is, or the one Qwen finds closest (the first one when its answer is unusable)."""
+        if len(ask_points) < 2:
+            return [1] if ask_points else []
+
+        async def call():
+            try:
+                out = await self.llm.chat_json(prompts.closest_point_messages(question, ask_points, claim),
+                                               prompts.CLOSEST_POINT_SCHEMA, "closest_ask_point", max_tokens=20)
+            except LLMUnprocessable as err:
+                if err.code != "output_truncated":
+                    raise
+                out = {}
+            number = out.get("ask_point")
+            if not isinstance(number, int) or not 1 <= number <= len(ask_points):
+                self._count("closest_ask_point.fallback")
+                number = 1
+            return [number]
+
+        return await self._once("closest_ask_point", "\x00".join([question, *ask_points, claim]), call)
 
     async def look_again(self, question, ask_points, variants, claim):
         """A labelled claim with the answer gate's second look wherever its first look found no
         hit although the documents support the claim: on the question, and on every reworded
         variant ([{"question", "ask_points"}]). The claim keeps its first look (`first_look`),
-        the second one (`second_look`), and gets the combined outcome and label. A claim the
-        documents do not support, or that every first look found hitting, comes back as it was."""
+        the second one (`second_look`: hits, reason and category on the question, hit and
+        category per variant), and gets the combined outcome and label. A claim the documents
+        do not support, or that every first look found hitting, comes back as it was."""
         if claim["fact"]["status"] != "supported":
             return claim
         first = claim.get("first_look") or {"hits": claim["hits"], "reason": claim.get("reason", ""),
                                             "variant_hits": list(claim["variant_hits"]),
                                             "flipped": claim["flipped"]}
-        asks = [] if first["hits"] else [(None, question, ask_points)]
-        asks += [(n, variant["question"], variant["ask_points"])
+        asks = [] if first["hits"] else [(None, question)]
+        asks += [(n, variant["question"])
                  for n, (variant, hit) in enumerate(zip(variants, first["variant_hits"])) if not hit]
         if not asks:
             return claim
-        found = await asyncio.gather(*(self.second_look(q, points, claim["text"]) for _, q, points in asks))
-        second = {"hits": None, "reason": None, "variant_hits": [None] * len(first["variant_hits"])}
-        for (where, _, _), out in zip(asks, found):
+        found = await asyncio.gather(*(self.second_look(q, claim["text"]) for _, q in asks))
+        width = len(first["variant_hits"])
+        second = {"hits": None, "reason": None, "category": None,
+                  "variant_hits": [None] * width, "variant_categories": [None] * width}
+        for (where, _), out in zip(asks, found):
             self._count("second_look.asked")
-            self._count("second_look.hit", bool(out["hits"]))
+            self._count("second_look.hit", out["answers"])
+            self._count(f"second_look.category.{out['category'] or 'none'}")
             if where is None:
-                second["hits"], second["reason"] = out["hits"], out["reason"]
+                second["hits"] = await self.closest_point(question, ask_points, claim["text"]) if out["answers"] else []
+                second["reason"], second["category"] = out["reason"], out["category"]
             else:
-                second["variant_hits"][where] = bool(out["hits"])
+                second["variant_hits"][where] = out["answers"]
+                second["variant_categories"][where] = out["category"]
         again = combine_looks({**claim, "first_look": first, "second_look": second})
         again["label"] = assign_label(again["fact"]["status"], again["fact"]["unstable"],
                                       bool(again["hits"]), again["flipped"])

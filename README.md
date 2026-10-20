@@ -342,8 +342,10 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 
 回答关判"回答"的几乎都对，但该判"回答"的陈述约有五分之一没判出来，成了 ②，写不进目标回答
 （计划文档第 23、28 节）。第二眼只在这些地方再问一次：事实关判支持、回答关在原问题或某个改写问题上判了
-"没命中"的那几次判定。问法换成从问题这一边看（"认真回答这个问题时，这句话会不会写进答案"，
-`prompts.SECOND_LOOK_SYSTEM`）。两次里有一次命中就算命中，稳定关照旧看三次是否一致。
+"没命中"的那几次判定。第二眼只看问题和陈述，不给问点，让 Qwen 把陈述归成五类之一
+（`prompts.SECOND_LOOK_SYSTEM`：重述问题的前提、给出所问的东西、解释要用到的事实、回答同一话题下的另一个问题、背景），
+"给出所问的东西"和"解释要用到的事实"算命中。原问题上命中了，再把它记到问点上：只有一个问点的直接记第 1 个，
+有几个问点的再问一次最接近哪个（`closest_ask_point`）。两次里有一次命中就算命中，稳定关照旧看三次是否一致。
 问点、改写问题、事实关都不重跑，所以两次运行的差别只来自回答关。
 
 ```bash
@@ -357,7 +359,8 @@ NLI_GPU_COUNT=0 bash scripts/run_job.sh label --second-look --from outputs_label
 bash scripts/run_job.sh label --targets --output-dir outputs_label_full_v2
 ```
 
-- 新目录里的 `labels.jsonl` / `responses.jsonl`：补看过的陈述记下两次的结果（`first_look`、`second_look`），
+- 新目录里的 `labels.jsonl` / `responses.jsonl`：补看过的陈述记下两次的结果（`first_look`、`second_look`，
+  后者含原问题上的 `category` 和每个改写问题的 `variant_categories`），
   `hits`、`variant_hits`、`flipped`、`label` 是合起来的结果；`--relabel` 会照样从这两项重新合并。
 - `targets.jsonl`：源目录里写进目标回答的陈述（`targets.sources`）标签和命中都没变的记录，目标回答原样复制。
 - `second_look_stats.json`：每个数据集、每一侧问了几次、命中几次，标签怎么变，答 / 拒怎么变，
@@ -739,7 +742,8 @@ python scripts/export_annotation.py --score annotation/second_look --run outputs
 - 一条陈述一行：问题、陈述、文档。只抽标 ② 的陈述（文档支持、回答关判没回答），ASQA、ELI5 各 `--per-dataset`
   条，标准答案侧和正例回答侧各一半，每道题一条记录、最多 `--per-question` 条。标注者只填`回答问题`。
 - 评分按两侧在全量里的条数加权，报人工判"回答"的比例；带 `--run`（覆盖这些记录的第二眼运行）时再报第二眼的
-  准确率、找回率和与人工一致的比例，带 95% 区间；不一致的行逐条写进 `second_look_score.<run>.json`，调提示词时看。
+  准确率、找回率、误判（人工判"否"的里第二眼判命中的比例）和与人工一致的比例，带 95% 区间；
+  不一致的行（含第二眼给的类别和理由）逐条写进 `second_look_score.<run>.json`，调提示词时看。
 
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 

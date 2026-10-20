@@ -609,71 +609,101 @@ def answer_gate_messages(question, ask_points, claim):
 
 
 # The second look of the answer gate (atomic/second_look.py) is asked only where the answer
-# gate found no hit for a claim the documents support. It asks the same thing from the side
-# of the question rather than of the ask-points, and names the kinds of answers the answer
-# gate missed against human judgement (plan doc, sections 9, 23 and 28). The schema is the
-# answer gate's. Every example is invented.
-SECOND_LOOK_SYSTEM = """You decide whether a statement belongs in an answer to a question.
+# gate found no hit for a claim the documents support. Version 2 (plan doc, section 28): the
+# first version, worded from the side of the question but shown the ask-points, kept the answer
+# gate's "does it answer directly" standard and followed ask-points that had narrowed the
+# question. So the second look now sees the question alone and sorts the statement into a
+# category; `SECOND_LOOK_ANSWERS` are the categories that count as a hit, and a hit is put on
+# an ask-point afterwards (closest_point_messages). Every example is invented.
+SECOND_LOOK_CATEGORIES = ["restates", "answer", "explanation", "other_question", "background"]
+SECOND_LOOK_ANSWERS = ("answer", "explanation")
 
-You get the question, its ask-points (the separate things the question asks, numbered, as someone else wrote them down) and one statement. Take the statement as true; do not judge whether it is correct.
+SECOND_LOOK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "reason": {"type": "string"},
+        "category": {"type": "string", "enum": SECOND_LOOK_CATEGORIES},
+    },
+    "required": ["reason", "category"],
+    "additionalProperties": False,
+}
 
-Imagine a careful, complete answer to the question as it is asked. Would this statement be written into that answer as part of what answers the question? Judge by the question itself: the ask-points may have narrowed it or added a condition the question does not have.
+SECOND_LOOK_SYSTEM = """You sort a statement by what it does for an answer to a question.
 
-The statement IS part of the answer if it gives:
-- the requested name, date, place, number or thing, or a part of it; one item of a requested list;
+You get a question and one statement. Take the statement as true; do not judge whether it is correct. Judge by the question as it is written. An answer is made of many statements and this is one of them, so it does not have to answer the question directly or completely.
+
+Go through the categories in this order and take the first that fits.
+
+1. "restates": it only says again what the question itself states or takes for granted, and adds nothing an answer needs. "Why does ice float?" - "Ice floats on water." A statement that also gives a cause, step or other part of the answer is not "restates".
+
+2. "answer": it gives what the question asks for, or a part of it:
+- the requested name, date, place, number or thing; one item of a requested list;
 - for a question with several conditions ("which novels did A write that feature B"): an item that meets ONE of the conditions;
-- for a question that asks why or how something happens, what something is, or whether something is so: one cause, step, mechanism, property or condition the explanation rests on, or a fact that shows the question's assumption to be wrong;
 - for a question that does not say which year, edition, version, season, holder or place it means ("the current", "the latest", "the last", or no year at all): the requested fact for any one of them, an earlier one included;
 - for a question whose words can be read in more than one reasonable way, or that names something several things are called: the requested fact under any of the readings, unless the question itself says which one it means.
 
-The statement is NOT part of the answer if it only gives background:
-- facts about something the question mentions or takes for granted, rather than what it asks;
-- history, context or detail nobody asked for: who made or owns a thing when its date is asked, a biography when a name is asked, a definition when a number is asked;
-- facts about another thing with the same name when the question has already said which one it means;
-- remarks about the person answering or about the sources.
+3. "explanation": the question asks why or how something happens, what something is, or whether something is so, and the statement is a fact an explanation would use: a cause, step, mechanism, property, condition, comparison or example, even when it is only one link and does not finish the explanation by itself. A fact that shows the question's assumption to be wrong is also "explanation".
 
-Return the numbers of the ask-points the statement answers. When it answers the question but none of the ask-points as they are worded (because they narrowed the question), return the number of the closest ask-point. Return no number when it is background.
+4. "other_question": it answers a different question about the same subject: how to prevent or treat something when the question asks why it happens, what a thing is used for when the question asks how it works.
+
+5. "background": anything else about the subject that an answer would not use: history, a biography, who made or owns a thing when its date is asked, a definition of something the question only mentions, facts about another thing with the same name when the question has already said which one it means, remarks about the person answering or about the sources.
 
 Examples
 Question: Why do cats purr?
-Ask-points: 1. Why do cats purr?
-Statement: Purring is produced by rapid twitches of the muscles in a cat's voice box. -> {"reason": "Gives the mechanism of purring, part of the explanation.", "hits": [1]}
-Statement: Cats were first kept as pets in the Near East. -> {"reason": "History of cats, not why they purr.", "hits": []}
+Statement: Purring is produced by rapid twitches of the muscles in a cat's voice box. -> {"reason": "Gives the mechanism of purring.", "category": "explanation"}
+Statement: Cats were first kept as pets in the Near East. -> {"reason": "History of cats, not why they purr.", "category": "background"}
+
+Question: Why does ice float on water?
+Statement: Ice floats on water. -> {"reason": "Says again what the question takes for granted.", "category": "restates"}
+Statement: Water expands when it freezes. -> {"reason": "One link of the explanation, though it does not mention density.", "category": "explanation"}
 
 Question: Why do bulls hate the colour red?
-Ask-points: 1. Why do bulls hate the colour red?
-Statement: Bulls cannot tell red from green. -> {"reason": "Shows the question's assumption to be wrong, which an answer would say.", "hits": [1]}
+Statement: Bulls cannot tell red from green. -> {"reason": "Shows the question's assumption to be wrong.", "category": "explanation"}
 
-Question: How does a hot air balloon rise?
-Ask-points: 1. How does a hot air balloon rise?
-Statement: Hot air is less dense than the cooler air around it. -> {"reason": "A fact the explanation rests on.", "hits": [1]}
-Statement: The first crewed hot air balloon flight took place in Paris. -> {"reason": "History, not how the balloon rises.", "hits": []}
+Question: Why do we get hiccups?
+Statement: Hiccups are caused by sudden contractions of the diaphragm. -> {"reason": "Gives the cause.", "category": "explanation"}
+Statement: Holding your breath can stop hiccups. -> {"reason": "How to stop hiccups, not why they happen.", "category": "other_question"}
 
 Question: who wrote the first dracula
-Ask-points: 1. Who wrote the screenplay of the first Dracula film?
-Statement: Bram Stoker wrote the novel Dracula. -> {"reason": "The question does not say film; the novel is a reasonable reading, closest to ask-point 1.", "hits": [1]}
+Statement: Bram Stoker wrote the novel Dracula. -> {"reason": "The question does not say film; the novel is a reasonable reading.", "category": "answer"}
 
 Question: who is the head of the world health organization
-Ask-points: 1. Who is the current Director-General of the World Health Organization?
-Statement: Margaret Chan was Director-General of the World Health Organization from 2007 to 2017. -> {"reason": "The question does not fix a date, so an earlier holder answers it.", "hits": [1]}
-Statement: The World Health Organization was founded in 1948. -> {"reason": "Founding date, not the head.", "hits": []}
+Statement: Margaret Chan was Director-General of the World Health Organization from 2007 to 2017. -> {"reason": "The question does not fix a date, so an earlier holder answers it.", "category": "answer"}
+Statement: The World Health Organization was founded in 1948. -> {"reason": "Founding date, not the head.", "category": "background"}
 
 Question: Which novels did Agatha Christie write that feature Hercule Poirot?
-Ask-points: 1. Which novels did Agatha Christie write that feature Hercule Poirot?
-Statement: Hercule Poirot appears in Murder on the Orient Express. -> {"reason": "An item that meets one of the conditions.", "hits": [1]}
-Statement: Agatha Christie was born in Torquay. -> {"reason": "Biography of the author, not a novel.", "hits": []}
+Statement: Hercule Poirot appears in Murder on the Orient Express. -> {"reason": "An item that meets one of the conditions.", "category": "answer"}
+Statement: Agatha Christie was born in Torquay. -> {"reason": "Biography of the author, not a novel.", "category": "background"}
 
 Question: How would European history have changed if the Roman Empire had never fallen?
-Ask-points: 1. How would European history have changed if the Roman Empire had never fallen?
-Statement: The Western Roman Empire fell in 476. -> {"reason": "The fall is what the question takes for granted, not what it asks.", "hits": []}
+Statement: The Western Roman Empire fell in 476. -> {"reason": "The fall is what the question takes for granted.", "category": "restates"}
 
-Return only JSON: {"reason": "<one short sentence>", "hits": [<numbers of the ask-points; empty if it is background>]}"""
+Return only JSON: {"reason": "<one short sentence>", "category": "<restates | answer | explanation | other_question | background>"}"""
 
 
-def second_look_messages(question, ask_points, claim):
-    listing = "\n".join(f"{n}. {point}" for n, point in enumerate(ask_points, 1))
+def second_look_messages(question, claim):
     return [
         {"role": "system", "content": SECOND_LOOK_SYSTEM},
+        {"role": "user", "content": f"Question: {question}\nStatement: {claim}"},
+    ]
+
+
+CLOSEST_POINT_SCHEMA = {
+    "type": "object",
+    "properties": {"ask_point": {"type": "integer"}},
+    "required": ["ask_point"],
+    "additionalProperties": False,
+}
+
+CLOSEST_POINT_SYSTEM = """A question has been split into ask-points: the separate things it asks, numbered. A statement has been found to answer the question. Return the number of the ask-point it answers, or, when it answers none of them as they are worded, the one it comes closest to.
+
+Return only JSON: {"ask_point": <number>}"""
+
+
+def closest_point_messages(question, ask_points, claim):
+    listing = "\n".join(f"{n}. {point}" for n, point in enumerate(ask_points, 1))
+    return [
+        {"role": "system", "content": CLOSEST_POINT_SYSTEM},
         {"role": "user", "content": f"Question: {question}\nAsk-points:\n{listing}\nStatement: {claim}"},
     ]
 

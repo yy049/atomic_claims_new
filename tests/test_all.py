@@ -1044,13 +1044,15 @@ class GateLLM:
     """LLM stub for the gates: fixed ask-points, hits looked up by (question, claim)."""
 
     def __init__(self, ask_points, hits, entail=True, contradicts=True, same_thing=True,
-                 paraphrases=("Q2?", "Q3?"), kind="fact", second=None):
+                 paraphrases=("Q2?", "Q3?"), kind="fact", second=None, closest=None):
         self.points, self.hits, self.entail, self.contradicts = ask_points, hits, entail, contradicts
-        self.second = second or {}                  # the second look: hits by (question, claim) or claim
+        self.second = second or {}                  # the second look: category by (question, claim) or claim
+        self.closest = closest or {}                # the ask-point a second-look hit goes on, by claim
         self.same_thing, self.kind = same_thing, kind
         self.rewordings = list(paraphrases)
         self.calls = collections.Counter()
         self.ask_inputs = []
+        self.second_inputs = []
 
     async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
         self.calls[name] += 1
@@ -1072,10 +1074,13 @@ class GateLLM:
         if name == "second_look":
             question = user.split("\n")[0][len("Question: "):]
             claim = user.rsplit("Statement: ", 1)[1]
-            found = self.second.get((question, claim), self.second.get(claim, []))
+            self.second_inputs.append(user)
+            found = self.second.get((question, claim), self.second.get(claim, "background"))
             if isinstance(found, Exception):
                 raise found
-            return {"reason": "second", "hits": found}
+            return {"reason": "second", "category": found}
+        if name == "closest_ask_point":
+            return {"ask_point": self.closest.get(user.rsplit("Statement: ", 1)[1], 1)}
         if name == "entail_judge":
             return {"entailed": self.entail}
         if name == "conflict_judge":
@@ -1138,7 +1143,7 @@ class GatesTest(unittest.TestCase):
         variants = [{"question": "Q2?", "ask_points": ["p2?"]}, {"question": "Q3?", "ask_points": ["p3?"]}]
 
         async def go():
-            llm = GateLLM(["p?"], {}, second={"missed": [1], ("Q3?", "wavers"): [1]})
+            llm = GateLLM(["p?"], {}, second={"missed": "explanation", ("Q3?", "wavers"): "answer"})
             gates, stats = self.gates(llm, {})
             again = [await gates.look_again("Q?", ["p?"], variants, c) for c in claims]
             return again, llm.calls, stats
@@ -1151,12 +1156,16 @@ class GatesTest(unittest.TestCase):
                          ("1", [1], [True, True], False))
         self.assertEqual(missed["first_look"], {"hits": [], "reason": "first", "variant_hits": [False, False],
                                                 "flipped": False})
-        self.assertEqual(missed["second_look"], {"hits": [1], "reason": "second", "variant_hits": [True, True]})
-        self.assertEqual((wavers["label"], wavers["second_look"]["hits"], wavers["second_look"]["variant_hits"]),
-                         ("1", None, [None, True]))
+        self.assertEqual(missed["second_look"], {"hits": [1], "reason": "second", "category": "explanation",
+                                                 "variant_hits": [True, True],
+                                                 "variant_categories": ["explanation", "explanation"]})
+        self.assertEqual((wavers["label"], wavers["second_look"]["hits"], wavers["second_look"]["variant_hits"],
+                          wavers["second_look"]["variant_categories"]), ("1", None, [None, True], [None, "answer"]))
+        self.assertEqual((stats["second_look.category.explanation"], stats["second_look.category.background"]), (3, 3))
         self.assertIs(answers, claims[1])
         self.assertIs(silent_claim, claims[3])
-        self.assertEqual((background["label"], background["second_look"]["hits"]), ("2", []))
+        self.assertEqual((background["label"], background["second_look"]["hits"],
+                          background["second_look"]["category"]), ("2", [], "background"))
         # --relabel keeps both looks: the combined outcome is derived again from them
         record = {"ask_points": ["p?"], "coverage": None,
                   "claims": [dict(missed, hits=[], label="2"), dict(wavers, flipped=True, label="4")]}
@@ -1164,6 +1173,27 @@ class GatesTest(unittest.TestCase):
         self.assertEqual([(c["label"], c["hits"], c["flipped"]) for c in record["claims"]],
                          [("1", [1], False), ("1", [1], False)])
         self.assertEqual(record["coverage"]["behaviour"], "answer")
+
+    def test_the_second_look_sees_no_ask_points_and_puts_a_hit_on_the_closest_one(self):
+        claim = {"cid": "c", "text": "c", "label": "2", "hits": [], "reason": "first", "variant_hits": [False],
+                 "flipped": False, "fact": fact_summary([{"doc": 1, "support": True, "clear": True}])}
+        variants = [{"question": "Q2?", "ask_points": ["v1?", "v2?"]}]
+
+        async def go(points, category):
+            llm = GateLLM(points, {}, second={"c": category}, closest={"c": 2})
+            gates, stats = self.gates(llm, {})
+            return await gates.look_again("Q?", points, variants, claim), llm, stats
+        again, llm, stats = asyncio.run(go(["p1?", "p2?"], "answer"))
+        self.assertEqual(llm.second_inputs, ["Question: Q?\nStatement: c", "Question: Q2?\nStatement: c"])
+        # only the hit on the question is put on an ask-point; a variant's hit is only a yes
+        self.assertEqual((again["hits"], again["variant_hits"], again["label"], llm.calls["closest_ask_point"]),
+                         ([2], [True], "1", 1))
+        again, llm, _ = asyncio.run(go(["p?"], "explanation"))      # one ask-point: no need to ask
+        self.assertEqual((again["hits"], llm.calls["closest_ask_point"]), ([1], 0))
+        for category in ("restates", "other_question", "background"):
+            again, llm, _ = asyncio.run(go(["p1?", "p2?"], category))
+            self.assertEqual((again["hits"], again["second_look"]["category"], again["label"],
+                              llm.calls["closest_ask_point"]), ([], category, "2", 0))
 
     def test_a_rejected_second_look_is_an_error_and_runaway_output_reads_as_no_hit(self):
         claim = {"cid": "c", "text": "c", "label": "2", "hits": [], "reason": "first", "variant_hits": [],

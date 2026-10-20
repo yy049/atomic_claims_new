@@ -216,9 +216,11 @@ LOOK_FIGURES = {"human_yes": (lambda yes, look: True, lambda yes, look: yes),
                 "look_hit": (lambda yes, look: True, lambda yes, look: look),
                 "precision": (lambda yes, look: look, lambda yes, look: yes),
                 "recall": (lambda yes, look: yes, lambda yes, look: look),
+                "false_hit": (lambda yes, look: not yes, lambda yes, look: look),
                 "agreement": (lambda yes, look: True, lambda yes, look: yes == look)}
 LOOK_FIGURE_NAMES = {"human_yes": "人工判回答", "look_hit": "第二眼判命中", "precision": "第二眼的准确率",
-                     "recall": "第二眼的找回率", "agreement": "与人工一致"}
+                     "recall": "第二眼的找回率", "false_hit": "人工判否而第二眼判命中（误判）",
+                     "agreement": "与人工一致"}
 
 RULES = ("dataset", "evidence", "certain", "follow")
 RULE_NAMES = {"dataset": "数据集", "evidence": "照证据", "certain": "有确定事实才答", "follow": "跟数据集拒答"}
@@ -898,6 +900,7 @@ def score_second_look(sheet_dir, run_dir=None):
         report["disagreements"] = [
             {"row": entry["row"], "dataset": entry["dataset"], "source": entry["source"],
              "question": entry["question"], "claim": entry["claim"], "human": yes, "second_look": look,
+             "category": (looks[entry["row"]].get("second_look") or {}).get("category"),
              "reason": ((looks[entry["row"]].get("second_look") or {}).get("reason")), "note": notes[entry["row"]]}
             for entry, yes, look in rows if yes != look]
     target = os.path.join(sheet_dir, f"second_look_score.{os.path.basename(os.path.normpath(run_dir))}.json"
