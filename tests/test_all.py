@@ -3293,6 +3293,58 @@ class ExportTrainingTest(unittest.TestCase):
             self.assertIn("--targets --render", text)
 
 
+    def test_the_ablations_drop_or_move_the_marks_of_the_evidence_targets_and_nothing_else(self):
+        hedge, gap = "(uncertain)", "No answer was found in the search results for:"
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            # a partial answer of the same question: two facts, one uncertain, and a second ask-point it does not reach
+            with open(os.path.join(root, "align", "train", "data.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps({"prompt": alce_prompt("When did it sail?", self.DOCS),
+                                    "chosen": "In 1620 [1].", "rejected": self.REFUSAL}) + "\n")
+            partial = self.target("align/train/4", "When did it sail?", False, ["1", "4"])
+            partial["ask_points"] = ["When did it sail?", "Who sailed on it?"]
+            with open(os.path.join(root, "run", "targets.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(partial) + "\n")
+            code, text = self.run_script(root, "--rules", "evidence-plain", "evidence-shuffled")
+            self.assertEqual(code, 0, text)
+            self.assertIn("没法核对", text)
+            self.assertFalse(os.path.exists(os.path.join(root, "train", "evidence")))   # built to compare, not written
+            self.assertEqual(self.run_script(root, "--rules", "evidence")[0], 0)
+            code, text = self.run_script(root, "--rules", "evidence-plain", "evidence-shuffled", "--force")
+            self.assertEqual(code, 0, text)
+            self.assertIn("核对过", text)
+
+            def rows(rule):
+                return {**self.read(root, rule, "sft", "train"), **self.read(root, rule, "sft", "test")}
+            texts = {rule: {key: row["messages"][-1]["content"] for key, row in rows(rule).items()}
+                     for rule in ("evidence", "evidence-plain", "evidence-shuffled")}
+            self.assertEqual(texts["evidence"]["align/train/4"], "Fact 0 about When did it sail [1]. Fact 1 about When did "
+                             "it sail (uncertain) [2]. No answer was found in the search results for: Who sailed on it?")
+            # plain: two levels, the same facts without the mark and the gap sentence
+            self.assertEqual(texts["evidence-plain"]["align/train/4"],
+                             "Fact 0 about When did it sail [1]. Fact 1 about When did it sail [2].")
+            self.assertEqual(rows("evidence-plain")["align/train/4"]["behaviour"], "answer")
+            self.assertEqual(texts["evidence-plain"]["align/train/2"], self.REFUSAL)
+            self.assertFalse(any(hedge in t or gap in t for t in texts["evidence-plain"].values()))
+            # shuffled: the same text and as many marks per split, wherever they land
+            unmark = lambda t: t.replace(" " + hedge, "")
+            self.assertEqual({k: unmark(t) for k, t in texts["evidence-shuffled"].items()},
+                             {k: unmark(t) for k, t in texts["evidence"].items()})
+            for split in ("train", "test"):
+                count = lambda rule: sum(row["messages"][-1]["content"].count(hedge)
+                                         for row in self.read(root, rule, "sft", split).values())
+                self.assertEqual(count("evidence-shuffled"), count("evidence"))
+            with open(os.path.join(root, "train", "evidence-shuffled", "export_stats.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["shuffle_seed"], 42)
+
+            # targets that changed since evidence was exported would make the ablations differ in more than the marks
+            with open(os.path.join(root, "run", "targets.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(self.target("align/train/0", "When did it sail?", False, ["4"])) + "\n")
+            code, text = self.run_script(root, "--rules", "evidence-plain", "--force")
+            self.assertEqual(code, 1)
+            self.assertIn("1 条不同（例如 align/train/0）", text)
+
+
 class SelectCheckpointTest(unittest.TestCase):
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
     MARKED, ANSWER = "Paris is in France [1]. (uncertain)", "Paris is in France [1]."

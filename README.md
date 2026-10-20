@@ -386,6 +386,8 @@ python scripts/export_training.py outputs_label_full --out-dir outputs_train
 | `certain` | 同上，但至少有一条确定（①）的事实才回答 |
 | `follow` | 同上，但数据集拒答就跟着拒答 |
 | `align` | 数据集原来的正例：对照组 |
+| `evidence-plain` | 消融：`evidence` 的目标回答去掉"不确定"标记和缺答句，只剩回答 / 拒答两档 |
+| `evidence-shuffled` | 消融：`evidence` 的目标回答，标记随机挪到同一数据集、同一划分的别的作答句上，总数不变（`export.shuffle_seed`） |
 
 - `<版本>/sft/{train,test}`：`messages` = 用户消息（提示词，去掉数据集里已经套上的对话模板，
   与 SFT_Cited_Text 一致）+ 助手消息（正例）。
@@ -405,6 +407,10 @@ python scripts/export_training.py outputs_label_full --out-dir outputs_train
   只导出其中几个版本。
 - `targets.mark_answer_flips: false` 时，`targets.jsonl` 里还有没记下 `support_clear` 的事实就不导出，
   提示先跑 `--targets --render`；`export_stats.json` 记下导出时的这个开关。
+- 两个消融不在默认的 `export.rules` 里，要单独导出（`--rules evidence-plain evidence-shuffled`）。
+  消融只有在 evidence 训练用的就是同一批目标回答时才成立：`<out-dir>/evidence` 下有以前的导出时，
+  先核对 evidence 现在的正例和它逐条相同，有不同就什么都不写；没有以前的导出时提示没法核对。
+  `export_stats.json` 里 `uncertain_marks` 是标记的总数，shuffled 和 evidence 应该相同。
 
 ### 微调（SFT）
 

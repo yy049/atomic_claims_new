@@ -5,6 +5,8 @@
 #
 #   bash scripts/train_sft.sh evidence      # our target answers
 #   bash scripts/train_sft.sh align         # the control group: the dataset's own positives
+#   bash scripts/train_sft.sh evidence-plain     # ablations: evidence without the marks and gap
+#   bash scripts/train_sft.sh evidence-shuffled  # sentences / with the marks moved at random
 #
 # Long runs go through PBS (bash scripts/submit_train.sh evidence), or run in the background on the
 # GPU node without PBS (bash scripts/run_train.sh evidence).
@@ -32,7 +34,7 @@
 #                                     of the same version, for the training noise
 
 set -euo pipefail
-VERSION=${1:?usage: train_sft.sh <evidence|certain|follow|align>}
+VERSION=${1:?usage: train_sft.sh <evidence|certain|follow|align|evidence-plain|evidence-shuffled>}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 TRUST_ALIGN=${TRUST_ALIGN:-/data/t_2014041/25_yy/projects/trust-align}
 MODEL=${MODEL:-/data/t_2014041/models/Meta-Llama-3-8B-Instruct}

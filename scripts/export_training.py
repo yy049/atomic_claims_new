@@ -15,6 +15,12 @@ same rows as <split>.jsonl beside them. The rule decides the positive response:
   evidence / certain / follow   the target answer written by --targets, settled and rendered
                                 with targets.when_dataset_refuses set to the rule (no model)
   align                         the dataset's own positive response: the control group
+  evidence-plain                ablations of evidence (plan doc, sections 27 and 29): the same
+  evidence-shuffled             target answers, written without the mark on uncertain facts and
+                                the sentences about unanswered ask-points (plain: two levels,
+                                answer or refuse), or with the marks moved at random to other
+                                answering sentences of the same dataset and split, as many as
+                                there were (shuffled; export.shuffle_seed)
 Everything else is the same in every version: the records (those with a target and a
 non-empty positive response), the prompts, the negative responses and the split. The test
 split holds export.test_fraction of the questions, chosen by a hash of the question, with
@@ -26,6 +32,10 @@ unanswered ask-point) against the dataset's own decision, and how many DPO pairs
 same text on both sides: Align itself has such pairs (the refusal on both sides), and they
 teach DPO nothing.
 
+An ablation is only an ablation if evidence was trained on the same target answers: when
+<out-dir>/evidence holds an earlier export, its positive responses must equal the ones evidence
+gets now, or nothing is written.
+
 Needs the run's targets.jsonl and the training set the record ids name (paths.evidence.<source>
 for "<source>/<split>/<row>"). Without the `datasets` package, or with --jsonl-only, only the
 .jsonl files are written.
@@ -35,6 +45,7 @@ import collections
 import copy
 import json
 import os
+import random
 import shutil
 import sys
 import zlib
@@ -49,6 +60,8 @@ from atomic.targets import render, settle_behaviour  # noqa: E402
 
 TARGET_RULES = ("evidence", "certain", "follow")
 CONTROL = "align"
+ABLATIONS = {"evidence-plain": "plain", "evidence-shuffled": "shuffled"}    # of the rule "evidence"
+ALL_RULES = TARGET_RULES + (CONTROL,) + tuple(ABLATIONS)
 SPLITS = ("train", "test")
 FORMATS = ("sft", "dpo")
 
@@ -80,16 +93,53 @@ def raw_records(evidence_paths, ids):
     return found
 
 
-def positive(target, rule, cfg_targets):
-    """(text, behaviour) of the target answer when the dataset's refusals are handled by `rule`."""
-    settled = settle_behaviour(copy.deepcopy(target), {**cfg_targets, "when_dataset_refuses": rule})
-    return render(settled, cfg_targets), settled["behaviour"]
+def settled(target, rule, cfg_targets):
+    """The target with what the switches decide, when the dataset's refusals are handled by `rule`."""
+    return settle_behaviour(copy.deepcopy(target), {**cfg_targets, "when_dataset_refuses": rule})
 
 
-def build(targets, raw, rules, fraction, cfg_targets):
+def shuffle_marks(targets, seed):
+    """Settled targets (one dataset and split) with their marks moved: as many sentences as were
+    marked, drawn at random from every sentence the answers show. Refusals and the sentences
+    about unanswered ask-points stay as they are."""
+    moved = copy.deepcopy(targets)
+    slots = [(n, m) for n, target in enumerate(moved) if target["behaviour"] != "refuse"
+             for m, sentence in enumerate(target["sentences"]) if not sentence.get("dropped")]
+    marked = sum(bool(moved[n]["sentences"][m].get("hedged")) for n, m in slots)
+    chosen = set(random.Random(seed).sample(slots, marked))
+    for n, m in slots:
+        moved[n]["sentences"][m]["hedged"] = (n, m) in chosen
+    return moved
+
+
+def positives(entries, rule, cfg_targets, shuffle_seed):
+    """id -> (text, behaviour) of the positive response under `rule`, for entries of
+    (record id, target, split, the dataset's positive response)."""
+    if rule == CONTROL:
+        return {record_id: (chosen, "refuse" if is_refusal(chosen) else "answer")
+                for record_id, _, _, chosen in entries}
+    ablation = ABLATIONS.get(rule)
+    done = {record_id: settled(target, "evidence" if ablation else rule, cfg_targets)
+            for record_id, target, _, _ in entries}
+    if ablation == "plain":
+        return {record_id: (render(target, cfg_targets, marks=False),
+                            "refuse" if target["behaviour"] == "refuse" else "answer")
+                for record_id, target in done.items()}
+    if ablation == "shuffled":
+        groups = collections.defaultdict(list)
+        for record_id, target, split, _ in entries:
+            groups[(target["dataset"], split)].append(record_id)
+        for (dataset, split), ids in sorted(groups.items()):
+            done.update(zip(ids, shuffle_marks([done[record_id] for record_id in ids],
+                                               f"{shuffle_seed}/{dataset}/{split}")))
+    return {record_id: (render(target, cfg_targets), target["behaviour"]) for record_id, target in done.items()}
+
+
+def build(targets, raw, rules, fraction, cfg_targets, shuffle_seed=0):
     """({rule: {split: [{"sft": row, "dpo": row}]}}, records left out by reason)."""
     rows = {rule: {split: [] for split in SPLITS} for rule in rules}
     left_out = {"no_positive_response": [], "not_in_dataset": []}
+    entries, texts = [], {}
     for record_id in sorted(targets, key=_row_order):
         target = targets[record_id]
         if record_id not in raw:
@@ -101,11 +151,13 @@ def build(targets, raw, rules, fraction, cfg_targets):
             continue
         target.setdefault("readings", [])
         split = "test" if is_test(target["question"], fraction) else "train"
-        for rule in rules:
-            if rule == CONTROL:
-                text, behaviour = chosen, "refuse" if is_refusal(chosen) else "answer"
-            else:
-                text, behaviour = positive(target, rule, cfg_targets)
+        entries.append((record_id, target, split, chosen))
+        texts[record_id] = (prompt, rejected)
+    for rule in rules:
+        written = positives(entries, rule, cfg_targets, shuffle_seed)
+        for record_id, target, split, _ in entries:
+            prompt, rejected = texts[record_id]
+            text, behaviour = written[record_id]
             meta = {"id": record_id, "dataset": target["dataset"], "question": target["question"],
                     "dataset_refuses": bool(target["chosen_refuses"]), "behaviour": behaviour}
             rows[rule][split].append({
@@ -128,6 +180,7 @@ def figures(pairs, cfg_targets):
             ("dataset_refuses" if pair["dpo"]["dataset_refuses"] else "dataset_answers")
             + "__" + pair["dpo"]["behaviour"] for pair in pairs).items())),
         "with_uncertain_mark": sum(cfg_targets["hedge_mark"] in text for text in texts),
+        "uncertain_marks": sum(text.count(cfg_targets["hedge_mark"]) for text in texts),
         "with_unanswered_sentence": sum(gap in text for text in texts),
         "same_text_as_rejected": sum(pair["dpo"]["chosen"].strip() == pair["dpo"]["rejected"].strip()
                                      for pair in pairs),
@@ -143,6 +196,22 @@ def stats_of(rule_rows, cfg_targets):
         for dataset in sorted({pair["dpo"]["dataset"] for pair in pairs}):
             out[split][dataset] = figures([p for p in pairs if p["dpo"]["dataset"] == dataset], cfg_targets)
     return out
+
+
+def differs_from_export(rule_rows, path):
+    """Ids whose positive response differs from the earlier export at `path` (or that only one
+    of them has); None when there is no earlier export there."""
+    files = [os.path.join(path, "sft", f"{split}.jsonl") for split in SPLITS]
+    if not all(os.path.exists(name) for name in files):
+        return None
+    before = {}
+    for name in files:
+        with open(name, encoding="utf-8") as f:
+            for row in map(json.loads, f):
+                before[row["id"]] = row["messages"][-1]["content"]
+    now = {pair["sft"]["id"]: pair["sft"]["messages"][-1]["content"]
+           for split in SPLITS for pair in rule_rows[split]}
+    return sorted(key for key in before.keys() | now.keys() if before.get(key) != now.get(key))
 
 
 def write_rule(rule_rows, path, use_hf):
@@ -172,7 +241,7 @@ def main(argv=None):
     parser.add_argument("run_dir", help="a run with targets.jsonl, e.g. outputs_label_full")
     parser.add_argument("--out-dir", default="outputs_train")
     parser.add_argument("--rules", nargs="+", metavar="RULE",
-                        help=f"default export.rules; any of {', '.join(TARGET_RULES + (CONTROL,))}")
+                        help=f"default export.rules; any of {', '.join(ALL_RULES)}")
     parser.add_argument("--jsonl-only", action="store_true", help="do not write save_to_disk directories")
     parser.add_argument("--force", action="store_true", help="replace the directory of a rule that exists")
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
@@ -181,9 +250,9 @@ def main(argv=None):
 
     cfg = load_config(args.config, args.set)
     rules = args.rules or cfg["export"]["rules"]
-    unknown = [rule for rule in rules if rule not in TARGET_RULES + (CONTROL,)]
+    unknown = [rule for rule in rules if rule not in ALL_RULES]
     if unknown:
-        print(f"不认识的规则：{'、'.join(unknown)}（可选 {'、'.join(TARGET_RULES + (CONTROL,))}）", file=sys.stderr)
+        print(f"不认识的规则：{'、'.join(unknown)}（可选 {'、'.join(ALL_RULES)}）", file=sys.stderr)
         return 1
     fraction = cfg["export"]["test_fraction"]
     targets = read_records(os.path.join(args.run_dir, "targets.jsonl"))
@@ -211,23 +280,37 @@ def main(argv=None):
     except FileNotFoundError as err:
         print(err, file=sys.stderr)
         return 1
-    rows, left_out = build(targets, raw, rules, fraction, cfg["targets"])
+    ablations = [rule for rule in rules if rule in ABLATIONS]
+    built = rules + ["evidence"] if ablations and "evidence" not in rules else rules
+    rows, left_out = build(targets, raw, built, fraction, cfg["targets"], cfg["export"]["shuffle_seed"])
+    if ablations:
+        changed = differs_from_export(rows["evidence"], os.path.join(args.out_dir, "evidence"))
+        if changed is None:
+            print(f"（{args.out_dir}/evidence 下没有以前的导出，没法核对消融和训练用的 evidence 是否出自同样的目标回答）")
+        elif changed:
+            print(f"evidence 现在的正例和 {args.out_dir}/evidence 里以前导出的有 {len(changed)} 条不同"
+                  f"（例如 {changed[0]}）：消融就不只差在标记上了。确认 {args.run_dir}/targets.jsonl 和 targets 的配置"
+                  f"自那次导出以来没变；确实要换，先把 {args.out_dir}/evidence 挪开，evidence 也要重训。", file=sys.stderr)
+            return 1
+        else:
+            print(f"核对过：evidence 的正例和 {args.out_dir}/evidence 里训练用的一致")
     print(f"{args.run_dir}：{len(targets)} 条目标回答；正例为空的 {len(left_out['no_positive_response'])} 条、"
           f"训练集里找不到的 {len(left_out['not_in_dataset'])} 条不导出")
     sample = rows[rules[0]]
     print(f"验证集：{len({normalize(p['dpo']['question']) for p in sample['test']})} 题、{len(sample['test'])} 条；"
           f"训练集：{len({normalize(p['dpo']['question']) for p in sample['train']})} 题、{len(sample['train'])} 条"
           f"（按问题划分，各版本相同）")
-    print(f"{'规则':8}{'划分':6}{'记录':>7}{'回答':>7}{'部分':>6}{'拒答':>7}{'带不确定标记':>10}{'有缺答句':>8}{'正负例相同':>9}")
+    print(f"{'规则':16}{'划分':6}{'记录':>7}{'回答':>7}{'部分':>6}{'拒答':>7}{'带不确定标记':>10}{'标记数':>7}"
+          f"{'有缺答句':>8}{'正负例相同':>9}")
     os.makedirs(args.out_dir, exist_ok=True)
     for rule in rules:
         stats = stats_of(rows[rule], cfg["targets"])
         for split in SPLITS:
             f = stats[split]["all"]
             b = f["behaviour"]
-            print(f"{rule:10}{split:7}{f['records']:7}{b.get('answer', 0):8}{b.get('partial', 0):7}"
-                  f"{b.get('refuse', 0):8}{f['with_uncertain_mark']:14}{f['with_unanswered_sentence']:11}"
-                  f"{f['same_text_as_rejected']:12}")
+            print(f"{rule:18}{split:7}{f['records']:7}{b.get('answer', 0):8}{b.get('partial', 0):7}"
+                  f"{b.get('refuse', 0):8}{f['with_uncertain_mark']:14}{f['uncertain_marks']:10}"
+                  f"{f['with_unanswered_sentence']:11}{f['same_text_as_rejected']:12}")
         final = os.path.join(args.out_dir, rule)
         temp = os.path.join(args.out_dir, f".{rule}.tmp")
         if os.path.exists(temp):
@@ -235,6 +318,7 @@ def main(argv=None):
         write_rule(rows[rule], temp, use_hf)
         with open(os.path.join(temp, "export_stats.json"), "w", encoding="utf-8") as f:
             json.dump({"run": args.run_dir, "rule": rule, "test_fraction": fraction,
+                       **({"shuffle_seed": cfg["export"]["shuffle_seed"]} if ABLATIONS.get(rule) == "shuffled" else {}),
                        "targets": {key: cfg["targets"][key] for key in
                                    ("when_check_fails", "mark_answer_flips", "hedge_mark", "gap_sentence", "refusal")},
                        "left_out": left_out, **stats}, f, indent=2, ensure_ascii=False)

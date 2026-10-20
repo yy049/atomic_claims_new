@@ -118,6 +118,7 @@ export:                           # 微调数据（scripts/export_training.py）
   rules: [evidence, certain, follow, align]   # 每条记录的正例：evidence / certain / follow 是 targets.when_dataset_refuses
                                               # 取该值时的目标回答；align = 数据集原来的正例（对照组）
   test_fraction: 0.05             # 按问题留作验证集的比例（同一问题的所有记录在同一边；各版本用同一个划分）
+  shuffle_seed: 42                # 消融 evidence-shuffled 打乱标记用的随机种子（--rules evidence-plain evidence-shuffled 时导出）
 
 select:                           # 第 14b 步：在验证集上生成，按三档行为挑检查点（scripts/select_checkpoint.py）
   temperature: 0.5                # 解码与 Trust-Score 评测相同（trust_eval 的默认值）
