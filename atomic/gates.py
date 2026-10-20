@@ -254,7 +254,9 @@ class Gates:
                 out = await self.llm.chat_json(
                     prompts.second_look_messages(question, ask_points, claim),
                     prompts.ANSWER_GATE_SCHEMA, "second_look", max_tokens=200)
-            except LLMUnprocessable:           # runaway output: counted, and read as "no hit"
+            except LLMUnprocessable as err:    # runaway output: counted, and read as "no hit"
+                if err.code != "output_truncated":
+                    raise                      # a rejected request says nothing about the claim
                 self._count("second_look.fallback")
                 out = {"reason": "(the judge gave no usable output)"}
             hits = sorted({h for h in out.get("hits") or []

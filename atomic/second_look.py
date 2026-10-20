@@ -267,4 +267,7 @@ async def run(cfg, from_dir, output_dir, only=None):
         print(f"目标回答：{looks['run']['targets_kept']} 条原样沿用，{rewrite} 条要重写："
               f"python -m atomic.label --targets --output-dir {output_dir}")
     print(f"详细数字 -> {os.path.join(output_dir, 'second_look_stats.json')}")
+    if failed:
+        print(f"{failed} 条记录出错，没有写进结果，原因见 {os.path.join(output_dir, 'second_look_errors.jsonl')}；"
+              "重跑同一条命令只做这些记录。", file=sys.stderr)
     return 1 if failed else 0

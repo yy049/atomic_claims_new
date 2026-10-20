@@ -364,6 +364,8 @@ bash scripts/run_job.sh label --targets --output-dir outputs_label_full_v2
   要重写目标回答的记录有多少。
 - `annotation_ids/` 是几张标注表用到的记录 id（只有 id，没有结论），超算上没有本地的标注目录时用它。
 - 中断后用同一条命令续跑，已写进 `labels.jsonl` 的记录跳过。`--output-dir` 不能和 `--from` 相同。
+- 请求被 vLLM 拒掉（HTTP 400 等）时，这条记录算出错，不写进结果，原因记在 `second_look_errors.jsonl`，
+  重跑同一条命令只做这些记录；只有输出超长才算"没命中"（`second_look.fallback`）。
 
 ### 导出微调数据
 

@@ -1072,7 +1072,10 @@ class GateLLM:
         if name == "second_look":
             question = user.split("\n")[0][len("Question: "):]
             claim = user.rsplit("Statement: ", 1)[1]
-            return {"reason": "second", "hits": self.second.get((question, claim), self.second.get(claim, []))}
+            found = self.second.get((question, claim), self.second.get(claim, []))
+            if isinstance(found, Exception):
+                raise found
+            return {"reason": "second", "hits": found}
         if name == "entail_judge":
             return {"entailed": self.entail}
         if name == "conflict_judge":
@@ -1161,6 +1164,19 @@ class GatesTest(unittest.TestCase):
         self.assertEqual([(c["label"], c["hits"], c["flipped"]) for c in record["claims"]],
                          [("1", [1], False), ("1", [1], False)])
         self.assertEqual(record["coverage"]["behaviour"], "answer")
+
+    def test_a_rejected_second_look_is_an_error_and_runaway_output_reads_as_no_hit(self):
+        claim = {"cid": "c", "text": "c", "label": "2", "hits": [], "reason": "first", "variant_hits": [],
+                 "flipped": False, "fact": fact_summary([{"doc": 1, "support": True, "clear": True}])}
+
+        async def go(error):
+            gates, stats = self.gates(GateLLM(["p?"], {}, second={"c": error}), {})
+            return await gates.look_again("Q?", ["p?"], [], claim), stats
+        # a request the server rejects fails the record, which the next run retries
+        with self.assertRaises(LLMUnprocessable):
+            asyncio.run(go(LLMUnprocessable("request_rejected", "HTTP 400: bad request")))
+        again, stats = asyncio.run(go(LLMUnprocessable("output_truncated", "output longer than 200 tokens")))
+        self.assertEqual((again["second_look"]["hits"], again["label"], stats["second_look.fallback"]), ([], "2", 1))
 
     def test_coverage_states(self):
         claims = [{"label": "1", "hits": [1]}, {"label": "4", "hits": [2]}, {"label": "insufficient", "hits": [3]},
