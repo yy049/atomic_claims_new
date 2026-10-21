@@ -38,6 +38,17 @@ labels the questions of the evaluation sets (paths.evidence.trust_score) with th
 labeling.eval_docs documents, the ones a model sees there. ELI5 and ExpertQA take their
 claims from the decomposition of the Trust-Score files themselves (stage-1 samples with
 source "trust_score"), not from another release of the same question.
+
+    python -m atomic.label --top-up --eval --from outputs_label_eval --match outputs_full outputs_eval \
+        --output-dir outputs_label_eval_full61
+labels the claims labeling.max_claims cut off in the records of a finished run (the same
+--eval / --source and --match as that run), with the ask-points and reworded questions the
+run stored, and writes those records whole to --output-dir; the run itself is not touched.
+
+    python -m atomic.label --outputs outputs_trust --rows evidence align --from outputs_label_eval \
+        outputs_label_eval_full61 --output-dir outputs_label_models
+labels the claims of the answers models generated on the evaluation sets (step 16, see
+atomic/model_outputs.py).
 """
 import argparse
 import asyncio
@@ -51,8 +62,8 @@ import time
 from .checks import contains_term, normalize
 from .config import load_config
 from .data import DATASETS as STAGE1_DATASETS, _read_file, iter_samples
-from .evidence import eval_files, is_refusal, iter_eval_samples, iter_prompt_samples
-from .gates import LABELS, Gates, relabel
+from .evidence import Doc, eval_files, is_refusal, iter_eval_samples, iter_prompt_samples
+from .gates import LABELS, Gates, coverage, relabel
 from .llm import LLMClient
 from .nli import NLIService
 
@@ -107,8 +118,25 @@ def parse_args(argv=None):
                         help="ask the answer gate again wherever it found no hit for a supported claim "
                              "of the run in --from, and write the result to --output-dir (LLM only; "
                              "see atomic/second_look.py)")
-    parser.add_argument("--from", dest="from_dir", metavar="DIR",
-                        help="with --second-look: the finished run to start from")
+    parser.add_argument("--from", dest="from_dir", nargs="+", metavar="DIR",
+                        help="with --second-look / --top-up: the finished run to start from; with "
+                             "--outputs: the evaluation-side runs, a later one replacing the records "
+                             "of an earlier one")
+    parser.add_argument("--top-up", action="store_true",
+                        help="label the claims labeling.max_claims left out of the records of the run "
+                             "in --from, with the ask-points it stored; the records go whole to "
+                             "--output-dir")
+    parser.add_argument("--outputs", metavar="DIR",
+                        help="step 16: label the answers models generated on the evaluation sets, "
+                             "DIR/<row>/<run>/<dataset>.json (scripts/trust_score.py), against the "
+                             "evaluation-side runs in --from (see atomic/model_outputs.py)")
+    parser.add_argument("--rows", nargs="+", metavar="ROW", help="with --outputs: the rows (models) to label")
+    parser.add_argument("--run", default="t0.5-s42", help="with --outputs: the generation run (default t0.5-s42)")
+    parser.add_argument("--limit", type=int, default=0,
+                        help="with --outputs: only the first N answers of each evaluation set (a test run)")
+    parser.add_argument("--report", action="store_true",
+                        help="with --outputs: the figures of every labelled row in --output-dir, side "
+                             "by side (no models needed)")
     parser.add_argument("--only", nargs="+", metavar="PATH",
                         help="with --second-look: only the records named by these annotation sheet "
                              "directories (key files), jsonl files or id lists")
@@ -212,11 +240,12 @@ def eval_samples(path, top_k):
             yield sample
 
 
-def select_items(cfg, args):
+def select_items(cfg, args, only=None):
     """(items, missing): a deterministic choice of `per_dataset` questions per dataset (0 =
     all), each record of them with its evidence and claims, and the questions of the split
     that cannot be labelled because stage 1 has no claims for them. With args.eval the
-    questions are those of the evaluation sets, reported per evaluation set."""
+    questions are those of the evaluation sets, reported per evaluation set. `only`: the ids
+    of the records to take, whatever per_dataset says."""
     labeling = cfg["labeling"]
     evidence = cfg["paths"]["evidence"]
     by_question = {}
@@ -232,6 +261,8 @@ def select_items(cfg, args):
             failed += 1
             continue
         parsed += 1
+        if only is not None and sample.id not in only:
+            continue
         by_question.setdefault(normalize(sample.question), []).append(sample)
     print(f"{origin}: {parsed} 条记录解析成功，{failed} 条失败，{len(by_question)} 个不同的问题")
     if not args.keep_eval_overlap and not args.eval:
@@ -261,10 +292,10 @@ def select_items(cfg, args):
         print(f"第一阶段没有可用陈述的问题：{len(missing)} 个"
               f"（{sum(len(m['records']) for m in missing)} 条记录），不标注，见 missing_gold.jsonl")
     items = []
-    every_record = args.all_records or args.eval
+    every_record = args.all_records or args.eval or only is not None
     for name in [d for d in DATASETS if d in pools] + sorted(set(pools) - set(DATASETS)):
         pool = sorted(pools[name], key=lambda entry: _order(entry[1][0].question))
-        taken = pool[:args.per_dataset] if args.per_dataset > 0 else pool
+        taken = pool[:args.per_dataset] if args.per_dataset > 0 and only is None else pool
         records = sum(len(samples) if every_record else 1 for _, samples, _ in taken)
         print(f"  {name}: 可用 {len(pool)} 题，取 {len(taken)} 题、{records} 条记录")
         for key, samples, dataset in taken:
@@ -491,6 +522,9 @@ async def run(args):
     if args.render:
         from .targets import rerender
         return rerender(cfg, args.output_dir)
+    if args.outputs and args.report:
+        from .model_outputs import report
+        return report(args.output_dir, args.rows, args.run)
     mock_server = None
     if args.mock:
         from .mock import start_mock_server
@@ -500,9 +534,18 @@ async def run(args):
         print(f"[mock] fake LLM server at {base_url}; outputs are for plumbing tests only")
 
     try:
+        if args.outputs:
+            from .model_outputs import run as run_outputs
+            return await run_outputs(cfg, args)
+        if args.second_look or args.top_up:
+            if len(args.from_dir or []) != 1:
+                print("--second-look / --top-up 要用 --from 指定一个已经跑完的目录。", file=sys.stderr)
+                return 1
         if args.second_look:
             from .second_look import run as run_second_look
-            return await run_second_look(cfg, args.from_dir, args.output_dir, args.only)
+            return await run_second_look(cfg, args.from_dir[0], args.output_dir, args.only)
+        if args.top_up:
+            return await top_up(cfg, args)
         if args.responses:
             from .responses import run as run_responses
             return await run_responses(cfg, args.output_dir)
@@ -627,6 +670,88 @@ async def run_gold(cfg, args):
     print(json.dumps({k: v for k, v in summary.items() if k != "run"}, indent=2, ensure_ascii=False))
     print(f"labels -> {labels_path}")
 
+    llm.close()
+    nli.close()
+    return 1 if failed else 0
+
+
+async def top_up(cfg, args):
+    """Label the claims labeling.max_claims cut off in the records of the run in --from (the
+    ones with truncated_claims), with the ask-points and reworded questions the run stored,
+    and write those records whole, with every claim, to --output-dir/labels.jsonl. The claims
+    of a record are taken again from stage 1 without a limit; the first ones must be the
+    claims the run labelled, in the same order."""
+    source = read_records(os.path.join(args.from_dir[0], "labels.jsonl"))
+    cut = {key: record for key, record in source.items() if record.get("truncated_claims")}
+    print(f"{args.from_dir[0]}：{len(source)} 条记录，{len(cut)} 条的陈述被截断"
+          f"（共 {sum(r['truncated_claims'] for r in cut.values())} 条没标）")
+    if not cut:
+        return 0
+    files = stage1_files(args.match)
+    empty = [root for root, found in files.items() if not found]
+    if empty:
+        print(f"--match 的目录里没有第一阶段的 claims.jsonl：{'、'.join(empty)}。", file=sys.stderr)
+        return 1
+    unlimited = {**cfg, "labeling": {**cfg["labeling"], "max_claims": 10 ** 9}}
+    items = {item["id"]: item for item in select_items(unlimited, args, only=set(cut))[0]}
+    os.makedirs(args.output_dir, exist_ok=True)
+    out_path = os.path.join(args.output_dir, "labels.jsonl")
+    done = read_records(out_path)
+    todo = [key for key in cut if key not in done]
+    print(f"已完成 {len(cut) - len(todo)} 条，待补标 {len(todo)} 条")
+
+    stats = {}
+    nli = NLIService(cfg["nli"], stats)
+    llm = LLMClient(cfg["llm"], stats)
+    gates = Gates(cfg, llm, nli, stats)
+    slots = asyncio.Semaphore(cfg["labeling"]["item_concurrency"])
+    started = time.time()
+    finished = failed = 0
+    with open(out_path, "a", encoding="utf-8") as out, \
+            open(os.path.join(args.output_dir, "errors.jsonl"), "w", encoding="utf-8") as errors:
+        async def one(key):
+            nonlocal finished, failed
+            record, item = cut[key], items.get(key)
+            labelled = record["claims"]
+            try:
+                if item is None:
+                    raise ValueError("第一阶段里找不到这条记录的陈述（--eval / --source、--match 要和原来的运行一样）")
+                if [c["text"] for c in item["claims"][:len(labelled)]] != [c["text"] for c in labelled]:
+                    raise ValueError("重新取出的前几条陈述和已经标过的不一样")
+                docs = [Doc(doc["idx"], doc["title"], doc["text"]) for doc in record["docs"]]
+                async with slots:
+                    new = await gates.label_claims(record["question"], docs, record["ask_points"],
+                                                   record["variants"], item["claims"][len(labelled):])
+            except Exception as err:            # retried on the next run
+                failed += 1
+                print(f"[error] {key}: {err!r}", file=sys.stderr)
+                errors.write(json.dumps({"id": key, "error": repr(err)}, ensure_ascii=False) + "\n")
+                errors.flush()
+                return
+            claims = labelled + new
+            done[key] = {**record, "claims": claims, "coverage": coverage(record["ask_points"], claims),
+                         "truncated_claims": 0, "topped_up_claims": len(new)}
+            out.write(json.dumps(done[key], ensure_ascii=False) + "\n")
+            out.flush()
+            finished += 1
+
+        await asyncio.gather(*(one(key) for key in todo))
+
+    records = [done[key] for key in cut if key in done]
+    summary = summarize(records)
+    summary["run"] = {"from": args.from_dir[0], "seconds": round(time.time() - started, 1),
+                      "items_done_now": finished, "items_failed": failed,
+                      "claims_topped_up": sum(r["topped_up_claims"] for r in records),
+                      "behaviour_changed": sum(1 for r in records
+                                               if r["coverage"]["behaviour"] != cut[r["id"]]["coverage"]["behaviour"]),
+                      **{k: (round(v, 1) if isinstance(v, float) else v) for k, v in sorted(stats.items())}}
+    with open(os.path.join(args.output_dir, "stats.json"), "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, ensure_ascii=False)
+    changed = collections.Counter((cut[r["id"]]["coverage"]["behaviour"], r["coverage"]["behaviour"])
+                                  for r in records)
+    print(f"补标 {summary['run']['claims_topped_up']} 条陈述；记录的行为（原来 -> 补标后）："
+          + "，".join(f"{a} -> {b} {n} 条" for (a, b), n in sorted(changed.items())))
+    print(f"labels -> {out_path}")
     llm.close()
     nli.close()
     return 1 if failed else 0

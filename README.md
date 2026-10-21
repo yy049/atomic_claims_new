@@ -647,6 +647,49 @@ AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label -
   "回答 / 部分回答 / 拒答"的对照。
 - 评测集没有正负例，不跑 `--responses` 和 `--targets`。
 
+### 给模型输出贴标签（第 16 步）
+
+用流水线给第 15 步各行模型的回答贴标签，算 Trust-Score 量不到的几样：回答里各标签的占比、无据内容、
+问点覆盖、标记和缺答句。先把评测侧被 `labeling.max_claims` 截掉的陈述补标上。
+
+```bash
+# 1. 补标：评测侧 61 题的陈述超过 40 条，后面的没标；只标这些，沿用原来的问点和前 40 条的标签
+bash scripts/run_job.sh label --top-up --eval --from outputs_label_eval \
+    --match outputs_full outputs_eval --output-dir outputs_label_eval_full61
+# 2. 给模型回答贴标签；--limit 20 每个评测集只做前 20 条（试跑）
+bash scripts/run_job.sh label --outputs outputs_trust --run t0.5-s42 \
+    --rows align align-seed43 evidence evidence-seed43 trustalign evidence-plain \
+    --from outputs_label_eval outputs_label_eval_full61 --output-dir outputs_label_models
+# 3. 汇总（不用模型）
+python -m atomic.label --outputs outputs_trust --report --output-dir outputs_label_models
+```
+
+- **补标**（`--top-up`）：读 `--from` 那次运行里 `truncated_claims` 不为 0 的记录，按同样的 `--eval`、`--match`
+  重新取出全部陈述；前面的必须和已标的逐条相同（不同就报错，记在 `errors.jsonl`），后面的用记录里存的问点和
+  换问法过三关，重算覆盖。整条记录写到新目录，原来的运行不动。
+- **读回答**（`--outputs`）：生成文件是 `outputs_trust/<行>/<运行>/<评测集>.json`，按 `eval_id` 对上评测侧的
+  记录；`--from` 有几个目录时，后面的替换前面的同一条记录。生成时的文档要和评测侧标注用的一样，否则报错。
+  - 拒答按 Trust-Score 的规则认（和第 14b、15 步一样）；只有缺答句、没有别的内容的回答也算拒答。
+  - 缺答句（`targets.gap_sentence`）先取出来，记下说的问点；不确定标记（`targets.hedge_mark`）去掉，记下在哪一句、
+    哪一个列表项；剩下的按"模型回答侧"的做法拆陈述、过三关，用的是评测侧记录的 5 篇文档、问点和换问法。
+  - 评测侧能答的问点（有 ① 或 ④ 的标准陈述命中）：逐条问这些标准陈述有没有被回答说出来，用事实关判，把回答
+    当作一篇文档（QAMPARI 的回答是列表，用它拆出的陈述）。
+  - 缺答句说的问点，用问点匹配的提示词对上评测侧的问点，看文档能不能答、回答自己有没有答。
+  - 同一题、一字不差的回答只标一次。评测侧没有记录的题（第一阶段没有陈述）不标。
+- **输出**在 `outputs_label_models/<行>/<运行>/`：`outputs.jsonl`（每条回答一行：行为、缺答句、句子和陈述的
+  标签与标记、问点覆盖 `coverage`、`gold_points`）、`errors.jsonl`、`stats.json`；中途停了重跑同一条命令接着做。
+- **`stats.json` 的五项**（每个评测集一份，加 `all`）：
+  1. `vs_ours`：按我们的可答性（评测侧的回答 / 部分回答算可答）算的两档 F1，同 Trust-Score 的 F1_GR；
+     `table` 是三档对照。`vs_trust_score` 用 Trust-Score 自己的可答性，用来和第 15 步对照。
+  2. `claims`：作答的回答里各标签的比例；`unsupported` 是 ③ 加证据不足（无据）；`answers_with_unsupported`
+     是含无据陈述的回答的比例；`cited_document_supports` / `only_uncited_document_supports` 是有引用的陈述里
+     被所引文档支持 / 只被没引的文档支持（引错了）的比例。
+  3. `coverage`：只算评测侧能答的问点。`points_*` 是这些问点里回答命中（① 或 ④）的比例，`within_*` 是这些问点的
+     ①④ 标准陈述里被回答说出的比例；`answered` 只看作答的回答，`answerable` 把拒答记 0，和 F1_AC 的两侧一样；
+     `*_multi` 只看有两个以上问点的题。
+  4. `marks`：带标记和不带标记的陈述各标签的比例。
+  5. `gaps`：缺答句的个数、对上评测侧问点的个数，其中文档能答的、回答自己答了的。
+
 ### 人工盲标与评分
 
 各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。

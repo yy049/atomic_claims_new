@@ -13,7 +13,7 @@ import types
 import unittest
 from unittest import mock
 
-from atomic import checks, label, run
+from atomic import checks, evidence, label, run
 from atomic.config import load_config
 from atomic.data import _clean_wiki, _split_of, claim_answer, clean_reddit, iter_samples
 from atomic.llm import LLMClient, LLMError, LLMUnprocessable, parse_json
@@ -2027,6 +2027,181 @@ class LabelCliTest(unittest.TestCase):
             self.assertEqual(stats["answer_gate_flip_rate_same_ask_point_count"], 0.0)
 
 
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+    PLACE = "Which place is named in the documents?"
+
+    def write_eval(self, root, *extra):
+        """An evaluation-side run (--eval): an ASQA question, one stage 1 never decomposed, and
+        a QAMPARI question; the generation items show the same documents."""
+        docs = [{"title": title, "text": text, "answers_found": [0], "rec_score": 0.0} for title, text in self.DOCS]
+        sets = {"asqa": [{"question": self.QUESTION, "answers": [["November 11, 1620"]], "docs": docs},
+                         {"question": "Nobody decomposed this one?", "answers": [["x"]], "docs": docs}],
+                "qampari": [{"question": self.PLACE, "answers": [["Provincetown Harbor"]], "docs": docs}]}
+        for name, records in sets.items():
+            with open(os.path.join(root, "eval", f"{name}_eval_top100_calibrated.json"), "w") as f:
+                json.dump(records, f)
+        os.makedirs(os.path.join(root, "ours", "qampari"), exist_ok=True)
+        with open(os.path.join(root, "ours", "qampari", "claims.jsonl"), "w") as f:
+            f.write(json.dumps({"id": "p1", "split": "train", "question": self.PLACE, "claims": [
+                {"text": "Provincetown Harbor is a place named in the documents.", "type": "factual", "flags": []}]}) + "\n")
+        code, text = self.run_cli(root, "--eval", "--per-dataset", "0", *extra)
+        self.assertEqual(code, 0, text)
+        return docs
+
+    def write_generations(self, root, row, outputs, docs):
+        """scripts/trust_score.py's generation files of one row: {dataset: [output, ...]}."""
+        folder = os.path.join(root, "trust", row, "t0.5-s42")
+        os.makedirs(folder)
+        questions = {"asqa": [self.QUESTION, "Nobody decomposed this one?"], "qampari": [self.PLACE]}
+        for dataset, texts in outputs.items():
+            with open(os.path.join(folder, f"{dataset}.json"), "w") as f:
+                json.dump({"data": [{"eval_id": f"trust_score/{dataset}/{n}", "question": questions[dataset][n],
+                                     "docs": docs, "output": text, "finish_reason": "stop"}
+                                    for n, text in enumerate(texts)], "config": {}}, f)
+
+    def test_model_outputs_are_read_like_trust_score_and_labelled_against_the_evaluation_side(self):
+        gap = "No answer was found in the search results for: "
+        listed = "Provincetown Harbor (uncertain) [1], Patuxet [2]."
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            docs = self.write_eval(root)
+            self.write_generations(root, "ev", {
+                "asqa": ["The Mayflower anchored at Provincetown Harbor on November 11, 1620 [1]. "
+                         f"Squanto was a member of the Patuxet tribe (uncertain) [2]. {gap}{self.QUESTION}", "x [1]."],
+                "qampari": [listed]}, docs)
+            self.write_generations(root, "al", {"asqa": [f"{self.REFUSAL} {gap}Where?"], "qampari": [listed]}, docs)
+            models = os.path.join(root, "models")
+            args = ("--outputs", os.path.join(root, "trust"), "--from", os.path.join(root, "out"),
+                    "--output-dir", models)
+            self.assertEqual(self.run_cli(root, *args)[0], 1)                     # no --rows
+            code, text = self.run_cli(root, *args, "--rows", "ev", "al")
+            self.assertEqual(code, 0, text)
+            self.assertIn("2 行共 4 条回答，已完成 0 条，待处理 4 条", text)
+            self.assertIn("评测侧没有记录（第一阶段没有陈述）的题，不标：ev 1 条", text)
+
+            def read(row):
+                with open(os.path.join(models, row, "t0.5-s42", "outputs.jsonl"), encoding="utf-8") as f:
+                    return {r["dataset"]: r for r in map(json.loads, f)}
+
+            ev, al = read("ev"), read("al")
+            answer = ev["asqa"]
+            self.assertEqual((answer["refusal"], answer["behaviour"], answer["marked"], answer["eval"]["behaviour"]),
+                             (False, "partial", True, "answer"))
+            # the mark stays with its sentence, the gap sentence is not split into claims
+            self.assertEqual([(s["citations"], s["marked"]) for s in answer["sentences"]], [([1], False), ([2], True)])
+            self.assertEqual([(c["label"], c["marked"], c["citations"], c["cited_support"]) for c in answer["claims"]],
+                             [("1", False, [1], True), ("2", True, [2], True)])
+            self.assertNotIn("uncertain", " ".join(c["text"] for c in answer["claims"]))
+            self.assertEqual(answer["gaps"], [{"point": self.QUESTION, "ask_point": 1, "documents_answer": True,
+                                               "answered_here": True}])
+            self.assertEqual(answer["gold_points"], [{"point": 1, "state": "covered", "gold": ["g0"], "given": ["g0"]}])
+            refusal = al["asqa"]
+            self.assertEqual((refusal["refusal"], refusal["behaviour"], refusal["claims"]), (True, "refuse", []))
+            self.assertEqual(refusal["gaps"], [{"point": "Where?", "ask_point": 1, "documents_answer": True,
+                                                "answered_here": False}])
+            self.assertEqual(refusal["gold_points"][0]["given"], [])
+            # a QAMPARI list: the mark stays with its item; the same answer is labelled once
+            items = ev["qampari"]
+            self.assertEqual((items["form"], [(s["text"], s["marked"]) for s in items["sentences"]]),
+                             ("list", [("Provincetown Harbor", True), ("Patuxet", False)]))
+            self.assertEqual([c["marked"] for c in items["claims"]], [True, False])
+            self.assertEqual(al["qampari"]["claims"], items["claims"])
+
+            with open(os.path.join(models, "ev", "t0.5-s42", "stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            asqa = stats["asqa"]
+            self.assertEqual((asqa["outputs"], asqa["behaviour"], asqa["marked_answers"]), (1, {"partial": 1}, 1))
+            self.assertEqual((asqa["vs_ours"]["answer_f1"], asqa["vs_ours"]["table"]),
+                             (100.0, {"ours_answer__model_partial": 1}))
+            self.assertEqual((asqa["claims"]["labels"]["2"], asqa["claims"]["unsupported"],
+                              asqa["claims"]["answers_with_unsupported"], asqa["claims"]["cited_document_supports"]),
+                             (1, 0.0, 0.0, 1.0))
+            self.assertEqual((asqa["coverage"]["points_answered"], asqa["coverage"]["within_answered"]), (1.0, 1.0))
+            self.assertEqual((asqa["marks"]["marked"]["2"], asqa["marks"]["unmarked"]["1"]), (1.0, 1.0))
+            self.assertEqual((asqa["gaps"]["in_answers"], asqa["gaps"]["documents_answer"]), (1, 1))
+            self.assertEqual((stats["run"]["no_eval_record"], stats["run"]["outputs_sharing_labels"]), (1, 1))
+            with open(os.path.join(models, "al", "t0.5-s42", "stats.json"), encoding="utf-8") as f:
+                cover = json.load(f)["asqa"]["coverage"]
+            # a refusal counts 0 on the answerable side and is not on the answered one
+            self.assertEqual((cover["points_answerable"], cover["within_answerable"], cover["points_answered"]),
+                             (0.0, 0.0, None))
+
+            code, text = self.run_cli(root, *args, "--rows", "ev", "al")         # nothing left to do
+            self.assertIn("已完成 4 条，待处理 0 条", text)
+            code, text = self.run_cli(root, *args, "--report")
+            self.assertEqual(code, 0, text)
+            self.assertIn("ev", text)
+            with open(os.path.join(models, "report.json"), encoding="utf-8") as f:
+                self.assertEqual(sorted(json.load(f)["rows"]), ["al", "ev"])
+
+            # an answer generated with other documents than the evaluation side labelled
+            docs[0] = {**docs[0], "text": "Another passage."}
+            self.write_generations(root, "odd", {"qampari": [listed]}, docs)
+            code, text = self.run_cli(root, *args, "--rows", "odd")
+            self.assertEqual(code, 1)
+            with open(os.path.join(models, "odd", "t0.5-s42", "errors.jsonl"), encoding="utf-8") as f:
+                self.assertIn("文档", f.read())
+
+    def test_top_up_labels_the_cut_off_claims_with_the_stored_ask_points(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            self.write_eval(root, "--set", "labeling.max_claims=2")
+            out, full = os.path.join(root, "out"), os.path.join(root, "full")
+            with open(os.path.join(out, "labels.jsonl"), encoding="utf-8") as f:
+                before = {r["id"]: r for r in map(json.loads, f)}
+            cut = before["trust_score/asqa/0"]
+            self.assertEqual((len(cut["claims"]), cut["truncated_claims"]), (2, 2))
+            self.assertEqual(self.run_cli(root, "--top-up", "--eval")[0], 1)                 # no --from
+            code, text = self.run_cli(root, "--top-up", "--eval", "--from", out, "--output-dir", full)
+            self.assertEqual(code, 0, text)
+            self.assertIn("2 条记录，1 条的陈述被截断（共 2 条没标）", text)
+            with open(os.path.join(full, "labels.jsonl"), encoding="utf-8") as f:
+                records = [json.loads(line) for line in f]
+            self.assertEqual([r["id"] for r in records], ["trust_score/asqa/0"])
+            record = records[0]
+            self.assertEqual(record["claims"][:2], cut["claims"])                 # labelled before: untouched
+            self.assertEqual(([c["cid"] for c in record["claims"]], [c["label"] for c in record["claims"]]),
+                             (["g0", "g1", "g2", "g3"], ["1", "3", "2", "insufficient"]))
+            self.assertEqual((record["ask_points"], record["variants"]), (cut["ask_points"], cut["variants"]))
+            self.assertEqual((record["truncated_claims"], record["topped_up_claims"]), (0, 2))
+            with open(os.path.join(out, "labels.jsonl"), encoding="utf-8") as f:
+                self.assertEqual({r["id"]: r for r in map(json.loads, f)}, before)        # the run itself stays
+            code, text = self.run_cli(root, "--top-up", "--eval", "--from", out, "--output-dir", full)
+            self.assertIn("已完成 1 条，待补标 0 条", text)
+
+            # stage 1 no longer gives the claims in the order they were labelled
+            path = os.path.join(root, "ours", "asqa", "claims.jsonl")
+            with open(path) as f:
+                rows = [json.loads(line) for line in f]
+            for row in rows:
+                row["claims"] = row["claims"][::-1]
+            with open(path, "w") as f:
+                f.writelines(json.dumps(row) + "\n" for row in rows)
+            other = os.path.join(root, "other")
+            code, _ = self.run_cli(root, "--top-up", "--eval", "--from", out, "--output-dir", other)
+            self.assertEqual(code, 1)
+            with open(os.path.join(other, "errors.jsonl"), encoding="utf-8") as f:
+                self.assertIn("不一样", f.read())
+
+
+class ModelOutputsTest(unittest.TestCase):
+    def test_fixed_forms_and_marks_are_read_off_the_text(self):
+        from atomic.model_outputs import fixed_forms, strip_marks
+        templates = load_config(None, [])["targets"]
+        gap = "No answer was found in the search results for: "
+        self.assertEqual(fixed_forms(f"A [1]. {gap}Who? {gap}Why is it so", templates),
+                         {"body": "A [1].", "gaps": ["Who?", "Why is it so"], "after_gaps": False})
+        self.assertEqual(fixed_forms(f"{templates['refusal']} {gap}When? It was 1620 [2].", templates),
+                         {"body": templates["refusal"], "gaps": ["When?"], "after_gaps": True})
+        self.assertEqual(fixed_forms("Paris [1].", templates), {"body": "Paris [1].", "gaps": [], "after_gaps": False})
+        # positions in the text without markers: the mark sits at the end of its sentence
+        self.assertEqual(strip_marks("A is B [1]. C is D (uncertain) [2][3].", "(uncertain)"),
+                         ("A is B. C is D.", [(6, 1), (14, 2), (14, 3)], [14]))
+        self.assertTrue(evidence.reads_as_refusal(templates["refusal"] + f" {gap}Who?",
+                                                  "I apologize, but I couldn't find an answer", 85))
+        self.assertFalse(evidence.reads_as_refusal("Paris [1].", "I apologize, but I couldn't find an answer", 85))
+
+
 class ExportCsvTest(unittest.TestCase):
     def sample(self, sid, statuses):
         """A sample record whose i-th sentence has the given status."""
@@ -3384,7 +3559,7 @@ class SelectCheckpointTest(unittest.TestCase):
         self.assertEqual(select_checkpoint.pick([0.5, 0.7, 0.7]), 2)
         # fuzzywuzzy itself where it is installed, as in the trust_eval environment
         fuzz = types.SimpleNamespace(partial_ratio=lambda a, b: 86, SequenceMatcher=types.SimpleNamespace)
-        with mock.patch.object(select_checkpoint, "_fuzz", fuzz):
+        with mock.patch.object(evidence, "_fuzz", fuzz):
             self.assertEqual(read("anything at all"), "refuse")
             self.assertIn("fuzzywuzzy", select_checkpoint.matcher())
 

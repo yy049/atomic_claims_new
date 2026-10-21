@@ -325,8 +325,9 @@ class Gates:
 
     # ---------------------------------------------------------- fact gate
 
-    async def _doc_verdict(self, claim, doc):
-        premise = prompts.format_passage(doc)
+    async def _support(self, premise, claim):
+        """(support, unclear, arbitrated, NLI scores): both NLI models, and Qwen when they
+        disagree; support is unclear when Qwen decided it or a score is in the gray zone."""
         scores = await self.nli.score(premise, claim)
         votes = [verdict["entail"] for verdict in scores.values()]
         arbitrated = not votes or (any(votes) and not all(votes))
@@ -341,9 +342,19 @@ class Gates:
             support = await self._once("entail", f"{premise}\x00{claim}", call)
         else:
             support = bool(votes) and all(votes)
-
         low, high = self.cfg["gray_zone"]
         unclear = arbitrated or any(low <= verdict["score"] <= high for verdict in scores.values())
+        return support, unclear, arbitrated, scores
+
+    async def gives(self, answer, claim):
+        """Does an answer state a claim? The fact gate's judgement with the answer, as plain
+        text, in place of a document."""
+        support, _, _, _ = await self._support(answer, claim)
+        return support
+
+    async def _doc_verdict(self, claim, doc):
+        premise = prompts.format_passage(doc)
+        support, unclear, arbitrated, scores = await self._support(premise, claim)
         verdict = {
             "doc": doc.idx, "support": support, "clear": support and not unclear,
             "scores": {name: {"entail": round(v["score"], 4),
@@ -444,16 +455,21 @@ class Gates:
         self._count("items")
         return record
 
+    async def match(self, question, references, ask_points):
+        """For every reference sub-question, the number of the ask-point that asks the same
+        thing, 0 for none."""
+        out = await self.llm.chat_json(prompts.match_messages(question, references, ask_points),
+                                       prompts.MATCH_SCHEMA, "match_judge", max_tokens=120)
+        raw = list(out.get("matches") or [])[:len(references)]
+        raw += [0] * (len(references) - len(raw))
+        return [m if isinstance(m, int) and 1 <= m <= len(ask_points) else 0 for m in raw]
+
     async def _match(self, question, references, ask_points, in_docs=None):
         """How many of the dataset's own sub-questions the ask-points recover (ASQA).
 
         `in_docs` flags the sub-questions whose short answer occurs in the evidence: only
         those can be found by a decomposition that reads nothing but the evidence."""
-        out = await self.llm.chat_json(prompts.match_messages(question, references, ask_points),
-                                       prompts.MATCH_SCHEMA, "match_judge", max_tokens=120)
-        raw = list(out.get("matches") or [])[:len(references)]
-        raw += [0] * (len(references) - len(raw))
-        matches = [m if isinstance(m, int) and 1 <= m <= len(ask_points) else 0 for m in raw]
+        matches = await self.match(question, references, ask_points)
         result = {"points": references, "matches": matches,
                   "recall": round(sum(1 for m in matches if m) / len(references), 4),
                   "unmatched_ask_points": len(ask_points) - len({m for m in matches if m})}

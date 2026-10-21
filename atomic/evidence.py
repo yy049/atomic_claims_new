@@ -10,12 +10,19 @@ Two public formats are read here.
   (alias lists or claims) and the top-100 documents, each flagged with the gold answers
   it contains.
 """
+import difflib
 import glob
 import os
 import re
+import string
 from dataclasses import dataclass, field
 
 from .data import _read_file
+
+try:
+    from fuzzywuzzy import fuzz as _fuzz       # what trust_eval calls
+except ImportError:
+    _fuzz = None
 
 REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
 
@@ -53,6 +60,48 @@ class EvidenceSample:
 
 def is_refusal(text):
     return text.strip().startswith("I apologize, but I couldn't find an answer")
+
+
+# Trust-Score's own test for a refusal (trust_eval), which reads model outputs in steps 14b-16.
+
+def normalize_answer(text):
+    """Trust-Score's normalisation before matching (trust_eval.utils.normalize_answer)."""
+    text = "".join(ch for ch in text.lower() if ch not in string.punctuation)
+    return " ".join(re.sub(r"\b(a|an|the)\b", " ", text).split())
+
+
+def matcher():
+    """Which partial_ratio `reads_as_refusal` uses."""
+    if _fuzz is None:
+        return "difflib (fuzzywuzzy 0.18's algorithm, reimplemented)"
+    return f"fuzzywuzzy ({getattr(_fuzz, 'SequenceMatcher', type(None)).__module__})"
+
+
+def partial_ratio(s1, s2):
+    """fuzzywuzzy's fuzz.partial_ratio, which trust_eval uses: the best match of the shorter
+    string against a window of the longer one, 0-100. Without fuzzywuzzy, its algorithm as
+    version 0.18 runs it without python-Levenshtein (difflib)."""
+    if _fuzz is not None:
+        return _fuzz.partial_ratio(s1, s2)
+    if s1 == s2:
+        return 100
+    if not s1 or not s2:
+        return 0
+    shorter, longer = (s1, s2) if len(s1) <= len(s2) else (s2, s1)
+    scores = []
+    for block in difflib.SequenceMatcher(None, shorter, longer).get_matching_blocks():
+        start = max(block[1] - block[0], 0)
+        ratio = difflib.SequenceMatcher(None, shorter, longer[start:start + len(shorter)]).ratio()
+        if ratio > .995:
+            return 100
+        scores.append(ratio)
+    return int(round(100 * max(scores)))
+
+
+def reads_as_refusal(text, flag, threshold):
+    """Trust-Score counts an output as a refusal when the partial_ratio of its refusal
+    sentence (`flag`) and the output, both normalised, is above `threshold`."""
+    return partial_ratio(normalize_answer(flag), normalize_answer(text)) > threshold
 
 
 def citations(text):

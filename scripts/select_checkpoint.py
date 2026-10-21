@@ -33,11 +33,9 @@ The result goes to <out-dir>/<version>/selection.json.
 """
 import argparse
 import collections
-import difflib
 import json
 import os
 import re
-import string
 import subprocess
 import sys
 import time
@@ -45,12 +43,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from atomic.config import load_config  # noqa: E402
-from atomic.evidence import citations  # noqa: E402
-
-try:
-    from fuzzywuzzy import fuzz as _fuzz       # what trust_eval calls
-except ImportError:
-    _fuzz = None
+from atomic.evidence import citations, matcher, normalize_answer, partial_ratio, reads_as_refusal  # noqa: E402,F401
 
 CLASSES = ("refuse", "marked", "answer")
 CLASS_NAMES = {"refuse": "拒答", "marked": "带标记作答", "answer": "作答"}
@@ -59,44 +52,10 @@ _DOCUMENT = re.compile(r"^Document \[(\d+)\]", re.M)
 _SEED_RUN = re.compile(r"-seed\d+$")       # sft-<version>-seed<N>: another training run of <version>
 
 
-def normalize_answer(text):
-    """Trust-Score's normalisation before matching (trust_eval.utils.normalize_answer)."""
-    text = "".join(ch for ch in text.lower() if ch not in string.punctuation)
-    return " ".join(re.sub(r"\b(a|an|the)\b", " ", text).split())
-
-
-def matcher():
-    """Which partial_ratio `behaviour` uses."""
-    if _fuzz is None:
-        return "difflib (fuzzywuzzy 0.18's algorithm, reimplemented)"
-    return f"fuzzywuzzy ({getattr(_fuzz, 'SequenceMatcher', type(None)).__module__})"
-
-
-def partial_ratio(s1, s2):
-    """fuzzywuzzy's fuzz.partial_ratio, which trust_eval uses: the best match of the shorter
-    string against a window of the longer one, 0-100. Without fuzzywuzzy, its algorithm as
-    version 0.18 runs it without python-Levenshtein (difflib)."""
-    if _fuzz is not None:
-        return _fuzz.partial_ratio(s1, s2)
-    if s1 == s2:
-        return 100
-    if not s1 or not s2:
-        return 0
-    shorter, longer = (s1, s2) if len(s1) <= len(s2) else (s2, s1)
-    scores = []
-    for block in difflib.SequenceMatcher(None, shorter, longer).get_matching_blocks():
-        start = max(block[1] - block[0], 0)
-        ratio = difflib.SequenceMatcher(None, shorter, longer[start:start + len(shorter)]).ratio()
-        if ratio > .995:
-            return 100
-        scores.append(ratio)
-    return int(round(100 * max(scores)))
-
-
 def behaviour(text, cfg):
     """refuse / marked / answer: what a response does, read from its text."""
     select = cfg["select"]
-    if partial_ratio(normalize_answer(select["refusal_flag"]), normalize_answer(text)) > select["refusal_threshold"]:
+    if reads_as_refusal(text, select["refusal_flag"], select["refusal_threshold"]):
         return "refuse"
     return "marked" if cfg["targets"]["hedge_mark"] in text else "answer"
 
