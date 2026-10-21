@@ -577,9 +577,11 @@ python scripts/trust_score.py report --out-dir outputs_trust_smoke
 bash scripts/run_trust_score.sh generate base align evidence trustalign align-seed43 evidence-seed43
 TEMPERATURE=0.1 SEEDS=42 bash scripts/run_trust_score.sh generate trustalign evidence align
 bash scripts/run_trust_score.sh generate evidence-plain evidence-shuffled evidence-shuffled-408   # 两个消融，训完、挑好检查点以后
+bash scripts/run_trust_score.sh generate evidence-plain-seed43                                    # plain 的第二次训练
 # 2. 打分：同样每行一张卡；这一行生成完、还没打分的文件都打，原样和去掉固定写法各一次
 bash scripts/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
 bash scripts/run_trust_score.sh score evidence-plain evidence-shuffled evidence-shuffled-408
+bash scripts/run_trust_score.sh score evidence-plain-seed43
 # 3. 汇总：只读结果文件，同步回来以后本地也能跑
 python scripts/trust_score.py report
 ```
@@ -590,6 +592,7 @@ python scripts/trust_score.py report
     `align-seed43`、`evidence-seed43` 是估训练噪声的第二次训练。
   - `evidence-plain`、`evidence-shuffled` 是两个消融（导出见上面"导出微调数据"），同样用第 14b 步各自选的检查点。
     `evidence-shuffled-408` 是敏感性检验：第 14b 步给 shuffled 选了训练中途的第 240 步，另评训练结束时的第 408 步。
+    `evidence-plain-seed43` 是 plain 的第二次训练：plain 和 evidence 的差不比训练噪声大，照 10-18 的规则补训。
 - **生成**（`trust_score.py generate`，由 `run_trust_score.sh` 在后台调用）：
   - 读 `paths.evidence.trust_score` 下的四个评测文件和 trust-align 仓库里 trust_eval 的提示词文件
     （`trust.prompts`，`<数据集>_refusal.json`）；

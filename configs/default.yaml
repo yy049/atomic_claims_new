@@ -153,6 +153,7 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     evidence-plain: {model: outputs_models/sft-evidence-plain/checkpoint-408, shot: 0}        # 消融：去掉标记和缺答句（第 29 节）
     evidence-shuffled: {model: outputs_models/sft-evidence-shuffled/checkpoint-240, shot: 0}  # 消融：标记打乱；第 14b 步按规则选第 240 步
     evidence-shuffled-408: {model: outputs_models/sft-evidence-shuffled/checkpoint-408, shot: 0}  # 敏感性检验：训练结束时的模型（10-21 定）
+    evidence-plain-seed43: {model: outputs_models/sft-evidence-plain-seed43/checkpoint-340, shot: 0}  # plain 的第二次训练（和 evidence 的差在训练噪声以内，10-18 的规则）；第 14b 步选第 340 步
 
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数
