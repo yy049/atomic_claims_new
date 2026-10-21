@@ -150,6 +150,8 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     trustalign: {model: /data/t_2014041/models/trustalign_llama3_8b, shot: 0}  # Trust-Align 公开的模型（scripts/download_model.py）
     align-seed43: {model: outputs_models/sft-align-seed43/checkpoint-408, shot: 0}       # 第二次训练，估训练噪声
     evidence-seed43: {model: outputs_models/sft-evidence-seed43/checkpoint-400, shot: 0}
+    evidence-plain: {model: outputs_models/sft-evidence-plain/checkpoint-408, shot: 0}        # 消融：去掉标记和缺答句（第 29 节）
+    evidence-shuffled: {model: outputs_models/sft-evidence-shuffled/checkpoint-240, shot: 0}  # 消融：标记打乱；第 14b 步按规则选第 240 步
 
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数
