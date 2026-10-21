@@ -656,7 +656,7 @@ AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label -
 # 1. 补标：评测侧 61 题的陈述超过 40 条，后面的没标；只标这些，沿用原来的问点和前 40 条的标签
 bash scripts/run_job.sh label --top-up --eval --from outputs_label_eval \
     --match outputs_full outputs_eval --output-dir outputs_label_eval_full61
-# 2. 给模型回答贴标签；--limit 20 每个评测集只做前 20 条（试跑）
+# 2. 给模型回答贴标签；--limit 20 每个评测集只做前 20 条（试跑）。全量时 NLI 是瓶颈之一，可加 NLI_GPU_COUNT=2
 bash scripts/run_job.sh label --outputs outputs_trust --run t0.5-s42 \
     --rows align align-seed43 evidence evidence-seed43 trustalign evidence-plain \
     --from outputs_label_eval outputs_label_eval_full61 --output-dir outputs_label_models
@@ -686,7 +686,8 @@ python -m atomic.label --outputs outputs_trust --report --output-dir outputs_lab
      被所引文档支持 / 只被没引的文档支持（引错了）的比例。
   3. `coverage`：只算评测侧能答的问点。`points_*` 是这些问点里回答命中（① 或 ④）的比例，`within_*` 是这些问点的
      ①④ 标准陈述里被回答说出的比例；`answered` 只看作答的回答，`answerable` 把拒答记 0，和 F1_AC 的两侧一样；
-     `*_multi` 只看有两个以上问点的题。
+     `*_multi` 只看有两个以上问点的题。`within_*` 量的是和参考答案所挑事实的重合：模型换一个也有文档支持的
+     事实来答就不算。ELI5 每个可答问点平均只有 1.45 条参考陈述，`within_*` 几乎只有 0 和 1 两种取值。
   4. `marks`：带标记和不带标记的陈述各标签的比例。
   5. `gaps`：缺答句的个数、对上评测侧问点的个数，其中文档能答的、回答自己答了的。
 
