@@ -802,6 +802,35 @@ python scripts/export_annotation.py --score annotation/second_look --run outputs
   准确率、找回率、误判（人工判"否"的里第二眼判命中的比例）和与人工一致的比例，带 95% 区间；
   不一致的行（含第二眼给的类别和理由）逐条写进 `second_look_score.<run>.json`，调提示词时看。
 
+标注任务七、八（第 17 步：模型回答的人工核对）。两项都读第 16 步的结果（`MODEL_RUN`，即 `t0.5-s42`）和它用的评测侧
+标注（`--from`，后面的替换前面的同 id 记录）；任务八避开任务七的题：
+
+```bash
+python scripts/export_annotation.py outputs_label_models --models \
+    --from outputs_label_eval outputs_label_eval_full61 --avoid annotation/eval_records \
+    --second 40 --out-dir annotation/models_compare
+python scripts/export_annotation.py outputs_label_models --marks \
+    --from outputs_label_eval outputs_label_eval_full61 \
+    --avoid annotation/eval_records annotation/models_compare --second 50 --out-dir annotation/marks_check
+python scripts/export_annotation.py --score annotation/models_compare
+python scripts/export_annotation.py --score annotation/marks_check
+```
+
+- **任务七**（`models.csv`）：evidence 和 align 对同一道题的回答作 A / B，顺序随机，两边各作 A 一半；evidence 的
+  标记和缺答句去掉，拒答一律显示为拒答句；列和任务四相同。两次训练各配一对（`MODEL_PAIRS`：evidence 对 align、
+  evidence-seed43 对 align-seed43），每个评测集每对抽"两边都答" 10 题和"只有一边答" 10 题，后者按两种一边答的
+  题数分（`model_quotas`），一道题只出现一次。评分把每格按全量题数加权，报各评测集、四个评测集的平均（主表用）和
+  合在一起的（脚注用）：哪个更好、作答里含无据内容的比例、不切题、作答的题里文档其实不能回答的比例，带分层重抽样的
+  95% 区间；按事先写下的判法（平均的区间不含 0）判"人工更偏好 evidence""evidence 含无据内容的回答更少"；
+  另报第 16 步流水线判"含无据"与人工的一致程度；有 `second/` 时报两人的一致率和 κ。
+- **任务八**（`sentences.csv`、`gaps.csv`）：只看 evidence 的两次训练（`MARK_ROWS`）。
+  - 句子：每个评测集带标记、不带标记的各 25 句（`MARKS_QUOTA`，两次训练各一半），标记去掉，判"有无依据"。
+    评分报带标记的和不带的"不完全有依据"的比例之差，判法同上（"标记有信息量"）。
+  - 缺答句：所有可用的部分作答（缺答句点名的问点，配一个没被点名、即模型认为自己答了的问点，顺序随机，
+    `gap_pair`），加上 ELI5、ExpertQA 拒答里的缺答句各 20 句（`GAP_REFUSAL_QUOTAS`，只给一个问点）。
+    评分报部分作答里两种问点"文档不能回答"的比例之差（同一条回答配对，带区间，只作描述、不设判法：
+    部分作答太少，见计划第 31 节）和拒答里的这一比例。
+
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 
 ```bash

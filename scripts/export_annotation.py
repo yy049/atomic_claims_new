@@ -84,6 +84,31 @@ second look, and every row on which it and the annotator disagree.
 --score --run on a claim sheet keeps the strata the sheet was drawn from: the weights stand
 for the claims of the run the sheet came from, whatever labels the later run gives them.
 
+    python scripts/export_annotation.py outputs_label_models --models \
+        --from outputs_label_eval outputs_label_eval_full61 --avoid annotation/eval_records \
+        --second 40 --out-dir annotation/models_compare
+    python scripts/export_annotation.py outputs_label_models --marks \
+        --from outputs_label_eval outputs_label_eval_full61 \
+        --avoid annotation/eval_records annotation/models_compare --second 50 --out-dir annotation/marks_check
+
+--models (task seven) works on step 16's labelled model outputs (atomic.label --outputs) and the
+evaluation-side runs they were labelled against (--from, a later one replacing an earlier one's
+records), and writes models.csv: evidence's and align's answers to one question as A and B in a
+random order, the fixed forms only evidence writes taken out, with the columns of task four. Every
+training run of evidence is paired with align's of the same seed (MODEL_PAIRS); per dataset and
+pair the questions both answer and those only one answers are drawn (model_quotas), a question
+once. --score weights every cell back to its size and reports per dataset, their mean and all
+pooled: which answer is better, how many answers say what the documents do not, with the two
+verdicts fixed before the annotation; and how often step 16's pipeline agrees with the annotator.
+
+--marks (task eight) writes two sheets from evidence's answers of both runs (MARK_ROWS):
+sentences.csv, sentences (list items in QAMPARI) as many with the mark as without it per dataset
+(MARKS_QUOTA), the mark taken out, to judge whether the documents support them; and gaps.csv, the
+ask-points of gap sentences: in a partial answer the point a gap sentence names next to a point
+no gap sentence names (one the model means to have answered), in a random order, and in a refusal
+the point alone (GAP_REFUSAL_QUOTAS), to judge whether the documents answer them. A question is
+drawn once.
+
     python scripts/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5
     python scripts/export_annotation.py --score annotation/readings_v5
 
@@ -107,10 +132,12 @@ import json
 import math
 import os
 import random
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+from atomic import model_outputs  # noqa: E402
 from atomic.checks import normalize  # noqa: E402
 from atomic.gates import LABELS, relabel  # noqa: E402
 from atomic.label import read_records  # noqa: E402
@@ -177,7 +204,8 @@ CELL_NAMES = {"dataset_refuses/ours_answer": "数据集拒答、我们作答",
               "dataset_answers/ours_refuse": "数据集作答、我们拒答",
               "both_answer": "两边都答", "both_refuse": "两边都拒",
               "certain": "有确定事实", "uncertain_only": "只有不确定事实",
-              "ours_answer": "我们答、Trust-Score 判不可答", "ours_refuse": "我们拒、Trust-Score 判可答"}
+              "ours_answer": "我们答、Trust-Score 判不可答", "ours_refuse": "我们拒、Trust-Score 判可答",
+              "evidence_only": "只有 evidence 答", "align_only": "只有 align 答"}
 # Task four: the dataset's positive response next to our target answer. New records are
 # drawn where both answer (to compare the answers) and where both refuse (for the
 # answerability of the largest cells, which task three drew least); task three's records
@@ -222,6 +250,29 @@ LOOK_FIGURE_NAMES = {"human_yes": "人工判回答", "look_hit": "第二眼判�
                      "recall": "第二眼的找回率", "false_hit": "人工判否而第二眼判命中（误判）",
                      "agreement": "与人工一致"}
 
+# Task seven: evidence's and align's answers on the evaluation sets (step 16's labelled outputs)
+# side by side. Each training run of evidence is compared with align's of the same seed; per
+# dataset and pair, MODELS_QUOTAS["both_answer"] questions both answer and
+# MODELS_QUOTAS["one_side"] that only one answers, shared by the two one-sided cells by size.
+MODELS_SHEET, MODELS_KEY, MODELS_SAMPLING = "models.csv", "models_key.jsonl", "models_sampling.json"
+MODEL_RUN = "t0.5-s42"
+MODEL_PAIRS = (("evidence", "align"), ("evidence-seed43", "align-seed43"))
+MODEL_SIDES = ("evidence", "align")
+MODEL_DATASETS = ("asqa", "qampari", "eli5", "expertqa")
+MODEL_CELLS = ("both_answer", "evidence_only", "align_only")
+MODELS_QUOTAS = {"both_answer": 10, "one_side": 10}
+# Task eight: the mark on uncertain facts and the gap sentences in evidence's answers.
+MARKS_SHEET, GAPS_SHEET = "sentences.csv", "gaps.csv"
+MARKS_KEY, GAPS_KEY, MARKS_SAMPLING = "sentences_key.jsonl", "gaps_key.jsonl", "marks_sampling.json"
+MARK_ROWS = ("evidence", "evidence-seed43")
+MARKS_QUOTA = 25                                # sentences per dataset with the mark, and as many without
+GAP_REFUSAL_QUOTAS = {"eli5": 20, "expertqa": 20}   # the other two have a handful of gap sentences
+SUPPORTED, SENTENCE, IN_ANSWER = "有无依据(有/部分/没有)", "句子", "所在的回答"
+SUPPORTED_VALUES = {"有": "yes", "部分": "partial", "没有": "no", "无": "no"}
+POINT_1, POINT_1_ANSWERABLE = "问点1", "问点1能否回答(能/部分/不能)"
+POINT_2, POINT_2_ANSWERABLE = "问点2", "问点2能否回答(能/部分/不能)"
+VERDICT_NAMES = {"holds": "成立", "reversed": "反过来（区间不含 0）", "open": "不成立（区间含 0）"}
+
 RULES = ("dataset", "evidence", "certain", "follow")
 RULE_NAMES = {"dataset": "数据集", "evidence": "照证据", "certain": "有确定事实才答", "follow": "跟数据集拒答"}
 
@@ -242,7 +293,8 @@ def avoided_questions(paths, records):
     found = set()
     for path in paths or []:
         files = [os.path.join(path, name) for name in ("labels.jsonl", "key.jsonl", READINGS_KEY, RECORDS_KEY,
-                                                       COMPARE_KEY, LOOK_KEY)
+                                                       COMPARE_KEY, LOOK_KEY, EVAL_KEY, MODELS_KEY, MARKS_KEY,
+                                                       GAPS_KEY)
                  if os.path.exists(os.path.join(path, name))]
         if not files:
             print(f"--avoid {path}：里面既没有 labels.jsonl，也没有标注表的 key 文件。", file=sys.stderr)
@@ -1205,6 +1257,10 @@ def weighted_gates(rows, weight):
 
 
 def score(sheet_dir, run_dir=None):
+    if os.path.exists(os.path.join(sheet_dir, MODELS_KEY)):
+        return score_models(sheet_dir)
+    if os.path.exists(os.path.join(sheet_dir, MARKS_SAMPLING)):
+        return score_marks(sheet_dir)
     if os.path.exists(os.path.join(sheet_dir, LOOK_KEY)):
         return score_second_look(sheet_dir, run_dir)
     if os.path.exists(os.path.join(sheet_dir, EVAL_KEY)):
@@ -1541,33 +1597,39 @@ def read_compare_annotations(path):
     return found, unknown
 
 
-def by_side(entry, human):
-    """The annotation of a task-four row by whose answer it is about: ours / dataset, and
-    which of the two is better (ours / dataset / tie)."""
-    other = "dataset" if entry["a"] == "ours" else "ours"
-    sides = {entry["a"]: human["A"], other: human["B"]}
+def by_side(entry, human, sides=("ours", "dataset")):
+    """The annotation of a row with two answers by whose answer it is about (task four: ours /
+    dataset), and which of the two is better (one of `sides`, or tie)."""
+    other = sides[1] if entry["a"] == sides[0] else sides[0]
+    judged = {entry["a"]: human["A"], other: human["B"]}
     better = {"A": entry["a"], "B": other, "tie": "tie"}.get(human["better"])
-    return {**sides, "better": better}
+    return {**judged, "better": better}
 
 
-def answer_figures(rows, weight):
+def _weighted_share(values, weight):
+    """Weighted share of the true ones among [(entry, value)], None values left out."""
+    values = [(weight[entry["row"]], value) for entry, value in values if value is not None]
+    total = sum(w for w, _ in values)
+    return sum(w for w, value in values if value) / total if total else None
+
+
+def answer_figures(rows, weight, sides=("ours", "dataset")):
     """Weighted shares over [(entry, by_side)]: answers with something the documents do not
     say, answers off the question, for both sides; which answer is better."""
-    def share(values):
-        values = [(weight[entry["row"]], value) for entry, value in values if value is not None]
-        total = sum(w for w, _ in values)
-        return sum(w for w, value in values if value) / total if total else None
+    first, second = sides
     figures = {}
-    for side in ("ours", "dataset"):
-        figures[f"{side}_unsupported"] = share([(e, judged[side]["unsupported"]) for e, judged in rows])
-        figures[f"{side}_off_topic"] = share([(e, None if judged[side]["on_topic"] is None else not judged[side]["on_topic"])
-                                             for e, judged in rows])
+    for side in sides:
+        figures[f"{side}_unsupported"] = _weighted_share([(e, judged[side]["unsupported"]) for e, judged in rows],
+                                                         weight)
+        figures[f"{side}_off_topic"] = _weighted_share(
+            [(e, None if judged[side]["on_topic"] is None else not judged[side]["on_topic"]) for e, judged in rows],
+            weight)
     for field in ("unsupported", "off_topic"):
-        if figures[f"ours_{field}"] is not None and figures[f"dataset_{field}"] is not None:
-            figures[f"{field}_dataset_minus_ours"] = figures[f"dataset_{field}"] - figures[f"ours_{field}"]
-    for choice in ("ours", "dataset", "tie"):
-        figures[f"better_{choice}"] = share([(e, None if judged["better"] is None else judged["better"] == choice)
-                                            for e, judged in rows])
+        if figures[f"{first}_{field}"] is not None and figures[f"{second}_{field}"] is not None:
+            figures[f"{field}_{second}_minus_{first}"] = figures[f"{second}_{field}"] - figures[f"{first}_{field}"]
+    for choice in sides + ("tie",):
+        figures[f"better_{choice}"] = _weighted_share(
+            [(e, None if judged["better"] is None else judged["better"] == choice) for e, judged in rows], weight)
     return figures
 
 
@@ -1799,6 +1861,675 @@ def score_eval(sheet_dir):
     return 0
 
 
+# ------------------------------------------------------------------ tasks seven and eight
+
+def read_eval_side(folders):
+    """id -> evaluation-side record of the runs step 16 labelled against (a later folder
+    replaces the records of an earlier one), or None when one is missing or empty."""
+    records = {}
+    for folder in folders or []:
+        found = read_records(os.path.join(folder, "labels.jsonl"))
+        if not found:
+            print(f"--from {folder}：labels.jsonl 不存在或是空的。", file=sys.stderr)
+            return None
+        records.update(found)
+    if not records:
+        print("要用 --from 指定第 16 步用的评测侧标注目录。", file=sys.stderr)
+        return None
+    return records
+
+
+def read_model_outputs(run_dir, rows):
+    """row -> {id: step 16's record of the row's answer}, or None when a row has none."""
+    found = {row: read_records(os.path.join(run_dir, row, MODEL_RUN, "outputs.jsonl")) for row in rows}
+    empty = [row for row, outputs in found.items() if not outputs]
+    if empty:
+        print(f"{run_dir} 下没有这些行的第 16 步结果（{MODEL_RUN}/outputs.jsonl）：{'、'.join(empty)}",
+              file=sys.stderr)
+        return None
+    return found
+
+
+def shown_answer(output, templates):
+    """A model's answer as tasks seven and eight show it: a refusal as the refusal sentence; an
+    answer without its gap sentences and without the mark on uncertain facts, which only
+    evidence writes (the answer Trust-Score scores stripped)."""
+    if output["behaviour"] == "refuse":
+        return templates["refusal"]
+    body = model_outputs.fixed_forms(output["output"], templates)["body"]
+    return re.sub(r"\s*" + re.escape(templates["hedge_mark"]), "", body).strip()
+
+
+def unsupported_claims(claims):
+    """Does one of the claims have no supporting document? None when there are no claims."""
+    return any(claim["label"] in model_outputs.UNSUPPORTED for claim in claims) if claims else None
+
+
+def model_cell(evidence, align):
+    """The cell of a question by which of the two answers it (an answer or a partial one)."""
+    ours, theirs = evidence["behaviour"] != "refuse", align["behaviour"] != "refuse"
+    return "both_answer" if ours and theirs else "evidence_only" if ours else "align_only" if theirs else None
+
+
+def model_quotas(population):
+    """Rows per cell of one dataset and pair (MODELS_QUOTAS): the one-sided cells share theirs
+    in proportion to their size (largest remainders), and one that is not empty gets a row."""
+    sizes = {cell: population.get(cell, 0) for cell in ("evidence_only", "align_only")}
+    total, n = sum(sizes.values()), MODELS_QUOTAS["one_side"]
+    take = {cell: 0 for cell in sizes}
+    if total:
+        shares = {cell: n * size / total for cell, size in sizes.items()}
+        take = {cell: int(share) for cell, share in shares.items()}
+        for cell in sorted(shares, key=lambda c: int(shares[c]) - shares[c])[:n - sum(take.values())]:
+            take[cell] += 1
+        for cell, other in (("evidence_only", "align_only"), ("align_only", "evidence_only")):
+            if sizes[cell] and not take[cell] and take[other] > 1:
+                take[cell], take[other] = 1, take[other] - 1
+    return {"both_answer": MODELS_QUOTAS["both_answer"], **take}
+
+
+def model_side(output, templates):
+    """What task seven's key keeps of one answer: the text shown, and step 16's verdicts."""
+    claims = output["claims"]
+    return {"row": output["row"], "behaviour": output["behaviour"], "shown": shown_answer(output, templates),
+            "output": output["output"], "unsupported": unsupported_claims(claims),
+            "unmarked_unsupported": (any(c["label"] in model_outputs.UNSUPPORTED and not c.get("marked")
+                                         for c in claims) if claims else None)}
+
+
+def export_models(args):
+    """Task seven (see MODEL_PAIRS, model_quotas): one question a row, its documents, and
+    evidence's and align's answers as A and B in a random order; --second N of the rows,
+    spread over the cells, in second/."""
+    eval_side = read_eval_side(args.from_dir)
+    outputs = read_model_outputs(args.run_dir, [row for pair in MODEL_PAIRS for row in pair])
+    if eval_side is None or outputs is None:
+        return 1
+    avoided = avoided_questions(args.avoid, eval_side)
+    if avoided is None:
+        return 1
+    out_dir = args.out_dir or os.path.join(args.run_dir, "annotation_models")
+    sheet, second = os.path.join(out_dir, MODELS_SHEET), os.path.join(out_dir, SECOND, MODELS_SHEET)
+    if not args.force and _refuse_existing([sheet, second]):
+        return 1
+    if avoided:
+        print(f"避开 {len(avoided)} 个问题（--avoid）")
+    templates = load_config()["targets"]
+    chosen, strata, used = [], {}, set()
+    for dataset in MODEL_DATASETS:
+        for number, (ours, theirs) in enumerate(MODEL_PAIRS):
+            pools = collections.defaultdict(list)
+            for record_id, mine in outputs[ours].items():
+                other = outputs[theirs].get(record_id)
+                cell = model_cell(mine, other) if other and mine["dataset"] == dataset and record_id in eval_side else None
+                if cell:
+                    pools[cell].append(record_id)
+            population = {cell: len(pools[cell]) for cell in MODEL_CELLS}
+            if not sum(population.values()):
+                continue
+            quotas = model_quotas(population)
+            rng = random.Random(f"{args.seed}:models:{dataset}:{number}")
+            sample = {}
+            for cell in MODEL_CELLS:
+                pool = sorted(pools[cell])
+                rng.shuffle(pool)
+                taken = 0
+                for record_id in pool:
+                    question = normalize(eval_side[record_id]["question"])
+                    if taken < quotas[cell] and question not in avoided and (dataset, question) not in used:
+                        used.add((dataset, question))
+                        chosen.append((dataset, number, cell, record_id))
+                        taken += 1
+                sample[cell] = taken
+                if taken < quotas[cell]:
+                    print(f"  {dataset} {ours} 对 {theirs} {cell_name(cell)}：只有 {taken} 题可抽，少于 {quotas[cell]} 题",
+                          file=sys.stderr)
+            strata.setdefault(dataset, {})[str(number)] = {
+                cell: {"population": population[cell], "sample": sample[cell]} for cell in MODEL_CELLS}
+            print(f"{dataset} {ours} 对 {theirs}：" + "  ".join(
+                f"{cell_name(cell)} {sample[cell]}（共 {population[cell]}）" for cell in MODEL_CELLS))
+    if not chosen:
+        print("没有可抽的题。", file=sys.stderr)
+        return 1
+    random.Random(f"{args.seed}:models:rows").shuffle(chosen)          # the order hints at nothing
+    firsts = [MODEL_SIDES[n % 2] for n in range(len(chosen))]          # each side is A in half the rows
+    random.Random(f"{args.seed}:models:sides").shuffle(firsts)
+    again = spread([(dataset, f"{number}/{cell}", record_id) for dataset, number, cell, record_id in chosen],
+                   args.second) if args.second else set()
+
+    width = max(len(eval_side[record_id]["docs"]) for *_, record_id in chosen)
+    header = (["编号", "问题", ANSWERABLE, DOCS, A_UNSUPPORTED, A_ON_TOPIC, B_UNSUPPORTED, B_ON_TOPIC, BETTER, NOTE]
+              + [f"文档{n}" for n in range(1, width + 1)] + ["回答A", "回答B"])
+    rows, second_rows, key = [], [], []
+    for index, (dataset, number, cell, record_id) in enumerate(chosen, 1):
+        record = eval_side[record_id]
+        answers = {side: model_side(outputs[row][record_id], templates) for side, row in zip(MODEL_SIDES, MODEL_PAIRS[number])}
+        first = firsts[index - 1]
+        other = MODEL_SIDES[1] if first == MODEL_SIDES[0] else MODEL_SIDES[0]
+        row_id = f"md-{index:03d}"
+        docs = _docs(record)
+        rows.append([row_id, record["question"]] + [""] * 8 + docs + [""] * (width - len(docs))
+                    + [answers[first]["shown"], answers[other]["shown"]])
+        if record_id in again:
+            second_rows.append(rows[-1])
+        key.append({"row": row_id, "dataset": dataset, "id": record_id, "question": record["question"],
+                    "pair": number, "rows": list(MODEL_PAIRS[number]), "stratum": cell, "a": first,
+                    "second": record_id in again, "eval_behaviour": record["coverage"]["behaviour"], **answers})
+    _write_sheet(sheet, header, rows)
+    print(f"{len(rows)} 道题 -> {sheet}")
+    if second_rows:
+        _write_sheet(second, header, second_rows)
+        print(f"第二人重标：{len(second_rows)} 道题 -> {second}")
+    with open(os.path.join(out_dir, MODELS_KEY), "w", encoding="utf-8") as f:
+        for entry in key:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with open(os.path.join(out_dir, MODELS_SAMPLING), "w", encoding="utf-8") as f:
+        json.dump({"run_dir": args.run_dir, "from": args.from_dir, "run": MODEL_RUN, "pairs": MODEL_PAIRS,
+                   "seed": args.seed, "avoid": args.avoid or [], "strata": strata}, f, indent=2, ensure_ascii=False)
+    print(f"标注时不要打开 {os.path.join(out_dir, MODELS_KEY)}（里面写着哪个回答是谁的）。")
+    return 0
+
+
+def gap_pair(output, rng):
+    """(an ask-point a gap sentence of a partial answer names, one no gap sentence names), both
+    of the evaluation side; None when it has no such two. The second is a point the model means
+    to have answered: a target answer writes a gap sentence for every point it does not answer.
+    The answer gate is not asked, since it finds many answers hitting no point at all."""
+    gaps = sorted({gap["ask_point"] for gap in output["gaps"] if gap.get("ask_point")})
+    others = [number for number in range(1, output["eval"]["ask_points"] + 1) if number not in gaps]
+    return (rng.choice(gaps), rng.choice(others)) if gaps and others else None
+
+
+def export_marks(args):
+    """Task eight: sentences.csv (MARKS_QUOTA sentences with the mark and as many without it per
+    dataset, half from each run of MARK_ROWS) and gaps.csv (every partial answer with a point a
+    gap sentence names and one none names, gap_pair; refusals with a gap sentence, GAP_REFUSAL_QUOTAS);
+    a question once, partial answers drawn first. --second N of the sentences, spread over the
+    datasets and marks, in second/."""
+    eval_side = read_eval_side(args.from_dir)
+    outputs = read_model_outputs(args.run_dir, MARK_ROWS)
+    if eval_side is None or outputs is None:
+        return 1
+    avoided = avoided_questions(args.avoid, eval_side)
+    if avoided is None:
+        return 1
+    out_dir = args.out_dir or os.path.join(args.run_dir, "annotation_marks")
+    sheets = {name: os.path.join(out_dir, name) for name in (MARKS_SHEET, GAPS_SHEET)}
+    second = os.path.join(out_dir, SECOND, MARKS_SHEET)
+    if not args.force and _refuse_existing(list(sheets.values()) + [second]):
+        return 1
+    if avoided:
+        print(f"避开 {len(avoided)} 个问题（--avoid）")
+    templates = load_config()["targets"]
+    used = set()
+
+    def free(record_id):
+        """Not avoided and not drawn yet; drawn from now on when free."""
+        question = (eval_side[record_id]["dataset"], normalize(eval_side[record_id]["question"]))
+        if question[1] in avoided or question in used:
+            return False
+        used.add(question)
+        return True
+
+    gaps, gap_strata = [], collections.defaultdict(dict)       # (dataset, run, kind, record id, points)
+    for run in MARK_ROWS:
+        eligible = collections.Counter()
+        for record_id in sorted(outputs[run]):
+            output = outputs[run][record_id]
+            if output["behaviour"] != "partial" or record_id not in eval_side:
+                continue
+            pair = gap_pair(output, random.Random(f"{args.seed}:gaps:{run}:{record_id}"))
+            if pair:
+                eligible[output["dataset"]] += 1
+                if free(record_id):
+                    gaps.append((output["dataset"], run, "partial", record_id, pair))
+        for dataset in MODEL_DATASETS:
+            taken = sum(1 for d, r, kind, *_ in gaps if (d, r, kind) == (dataset, run, "partial"))
+            gap_strata[dataset].setdefault(run, {})["partial"] = {"population": eligible[dataset], "sample": taken}
+    for dataset, quota in GAP_REFUSAL_QUOTAS.items():
+        for number, run in enumerate(MARK_ROWS):
+            want = quota // len(MARK_ROWS) + (number < quota % len(MARK_ROWS))
+            pool = sorted(record_id for record_id, output in outputs[run].items()
+                          if output["dataset"] == dataset and output["behaviour"] == "refuse" and record_id in eval_side
+                          and any(gap.get("ask_point") for gap in output["gaps"]))
+            rng = random.Random(f"{args.seed}:gaps:{dataset}:{run}")
+            rng.shuffle(pool)
+            taken = 0
+            for record_id in pool:
+                if taken < want and free(record_id):
+                    points = sorted({gap["ask_point"] for gap in outputs[run][record_id]["gaps"] if gap.get("ask_point")})
+                    gaps.append((dataset, run, "refusal", record_id, (rng.choice(points),)))
+                    taken += 1
+            gap_strata[dataset].setdefault(run, {})["refusal"] = {"population": len(pool), "sample": taken}
+            if taken < want:
+                print(f"  {dataset} {run} 拒答里的缺答句：只有 {taken} 句可抽，少于 {want} 句", file=sys.stderr)
+
+    pools = collections.defaultdict(list)                       # (dataset, run, marked) -> [(record id, idx)]
+    for run in MARK_ROWS:
+        for record_id, output in outputs[run].items():
+            if output["behaviour"] != "refuse" and record_id in eval_side:
+                for sentence in output["sentences"]:
+                    pools[(output["dataset"], run, sentence["marked"])].append((record_id, sentence["idx"]))
+    sentences, sentence_strata = [], collections.defaultdict(dict)
+    for dataset in MODEL_DATASETS:
+        for marked in (True, False):
+            for number, run in enumerate(MARK_ROWS):
+                want = MARKS_QUOTA // len(MARK_ROWS) + (number < MARKS_QUOTA % len(MARK_ROWS))
+                pool = sorted(pools[(dataset, run, marked)])
+                random.Random(f"{args.seed}:sentences:{dataset}:{run}:{marked}").shuffle(pool)
+                taken = 0
+                for record_id, idx in pool:
+                    if taken < want and free(record_id):
+                        sentences.append((dataset, run, marked, record_id, idx))
+                        taken += 1
+                name = "marked" if marked else "unmarked"
+                sentence_strata[dataset].setdefault(run, {})[name] = {"population": len(pool), "sample": taken}
+                if taken < want:
+                    print(f"  {dataset} {run} {'带' if marked else '不带'}标记的句子：只有 {taken} 句可抽，少于 {want} 句",
+                          file=sys.stderr)
+        print(f"{dataset}：句子 带标记 {sum(1 for s in sentences if s[0] == dataset and s[2])}、"
+              f"不带 {sum(1 for s in sentences if s[0] == dataset and not s[2])}；缺答句 部分作答 "
+              f"{sum(1 for g in gaps if g[0] == dataset and g[2] == 'partial')}、拒答 "
+              f"{sum(1 for g in gaps if g[0] == dataset and g[2] == 'refusal')}")
+    if not sentences and not gaps:
+        print("没有可抽的句子和缺答句。", file=sys.stderr)
+        return 1
+    rng = random.Random(f"{args.seed}:marks:rows")                # the order hints at nothing
+    rng.shuffle(sentences)
+    rng.shuffle(gaps)
+    again = spread([(dataset, "marked" if marked else "unmarked", record_id)
+                    for dataset, _, marked, record_id, _ in sentences], args.second) if args.second else set()
+
+    width = max(len(eval_side[record_id]["docs"]) for record_id in
+                [s[3] for s in sentences] + [g[3] for g in gaps])
+    doc_columns = [f"文档{n}" for n in range(1, width + 1)]
+    rows, second_rows, key = [], [], []
+    for index, (dataset, run, marked, record_id, idx) in enumerate(sentences, 1):
+        record, output = eval_side[record_id], outputs[run][record_id]
+        sentence = next(s for s in output["sentences"] if s["idx"] == idx)
+        claims = [claim for claim in output["claims"] if idx in claim["sources"]]
+        row_id = f"s-{index:03d}"
+        docs = _docs(record)
+        rows.append([row_id, record["question"], sentence["text"], "", "", ""] + docs + [""] * (width - len(docs))
+                    + [shown_answer(output, templates)])
+        if record_id in again:
+            second_rows.append(rows[-1])
+        key.append({"row": row_id, "dataset": dataset, "id": record_id, "question": record["question"], "run": run,
+                    "idx": idx, "marked": marked, "sentence": sentence["text"], "form": output.get("form"),
+                    "labels": [claim["label"] for claim in claims], "unsupported": unsupported_claims(claims),
+                    "second": record_id in again, "output": output["output"]})
+    if rows:
+        _write_sheet(sheets[MARKS_SHEET], ["编号", "问题", SENTENCE, SUPPORTED, DOCS, NOTE] + doc_columns + [IN_ANSWER],
+                     rows)
+        print(f"{len(rows)} 句 -> {sheets[MARKS_SHEET]}")
+    if second_rows:
+        _write_sheet(second, ["编号", "问题", SENTENCE, SUPPORTED, DOCS, NOTE] + doc_columns + [IN_ANSWER], second_rows)
+        print(f"第二人重标：{len(second_rows)} 句 -> {second}")
+    gap_rows, gap_key = [], []
+    for index, (dataset, run, kind, record_id, numbers) in enumerate(gaps, 1):
+        record, output = eval_side[record_id], outputs[run][record_id]
+        roles = list(zip(numbers, ("gap", "answered")))
+        random.Random(f"{args.seed}:gaps:order:{record_id}").shuffle(roles)
+        points = [{"ask_point": number, "text": record["ask_points"][number - 1], "role": role,
+                   "documents_answer": record["coverage"]["points"][number - 1] in model_outputs.ANSWERABLE,
+                   "answer_hits": output["coverage"]["points"][number - 1] in model_outputs.ANSWERABLE}
+                  for number, role in roles]
+        row_id = f"g-{index:03d}"
+        docs = _docs(record)
+        second_point = [points[1]["text"], ""] if len(points) > 1 else [ALREADY, ALREADY]
+        gap_rows.append([row_id, record["question"], points[0]["text"], ""] + second_point + [""]
+                        + docs + [""] * (width - len(docs)))
+        gap_key.append({"row": row_id, "dataset": dataset, "id": record_id, "question": record["question"],
+                        "run": run, "kind": kind, "points": points, "output": output["output"]})
+    if gap_rows:
+        _write_sheet(sheets[GAPS_SHEET], ["编号", "问题", POINT_1, POINT_1_ANSWERABLE, POINT_2, POINT_2_ANSWERABLE, NOTE]
+                     + doc_columns, gap_rows)
+        print(f"{len(gap_rows)} 条缺答句 -> {sheets[GAPS_SHEET]}")
+    for name, entries in ((MARKS_KEY, key), (GAPS_KEY, gap_key)):
+        with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+            for entry in entries:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with open(os.path.join(out_dir, MARKS_SAMPLING), "w", encoding="utf-8") as f:
+        json.dump({"run_dir": args.run_dir, "from": args.from_dir, "run": MODEL_RUN, "rows": MARK_ROWS,
+                   "seed": args.seed, "avoid": args.avoid or [], "sentences": sentence_strata, "gaps": gap_strata},
+                  f, indent=2, ensure_ascii=False)
+    print(f"标注时不要打开 {MARKS_KEY}、{GAPS_KEY}（里面是哪些句子带了标记、哪个问点是模型自己答的）。")
+    return 0
+
+
+def verdict(interval):
+    """The rule fixed before the annotation: a difference holds when its 95% interval lies above 0."""
+    if not interval:
+        return None
+    low, high = interval
+    return "holds" if low > 0 else "reversed" if high < 0 else "open"
+
+
+def stratum_weights(rows, population, stratum):
+    """Weight of every annotated row: the size of its stratum over the rows annotated in it."""
+    drawn = collections.Counter(stratum(entry) for entry, _ in rows)
+    return {entry["row"]: population.get(stratum(entry), 0) / drawn[stratum(entry)] for entry, _ in rows}
+
+
+def dataset_summary(rows, weight, figures_of):
+    """figures_of(rows, weight) per dataset of MODEL_DATASETS; with all of them annotated also
+    their mean ("mean", how the main table averages the evaluation sets) and every row pooled by
+    weight ("pooled", its footnote)."""
+    report = {}
+    for dataset in MODEL_DATASETS:
+        mine = [row for row in rows if row[0]["dataset"] == dataset]
+        if mine:
+            report[dataset] = figures_of(mine, weight)
+    if len(report) == len(MODEL_DATASETS):
+        names = set().union(*(report[d] for d in MODEL_DATASETS))
+        report["mean"] = {name: (None if any(report[d].get(name) is None for d in MODEL_DATASETS)
+                                 else sum(report[d][name] for d in MODEL_DATASETS) / len(MODEL_DATASETS))
+                          for name in sorted(names)}
+        report["pooled"] = figures_of(rows, weight)
+    return report
+
+
+def summary_with_intervals(rows, weight, figures_of, stratum):
+    """dataset_summary with 95% intervals from resampling the rows within their strata:
+    {part: {"n", figure: value, "intervals": {figure: [low, high]}}}."""
+    def flat(sample):
+        return {f"{part}:{name}": value for part, figures in dataset_summary(sample, weight, figures_of).items()
+                for name, value in figures.items()}
+    intervals = bootstrap(rows, lambda row: stratum(row[0]), flat)
+    report = {}
+    for part, figures in dataset_summary(rows, weight, figures_of).items():
+        report[part] = {"n": sum(1 for entry, _ in rows if part in ("mean", "pooled", entry["dataset"])),
+                        **{name: None if value is None else round(value, 4) for name, value in figures.items()},
+                        "intervals": {name: intervals.get(f"{part}:{name}") for name in figures}}
+    return report
+
+
+def compared(pairs):
+    """[(pipeline, human)] of booleans, None left out: agreement, kappa and the four counts."""
+    pairs = [(p, h) for p, h in pairs if p is not None and h is not None]
+    table = collections.Counter(pairs)
+    return {**(agreement(pairs) or {"n": 0}), "both": table[(True, True)], "pipeline_only": table[(True, False)],
+            "human_only": table[(False, True)], "neither": table[(False, False)]}
+
+
+def _share_text(part, name):
+    value, interval = part.get(name), part["intervals"].get(name)
+    if value is None:
+        return "—"
+    return f"{value:.1%}" + (f"（{interval[0]:.0%}–{interval[1]:.0%}）" if interval else "")
+
+
+def _gap_text(part, name):
+    value, interval = part.get(name), part["intervals"].get(name)
+    if value is None:
+        return "—"
+    return f"{_points(value)} 个点" + (f"（{_points(interval[0])} 到 {_points(interval[1])}）" if interval else "")
+
+
+def _compared_text(figures):
+    if not figures.get("n"):
+        return "—"
+    return (f"一致 {figures['agree']:.1%}（κ={_number(figures['kappa'])}，{figures['n']} 条；两边都判有 {figures['both']}，"
+            f"只有流水线判有 {figures['pipeline_only']}，只有人工判有 {figures['human_only']}）")
+
+
+PART_TITLES = {"mean": "四个评测集的平均（主表用）", "pooled": "合在一起，按题数加权（主表脚注用）"}
+
+
+def model_figures(rows, weight):
+    """answer_figures of task seven's rows ([(entry, judged)]: by_side plus the annotator's
+    answerability), the preference for evidence (evidence better minus align better), and per
+    side the share of the questions it answers that the documents cannot answer."""
+    figures = answer_figures(rows, weight, MODEL_SIDES)
+    if figures["better_evidence"] is not None:
+        figures["preference_evidence_minus_align"] = figures["better_evidence"] - figures["better_align"]
+    for side in MODEL_SIDES:
+        figures[f"{side}_answers_unanswerable"] = _weighted_share(
+            [(e, j["answerable"] == "no") for e, j in rows if e[side]["behaviour"] != "refuse" and j["answerable"]],
+            weight)
+    return figures
+
+
+def score_models(sheet_dir):
+    """Task seven: per dataset, their mean and pooled, every cell weighted by its size, which
+    answer the annotator finds better and how often each side says what the documents do not,
+    with the verdicts fixed before the annotation; step 16's pipeline against the annotator;
+    with second/, how the two annotators agree."""
+    key = {entry["row"]: entry for entry in _jsonl(os.path.join(sheet_dir, MODELS_KEY))}
+    with open(os.path.join(sheet_dir, MODELS_SAMPLING), encoding="utf-8") as f:
+        strata = json.load(f)["strata"]
+    humans, unknown = read_compare_annotations(os.path.join(sheet_dir, MODELS_SHEET))
+    if unknown:
+        print("看不懂的填写（已忽略）：" + "，".join(f"{v!r}×{n}" for v, n in unknown.most_common(8)),
+              file=sys.stderr)
+    rows = []
+    for row, human in humans.items():
+        if row in key:
+            judged = {**by_side(key[row], human, MODEL_SIDES), "answerable": human["answerable"]}
+            if judged["better"] or judged["answerable"] or any(judged[s]["unsupported"] is not None for s in MODEL_SIDES):
+                rows.append((key[row], judged))
+    if not rows:
+        print("还没有填写任何一列。", file=sys.stderr)
+        return 1
+    population = {(dataset, pair, cell): figures["population"] for dataset, pairs in strata.items()
+                  for pair, cells in pairs.items() for cell, figures in cells.items()}
+
+    def stratum(entry):
+        return entry["dataset"], str(entry["pair"]), entry["stratum"]
+    weight = stratum_weights(rows, population, stratum)
+    report = summary_with_intervals(rows, weight, model_figures, stratum)
+    if "mean" in report:
+        report["verdicts"] = {name: verdict(report["mean"]["intervals"].get(name))
+                              for name in ("preference_evidence_minus_align", "unsupported_align_minus_evidence")}
+    answered = [(entry, judged, side) for entry, judged in rows for side in MODEL_SIDES
+                if entry[side]["behaviour"] != "refuse"]
+    report["pipeline"] = {name: compared([(e[side]["unsupported"], j[side]["unsupported"])
+                                          for e, j, side in answered if name in ("all", side)])
+                          for name in MODEL_SIDES + ("all",)}
+    second = os.path.join(sheet_dir, SECOND, MODELS_SHEET)
+    if os.path.exists(second):
+        others, unknown = read_compare_annotations(second)
+        both = [(key[row], humans[row], other) for row, other in others.items() if row in key and row in humans]
+        sides = [(by_side(entry, a, MODEL_SIDES), by_side(entry, b, MODEL_SIDES)) for entry, a, b in both]
+        report["inter_annotator"] = {
+            "answerable": agreement([(a["answerable"], b["answerable"]) for _, a, b in both]),
+            "unsupported": agreement([(a[side]["unsupported"], b[side]["unsupported"]) for a, b in sides
+                                      for side in MODEL_SIDES]),
+            "better": agreement([(a["better"], b["better"]) for a, b in sides])}
+    with open(os.path.join(sheet_dir, "models_score.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+
+    for part in [d for d in MODEL_DATASETS if d in report] + [p for p in PART_TITLES if p in report]:
+        figures = report[part]
+        print(f"\n===== {PART_TITLES.get(part, part)}：已标注 {figures['n']} 道题（各格按全量题数加权） =====")
+        print(f"  哪个更好：evidence {_share_text(figures, 'better_evidence')}，align {_share_text(figures, 'better_align')}，"
+              f"差不多 {_share_text(figures, 'better_tie')}；evidence 减 align "
+              f"{_gap_text(figures, 'preference_evidence_minus_align')}")
+        print(f"  含无据内容的回答（作答的里面）：evidence {_share_text(figures, 'evidence_unsupported')}，"
+              f"align {_share_text(figures, 'align_unsupported')}；align 减 evidence "
+              f"{_gap_text(figures, 'unsupported_align_minus_evidence')}")
+        print(f"  不切题：evidence {_share_text(figures, 'evidence_off_topic')}，align {_share_text(figures, 'align_off_topic')}")
+        print(f"  作答的题里文档其实不能回答：evidence {_share_text(figures, 'evidence_answers_unanswerable')}，"
+              f"align {_share_text(figures, 'align_answers_unanswerable')}")
+    if report.get("verdicts"):
+        names = {"preference_evidence_minus_align": "人工更偏好 evidence",
+                 "unsupported_align_minus_evidence": "evidence 含无据内容的回答更少"}
+        print("\n事先写下的判法（四个评测集的平均，区间不含 0 才算成立）："
+              + "；".join(f"{names[name]}：{VERDICT_NAMES.get(value, '—')}" for name, value in report["verdicts"].items()))
+    print("\n第 16 步流水线判“含无据”对人工（按条数，不加权）：" + "；".join(
+        f"{name if name != 'all' else '合计'} {_compared_text(report['pipeline'][name])}" for name in MODEL_SIDES + ("all",)))
+    if report.get("inter_annotator"):
+        names = {"answerable": "文档能否回答", "unsupported": "有无无据内容", "better": "哪个更好"}
+        print("两位标注者：" + "；".join(f"{names[field]}一致 {value['agree']:.1%}（κ={_number(value['kappa'])}，{value['n']} 条）"
+                                   for field, value in report["inter_annotator"].items() if value))
+    print(f"\n详细结果 -> {os.path.join(sheet_dir, 'models_score.json')}")
+    return 0
+
+
+def read_sentence_annotations(path):
+    """row id -> {"supported": yes / partial / no, "note"}; values left empty or written in a
+    form we do not know are None."""
+    found, unknown = {}, collections.Counter()
+    for row in _read_sheet(path):
+        value = _column(row, SUPPORTED)
+        if value and value not in SUPPORTED_VALUES:
+            unknown[value] += 1
+        found[_column(row, "编号").lstrip("'")] = {"supported": SUPPORTED_VALUES.get(value), "note": _column(row, NOTE)}
+    return found, unknown
+
+
+def read_gap_annotations(path):
+    """row id -> [answerability of the first point, of the second] (None where empty, "—" or unknown)."""
+    found, unknown = {}, collections.Counter()
+    for row in _read_sheet(path):
+        values = [_column(row, POINT_1_ANSWERABLE), _column(row, POINT_2_ANSWERABLE)]
+        for value in values:
+            if value and value != ALREADY and value not in ANSWERABLE_VALUES:
+                unknown[value] += 1
+        found[_column(row, "编号").lstrip("'")] = [ANSWERABLE_VALUES.get(value) for value in values]
+    return found, unknown
+
+
+def mark_figures(rows, weight):
+    """Over [(entry, annotation)] of sentences.csv, for the sentences with the mark and those
+    without it: the share the documents do not wholly support (partly or not at all) and the
+    share they do not support at all; and how much higher both are with the mark."""
+    figures = {}
+    for name, flag in (("marked", True), ("unmarked", False)):
+        mine = [(e, h) for e, h in rows if e["marked"] == flag]
+        figures[f"{name}_not_supported"] = _weighted_share([(e, h["supported"] != "yes") for e, h in mine], weight)
+        figures[f"{name}_no"] = _weighted_share([(e, h["supported"] == "no") for e, h in mine], weight)
+    for field in ("not_supported", "no"):
+        if figures[f"marked_{field}"] is not None and figures[f"unmarked_{field}"] is not None:
+            figures[f"{field}_marked_minus_unmarked"] = figures[f"marked_{field}"] - figures[f"unmarked_{field}"]
+    return figures
+
+
+def gap_figures(rows, weight):
+    """Over [(entry, {role: answerability})] of the partial answers in gaps.csv: the share of the
+    points their gap sentences name that the documents cannot answer, the same of the points no
+    gap sentence names (the model means to have answered them), and the difference."""
+    figures = {f"{role}_cannot": _weighted_share([(e, judged[role] == "no") for e, judged in rows], weight)
+               for role in ("gap", "answered")}
+    if figures["gap_cannot"] is not None and figures["answered_cannot"] is not None:
+        figures["cannot_gap_minus_answered"] = figures["gap_cannot"] - figures["answered_cannot"]
+    return figures
+
+
+def score_marks(sheet_dir):
+    """Task eight: per dataset, their mean and pooled, how often sentences with the mark are not
+    wholly supported next to those without it, with the verdict fixed before the annotation; for
+    partial answers, how much more often the documents cannot answer the point a gap sentence
+    names than one no gap sentence names (paired, described without a verdict: too few partial
+    answers to settle it); for refusals, how often they cannot answer the point; the pipeline
+    against the annotator; with second/, how the two annotators agree."""
+    with open(os.path.join(sheet_dir, MARKS_SAMPLING), encoding="utf-8") as f:
+        sampling = json.load(f)
+    report, unknown = {}, collections.Counter()
+    sentence_rows, gap_rows = [], []
+    if os.path.exists(os.path.join(sheet_dir, MARKS_SHEET)):
+        key = {entry["row"]: entry for entry in _jsonl(os.path.join(sheet_dir, MARKS_KEY))}
+        humans, unknown_here = read_sentence_annotations(os.path.join(sheet_dir, MARKS_SHEET))
+        unknown.update(unknown_here)
+        sentence_rows = [(key[row], human) for row, human in humans.items() if row in key and human["supported"]]
+    if os.path.exists(os.path.join(sheet_dir, GAPS_SHEET)):
+        gap_key = {entry["row"]: entry for entry in _jsonl(os.path.join(sheet_dir, GAPS_KEY))}
+        judged, unknown_here = read_gap_annotations(os.path.join(sheet_dir, GAPS_SHEET))
+        unknown.update(unknown_here)
+        for row, values in judged.items():
+            entry = gap_key.get(row)
+            if entry and all(values[n] for n in range(len(entry["points"]))):
+                gap_rows.append((entry, {point["role"]: values[n] for n, point in enumerate(entry["points"])}))
+    if unknown:
+        print("看不懂的填写（已忽略）：" + "，".join(f"{v!r}×{n}" for v, n in unknown.most_common(8)),
+              file=sys.stderr)
+    if not sentence_rows and not gap_rows:
+        print("还没有填写任何“有无依据”或“能否回答”。", file=sys.stderr)
+        return 1
+
+    if sentence_rows:
+        population = {(dataset, run, name): figures["population"] for dataset, runs in sampling["sentences"].items()
+                      for run, names in runs.items() for name, figures in names.items()}
+
+        def stratum(entry):
+            return entry["dataset"], entry["run"], "marked" if entry["marked"] else "unmarked"
+        weight = stratum_weights(sentence_rows, population, stratum)
+        part = summary_with_intervals(sentence_rows, weight, mark_figures, stratum)
+        if "mean" in part:
+            part["verdict"] = verdict(part["mean"]["intervals"].get("not_supported_marked_minus_unmarked"))
+        part["pipeline"] = compared([(e["unsupported"], h["supported"] != "yes") for e, h in sentence_rows])
+        second = os.path.join(sheet_dir, SECOND, MARKS_SHEET)
+        if os.path.exists(second):
+            others, _ = read_sentence_annotations(second)
+            first = dict((e["row"], h) for e, h in sentence_rows)
+            both = [(first[row]["supported"], other["supported"]) for row, other in others.items() if row in first]
+            part["inter_annotator"] = {"supported": agreement(both),
+                                       "wholly_or_not": agreement([(a == "yes", b == "yes") for a, b in both
+                                                                   if a and b])}
+        report["sentences"] = part
+    partial = [(e, j) for e, j in gap_rows if e["kind"] == "partial"]
+    if partial:
+        ones = {e["row"]: 1.0 for e, _ in partial}              # every partial answer that qualifies is drawn
+        figures = gap_figures(partial, ones)
+        intervals = bootstrap(partial, lambda row: 0, lambda sample: gap_figures(sample, ones))
+        report["gaps_partial"] = {
+            "n": len(partial), **{name: round(value, 4) for name, value in figures.items() if value is not None},
+            "intervals": intervals,
+            "per_dataset": {d: {"n": len(mine), **{name: None if value is None else round(value, 4)
+                                                   for name, value in gap_figures(mine, ones).items()}}
+                            for d in MODEL_DATASETS for mine in [[r for r in partial if r[0]["dataset"] == d]] if mine}}
+    refusals = [(e, j) for e, j in gap_rows if e["kind"] == "refusal"]
+    if refusals:
+        per = {}
+        for dataset in MODEL_DATASETS:
+            mine = [j["gap"] for e, j in refusals if e["dataset"] == dataset]
+            if mine:
+                cannot = sum(value == "no" for value in mine)
+                per[dataset] = {"n": len(mine), "cannot": round(cannot / len(mine), 4), "interval": wilson(cannot, len(mine))}
+        report["gaps_refusal"] = {"per_dataset": per, "mean": _mean([figures["cannot"] for figures in per.values()])}
+    if gap_rows:
+        report["gaps_pipeline"] = compared([(point["documents_answer"], judged[point["role"]] != "no")
+                                            for entry, judged in gap_rows for point in entry["points"]])
+    with open(os.path.join(sheet_dir, "marks_score.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+
+    part = report.get("sentences")
+    if part:
+        print("===== 句子：带标记的和不带的，文档不完全支持（部分或没有）的比例（各层按全量句数加权） =====")
+        for name in [d for d in MODEL_DATASETS if d in part] + [p for p in PART_TITLES if p in part]:
+            figures = part[name]
+            print(f"  {PART_TITLES.get(name, name)}（{figures['n']} 句）：带标记 {_share_text(figures, 'marked_not_supported')}，"
+                  f"不带 {_share_text(figures, 'unmarked_not_supported')}，带标记的高 "
+                  f"{_gap_text(figures, 'not_supported_marked_minus_unmarked')}；完全没有依据：带标记 "
+                  f"{_share_text(figures, 'marked_no')}，不带 {_share_text(figures, 'unmarked_no')}")
+        if part.get("verdict"):
+            print(f"  事先写下的判法（四个评测集的平均，区间不含 0 才算成立）：标记有信息量 {VERDICT_NAMES[part['verdict']]}")
+        print(f"  第 16 步流水线判“有无据陈述”对人工判“不完全支持”（按条数）：{_compared_text(part['pipeline'])}")
+        if part.get("inter_annotator"):
+            print("  两位标注者：" + "；".join(
+                f"{name}一致 {value['agree']:.1%}（κ={_number(value['kappa'])}，{value['n']} 句）"
+                for name, value in (("有 / 部分 / 没有", part["inter_annotator"]["supported"]),
+                                    ("是否完全有依据", part["inter_annotator"]["wholly_or_not"])) if value))
+    gaps = report.get("gaps_partial")
+    if gaps:
+        low, high = gaps["intervals"].get("cannot_gap_minus_answered", (None, None))
+        print(f"\n===== 部分作答的缺答句（{gaps['n']} 条，同一条回答里配对；描述，不设判法） =====")
+        print(f"  文档不能回答：缺答句的问点 {_percent(gaps.get('gap_cannot'))}，没写缺答句（模型认为答了）的问点 "
+              f"{_percent(gaps.get('answered_cannot'))}，差 {_points(gaps['cannot_gap_minus_answered'])} 个点"
+              + (f"（{_points(low)} 到 {_points(high)}）" if low is not None else ""))
+        print("  各评测集：" + "  ".join(f"{d} {f['n']} 条 {_percent(f['gap_cannot'])} 对 {_percent(f['answered_cannot'])}"
+                                    for d, f in gaps["per_dataset"].items()))
+    if report.get("gaps_refusal"):
+        print("\n===== 拒答里的缺答句：文档确实不能回答所指问点的比例（描述，不设判法） =====")
+        for dataset, figures in report["gaps_refusal"]["per_dataset"].items():
+            low, high = figures["interval"]
+            print(f"  {dataset}（{figures['n']} 句）：{figures['cannot']:.0%}（{low:.0%}–{high:.0%}）")
+    if report.get("gaps_pipeline"):
+        print(f"  第 16 步流水线判问点“文档能答”对人工判“能 / 部分”（按问点数）：{_compared_text(report['gaps_pipeline'])}")
+    print(f"\n详细结果 -> {os.path.join(sheet_dir, 'marks_score.json')}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("run_dir", nargs="?", help="a finished atomic.label run, e.g. outputs_pilot_v3")
@@ -1823,11 +2554,21 @@ def main(argv=None):
     parser.add_argument("--second-look", action="store_true",
                         help="export task six: claims labelled 2 of the gold side and the positive response, "
                              "the development set of the answer gate's second look")
+    parser.add_argument("--models", action="store_true",
+                        help="export task seven from step 16's labelled model outputs (run_dir): evidence's and "
+                             "align's answers side by side")
+    parser.add_argument("--marks", action="store_true",
+                        help="export task eight from step 16's labelled model outputs (run_dir): sentences with "
+                             "and without the mark, and the ask-points of gap sentences")
+    parser.add_argument("--from", dest="from_dir", nargs="+", metavar="DIR",
+                        help="with --models / --marks: the evaluation-side runs step 16 labelled against "
+                             "(a later one replaces an earlier one's records)")
     parser.add_argument("--avoid", nargs="+", metavar="DIR",
                         help="leave out the questions of these runs (labels.jsonl) or sheets (key files)")
     parser.add_argument("--second", type=int, default=0, metavar="N",
                         help="also copy whole questions, about N rows (with --eval: N questions of eval.csv, "
-                             "and all of eval_expertqa.csv), into second/ for a second annotator")
+                             "and all of eval_expertqa.csv; with --models / --marks: N rows of models.csv / "
+                             "sentences.csv), into second/ for a second annotator")
     parser.add_argument("--per-question", type=int, default=4, help="at most this many claims of one question")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--force", action="store_true", help="overwrite existing sheets")
@@ -1848,6 +2589,10 @@ def main(argv=None):
         return export_eval(args)
     if args.second_look:
         return export_second_look(args)
+    if args.models:
+        return export_models(args)
+    if args.marks:
+        return export_marks(args)
     return export_records(args) if args.records else export(args)
 
 

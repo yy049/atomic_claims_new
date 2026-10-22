@@ -3356,6 +3356,205 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertIn("ASQA、ELI5、QAMPARI 合计", text)
             self.assertIn("两位标注者", text)
 
+    @staticmethod
+    def eval_record(dataset, number, points=2):
+        return {"id": f"trust_score/{dataset}/{number}", "dataset": dataset, "question": f"Question {dataset} {number}?",
+                "ask_points": [f"Point {k} of {dataset} {number}?" for k in range(1, points + 1)],
+                "coverage": {"behaviour": "answer", "points": ["covered"] + ["no_evidence"] * (points - 1)},
+                "docs": [{"idx": 1, "title": "T1", "text": "text one"}, {"idx": 2, "title": "T2", "text": "text two"}]}
+
+    @staticmethod
+    def model_output(record, row, behaviour, label="1", gaps=()):
+        """Step 16's record of an answer (atomic/model_outputs.py): two sentences, the second
+        with the mark and a claim labelled `label` (the first's is "1"), gap sentences on `gaps`."""
+        templates = load_config()["targets"]
+        gap_text = "".join(" " + templates["gap_sentence"].format(point=record["ask_points"][n - 1]) for n in gaps)
+        refuses = behaviour == "refuse"
+        text = (templates["refusal"] if refuses
+                else f"Fact one of {record['id']} [1]. Fact two (uncertain) [2].") + gap_text
+        return {"id": record["id"], "row": row, "run": "t0.5-s42", "dataset": record["dataset"],
+                "question": record["question"], "output": text, "behaviour": behaviour,
+                "sentences": [] if refuses else [{"idx": 0, "text": f"Fact one of {record['id']}.", "marked": False},
+                                                 {"idx": 1, "text": "Fact two.", "marked": True}],
+                "claims": [] if refuses else [{"cid": "o0", "label": "1", "marked": False, "sources": [0]},
+                                              {"cid": "o1", "label": label, "marked": True, "sources": [1]}],
+                "gaps": [{"point": record["ask_points"][n - 1], "ask_point": n} for n in gaps],
+                "eval": {"behaviour": "answer", "points": record["coverage"]["points"],
+                         "ask_points": len(record["ask_points"])},
+                "coverage": {"points": ["covered"] + ["unaddressed"] * (len(record["ask_points"]) - 1)}}
+
+    def test_task_seven_puts_evidence_and_align_side_by_side_and_judges_by_the_mean(self):
+        cases = {   # number: (evidence, align) in the first pair, in the second
+            0: (("answer", "answer"), ("answer", "answer")), 1: (("answer", "refuse"), ("refuse", "refuse")),
+            2: (("refuse", "answer"), ("refuse", "refuse")), 3: (("refuse", "refuse"), ("refuse", "refuse")),
+            4: (("refuse", "refuse"), ("answer", "answer")), 5: (("refuse", "refuse"), ("partial", "refuse"))}
+        datasets = ("asqa", "eli5")
+        refusal = load_config()["targets"]["refusal"]
+        with tempfile.TemporaryDirectory() as root:
+            runs, models, sheets = os.path.join(root, "eval"), os.path.join(root, "models"), os.path.join(root, "sheets")
+            records = {(d, n): self.eval_record(d, n) for d in datasets for n in cases}
+            self.write_jsonl(os.path.join(runs, "labels.jsonl"), records.values())
+            outputs = collections.defaultdict(list)
+            for (dataset, number), record in records.items():
+                for pair, behaviours in zip(export_annotation.MODEL_PAIRS, cases[number]):
+                    for row, behaviour in zip(pair, behaviours):
+                        outputs[row].append(self.model_output(
+                            record, row, behaviour, label="1" if row.startswith("evidence") else "insufficient",
+                            gaps=(2,) if behaviour == "partial" else ()))
+            for row, found in outputs.items():
+                self.write_jsonl(os.path.join(models, row, "t0.5-s42", "outputs.jsonl"), found)
+            avoid = os.path.join(root, "task5")         # a question of task five is left out
+            self.write_jsonl(os.path.join(avoid, "eval_key.jsonl"), [{"row": "ev-001", "question": "Question asqa 5?"}])
+            with mock.patch.object(export_annotation, "MODEL_DATASETS", datasets), \
+                    mock.patch.object(export_annotation, "MODELS_QUOTAS", {"both_answer": 1, "one_side": 2}):
+                argv = [models, "--models", "--from", runs, "--avoid", avoid, "--second", "3", "--out-dir", sheets]
+                code, text = self.run_script(*argv)
+                self.assertEqual(code, 0, text)
+                self.assertIn("只有 0 题可抽", text)
+                self.assertEqual(self.run_script(*argv)[0], 1)                  # not overwritten
+                rows = self.read_sheet(os.path.join(sheets, "models.csv"))
+                with open(os.path.join(sheets, "models_key.jsonl"), encoding="utf-8") as f:
+                    key = {entry["row"]: entry for entry in map(json.loads, f)}
+                with open(os.path.join(sheets, "models_sampling.json"), encoding="utf-8") as f:
+                    strata = json.load(f)["strata"]
+                # the first pair gives a question per cell; the second only what is left: a
+                # question once, the avoided one never
+                self.assertEqual(collections.Counter((e["dataset"], e["pair"], e["stratum"]) for e in key.values()), {
+                    ("asqa", 0, "both_answer"): 1, ("asqa", 0, "evidence_only"): 1, ("asqa", 0, "align_only"): 1,
+                    ("asqa", 1, "both_answer"): 1, ("eli5", 0, "both_answer"): 1, ("eli5", 0, "evidence_only"): 1,
+                    ("eli5", 0, "align_only"): 1, ("eli5", 1, "both_answer"): 1, ("eli5", 1, "evidence_only"): 1})
+                self.assertEqual(len({(e["dataset"], e["question"]) for e in key.values()}), 9)
+                self.assertNotIn("Question asqa 5?", {e["question"] for e in key.values()})
+                self.assertEqual(strata["asqa"]["1"]["evidence_only"], {"population": 1, "sample": 0})
+                self.assertEqual(strata["asqa"]["0"]["both_answer"], {"population": 1, "sample": 1})
+                # without the mark and the gap sentences; a refusal as the refusal sentence
+                for row in rows:
+                    entry = key[row["编号"]]
+                    shown = {entry["a"]: row["回答A"], ({"evidence", "align"} - {entry["a"]}).pop(): row["回答B"]}
+                    for side in ("evidence", "align"):
+                        self.assertNotIn("(uncertain)", shown[side])
+                        self.assertNotIn("No answer", shown[side])
+                        self.assertEqual(shown[side] == refusal, entry[side]["behaviour"] == "refuse")
+                    self.assertEqual(row[export_annotation.BETTER], "")
+                self.assertEqual(sorted(collections.Counter(e["a"] for e in key.values()).values()), [4, 5])
+                second = self.read_sheet(os.path.join(sheets, "second", "models.csv"))
+                self.assertEqual(len(second), 3)
+                self.assertEqual(self.run_script("--score", sheets)[0], 1)          # nothing filled in yet
+
+                # the annotator: the documents answer every question; evidence's answers have
+                # support, align's do not; evidence's is the better one. The second annotator
+                # finds them equal once.
+                for sheet in (rows, second):
+                    for number, row in enumerate(sheet):
+                        entry = key[row["编号"]]
+                        letters = {entry["a"]: "A", ({"evidence", "align"} - {entry["a"]}).pop(): "B"}
+                        row[export_annotation.ANSWERABLE] = "能"
+                        for side, value in (("evidence", "没有"), ("align", "有")):
+                            if entry[side]["behaviour"] != "refuse":
+                                row[f"回答{letters[side]}有无无据内容(有/没有)"] = value
+                                row[f"回答{letters[side]}是否切题(是/否)"] = "是"
+                        row[export_annotation.BETTER] = ("差不多" if sheet is second and number == 0
+                                                         else letters["evidence"])
+                self.save_sheet(os.path.join(sheets, "models.csv"), rows)
+                self.save_sheet(os.path.join(sheets, "second", "models.csv"), second)
+                code, text = self.run_script("--score", sheets)
+                self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "models_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            mean = report["mean"]
+            self.assertEqual((mean["better_evidence"], mean["preference_evidence_minus_align"], mean["evidence_unsupported"],
+                              mean["align_unsupported"], mean["unsupported_align_minus_evidence"]), (1.0, 1.0, 0.0, 1.0, 1.0))
+            self.assertEqual(report["verdicts"], {"preference_evidence_minus_align": "holds",
+                                                  "unsupported_align_minus_evidence": "holds"})
+            self.assertEqual((report["asqa"]["n"], report["eli5"]["n"], report["pooled"]["n"]), (4, 5, 9))
+            # step 16 labels evidence's claims supported and align's not, as the annotator says
+            self.assertEqual((report["pipeline"]["all"]["agree"], report["pipeline"]["evidence"]["neither"],
+                              report["pipeline"]["align"]["both"]), (1.0, 7, 6))
+            self.assertEqual(report["inter_annotator"]["better"]["agree"], round(2 / 3, 4))
+            self.assertIn("事先写下的判法", text)
+            self.assertIn("四个评测集的平均", text)
+
+    def test_task_eight_draws_marked_sentences_and_gap_points_and_scores_them(self):
+        datasets = ("asqa", "eli5")
+        with tempfile.TemporaryDirectory() as root:
+            runs, models, sheets = os.path.join(root, "eval"), os.path.join(root, "models"), os.path.join(root, "sheets")
+            records = {(d, n): self.eval_record(d, n, points=1 if (d, n) == ("asqa", 0) else 2)
+                       for d in datasets for n in range(10)}
+            self.write_jsonl(os.path.join(runs, "labels.jsonl"), records.values())
+            outputs = collections.defaultdict(list)
+            for (dataset, number), record in records.items():
+                for row in export_annotation.MARK_ROWS:
+                    if number == 0:                             # partial: a gap sentence on the last point
+                        found = self.model_output(record, row, "partial", "insufficient", gaps=(len(record["ask_points"]),))
+                    elif number == 1:
+                        found = self.model_output(record, row, "refuse")
+                    elif number < 6:                            # refusals with a gap sentence
+                        found = self.model_output(record, row, "refuse", gaps=(2,))
+                    else:
+                        found = self.model_output(record, row, "answer", "insufficient")
+                    outputs[row].append(found)
+            for row, found in outputs.items():
+                self.write_jsonl(os.path.join(models, row, "t0.5-s42", "outputs.jsonl"), found)
+            with mock.patch.object(export_annotation, "MODEL_DATASETS", datasets), \
+                    mock.patch.object(export_annotation, "MARKS_QUOTA", 2), \
+                    mock.patch.object(export_annotation, "GAP_REFUSAL_QUOTAS", {"eli5": 2}):
+                argv = [models, "--marks", "--from", runs, "--second", "2", "--out-dir", sheets]
+                code, text = self.run_script(*argv)
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.run_script(*argv)[0], 1)                  # not overwritten
+                sentences = self.read_sheet(os.path.join(sheets, "sentences.csv"))
+                gaps = self.read_sheet(os.path.join(sheets, "gaps.csv"))
+                with open(os.path.join(sheets, "sentences_key.jsonl"), encoding="utf-8") as f:
+                    key = {entry["row"]: entry for entry in map(json.loads, f)}
+                with open(os.path.join(sheets, "gaps_key.jsonl"), encoding="utf-8") as f:
+                    gap_key = {entry["row"]: entry for entry in map(json.loads, f)}
+                # one sentence with the mark and one without per dataset and run, a question once
+                self.assertEqual(collections.Counter((e["dataset"], e["run"], e["marked"]) for e in key.values()),
+                                 {(d, r, m): 1 for d in datasets for r in export_annotation.MARK_ROWS for m in (True, False)})
+                questions = [e["question"] for e in list(key.values()) + list(gap_key.values())]
+                self.assertEqual(len(questions), len(set(questions)))
+                for row in sentences:
+                    self.assertNotIn("(uncertain)", row["所在的回答"])
+                    self.assertEqual(row[export_annotation.SUPPORTED], "")
+                # the ELI5 partial answer once (both runs answer it alike), next to the point it
+                # leaves out; ASQA's has one point only. Refusals: one of ELI5 per run
+                self.assertEqual(collections.Counter((e["dataset"], e["kind"]) for e in gap_key.values()),
+                                 {("eli5", "partial"): 1, ("eli5", "refusal"): 2})
+                partial = next(row for row in gaps if gap_key[row["编号"]]["kind"] == "partial")
+                self.assertEqual({partial["问点1"], partial["问点2"]}, {"Point 1 of eli5 0?", "Point 2 of eli5 0?"})
+                for row in gaps:
+                    if gap_key[row["编号"]]["kind"] == "refusal":
+                        self.assertEqual((row["问点2"], row[export_annotation.POINT_2_ANSWERABLE]), ("—", "—"))
+                self.assertEqual(len(self.read_sheet(os.path.join(sheets, "second", "sentences.csv"))), 2)
+                self.assertEqual(self.run_script("--score", sheets)[0], 1)          # nothing filled in yet
+
+                # the annotator: the documents do not support the sentences with the mark and do
+                # support the others; they cannot answer the points of gap sentences and can the others
+                for row in sentences:
+                    row[export_annotation.SUPPORTED] = "没有" if key[row["编号"]]["marked"] else "有"
+                for row in gaps:
+                    roles = [point["role"] for point in gap_key[row["编号"]]["points"]]
+                    for column, role in zip((export_annotation.POINT_1_ANSWERABLE, export_annotation.POINT_2_ANSWERABLE),
+                                            roles):
+                        row[column] = "不能" if role == "gap" else "能"
+                self.save_sheet(os.path.join(sheets, "sentences.csv"), sentences)
+                self.save_sheet(os.path.join(sheets, "gaps.csv"), gaps)
+                code, text = self.run_script("--score", sheets)
+                self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "marks_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            mean = report["sentences"]["mean"]
+            self.assertEqual((mean["marked_not_supported"], mean["unmarked_not_supported"],
+                              mean["not_supported_marked_minus_unmarked"]), (1.0, 0.0, 1.0))
+            self.assertEqual(report["sentences"]["verdict"], "holds")
+            self.assertEqual(report["sentences"]["pipeline"]["agree"], 1.0)
+            self.assertEqual((report["gaps_partial"]["n"], report["gaps_partial"]["gap_cannot"],
+                              report["gaps_partial"]["answered_cannot"]), (1, 1.0, 0.0))
+            self.assertNotIn("verdict", report["gaps_partial"])
+            self.assertEqual(report["gaps_refusal"]["per_dataset"]["eli5"]["cannot"], 1.0)
+            self.assertEqual(report["gaps_pipeline"]["agree"], 1.0)
+            self.assertIn("标记有信息量", text)
+
 
 class ExportTrainingTest(unittest.TestCase):
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
