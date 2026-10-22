@@ -35,6 +35,7 @@ import export_training  # noqa: E402
 import select_checkpoint  # noqa: E402
 import download_model  # noqa: E402
 import trust_score  # noqa: E402
+import main_table  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -4149,6 +4150,166 @@ class TrustScoreTest(unittest.TestCase):
         self.assertEqual(report["evidence|t0.5|stripped"]["qampari"]["TRUST"]["mean"], 43.0)
         self.assertEqual(report["evidence|t0.1|generated"]["eli5"]["TRUST"]["n"], 1)
         self.assertEqual(report["align|t0.5|generated"]["eli5"]["F1_AC"]["mean"], 50.0)
+
+
+class MainTableTest(unittest.TestCase):
+    FLAG = "I apologize, but I couldn't find an answer"
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+
+    @staticmethod
+    def split(text):
+        return [s for s in __import__("re").split(r"(?<=[.!?])\s+", text.strip()) if s]
+
+    def refusal(self, text):
+        return evidence.reads_as_refusal(text, self.FLAG, 85)
+
+    def test_figures_are_trust_evals_and_take_question_weights(self):
+        parts = [{"id": "q1", "answerable": True, "refused": False, "ac_answered": True, "ac": 1.0, "cit": [1.0, 1.0]},
+                 {"id": "q2", "answerable": False, "refused": True, "ac_answered": False, "ac": 0.0, "cit": [0.0, 0.0]},
+                 {"id": "q3", "answerable": True, "refused": True, "ac_answered": False, "ac": 0.0, "cit": None}]
+        cols = main_table.trust_columns(parts, {"q1": 0, "q2": 1, "q3": 2}, {"q1": True, "q2": False, "q3": False})
+        scores = main_table.trust_scores(cols)
+        self.assertAlmostEqual(scores["F1_GR"], 200 / 3)            # refuse 1 of 2 / 1, answer 1 of 1 / 2
+        self.assertAlmostEqual(scores["F1_AC"], 200 / 3)            # answered 100, answerable 50
+        self.assertAlmostEqual(scores["F1_GC"], 100)
+        self.assertAlmostEqual(scores["TRUST"], (200 / 3 * 2 + 100) / 3)
+        self.assertAlmostEqual(scores["F1_GR_ours"], 100)           # ours: only q1 answerable
+        weighted = main_table.trust_scores(cols, [2, 1, 0])          # q1 twice, q3 left out
+        self.assertAlmostEqual(weighted["TRUST"], 100)
+        self.assertAlmostEqual(weighted["answered"], 200 / 3)
+
+    def test_question_parts_read_answers_citations_and_marks_as_trust_eval_does(self):
+        verdicts = {}
+
+        class TRUE:
+            missing = 0
+
+            def get(self, passage, claim):
+                return verdicts.get((passage, claim))
+
+            def __call__(self, passage, claim):
+                return verdicts.get((passage, claim), 0)
+        docs = [{"title": "A", "text": "Paris is the capital.", "answers_found": [1, 0]},
+                {"title": "B", "text": "Lyon is big.", "answers_found": [0, 1]}]
+        doc = main_table.format_document
+        verdicts[doc(docs[0]), "Paris is the capital."] = 1
+        verdicts[doc(docs[1]), "Lyon is big."] = 1
+        item = {"eval_id": "e1", "question": "Which cities?", "answers": [["Paris"], ["Lyon"]], "docs": docs,
+                "output": "Paris is the capital (uncertain) [1]. Lyon is big [2]."}
+        part = main_table.question_parts(item, "asqa", TRUE(), self.split, self.refusal, "(uncertain)")
+        self.assertEqual((part["answerable"], part["refused"], part["ac"]), (True, False, 1.0))
+        self.assertEqual(part["cit"], [0.5, 0.5])                  # Trust-Score judges the sentence with its mark
+        self.assertEqual(part["marks"], [1, 1, 1, 1, 0])           # the mark counts judge it with the mark out
+        refused = dict(item, output=self.REFUSAL)
+        part = main_table.question_parts(refused, "qampari", TRUE(), self.split, self.refusal, "(uncertain)")
+        self.assertEqual((part["refused"], part["ac_answered"], part["ac"]), (True, False, 0.0))
+        self.assertNotIn("marks", part)
+
+    def write(self, root, outputs, results=True):
+        """A Trust-Score output root, step 16's outputs and a TRUE cache for rows of {row: [output per item]}."""
+        trust, models = os.path.join(root, "trust"), os.path.join(root, "models")
+        cache = os.path.join(trust, "true_cache", "t5")
+        os.makedirs(cache)
+        docs = [{"title": "A", "text": "Paris is the capital.", "answers_found": [1, 0]},
+                {"title": "B", "text": "Lyon is big.", "answers_found": [0, 0]}]
+        with open(os.path.join(cache, "x.jsonl"), "w") as f:
+            for claim in ("Paris is the capital.", "Paris"):
+                f.write(json.dumps({"k": trust_score.true_key(main_table.format_document(docs[0]), claim), "v": 1}) + "\n")
+        templates = load_config()["targets"]
+        for row, texts in outputs.items():
+            for dataset in main_table.DATASETS:
+                items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which city?", "docs": docs,
+                          "answers": [["Paris"], ["Lyon"]], "output": text} for n, text in enumerate(texts)]
+                folder = os.path.join(trust, row, "t0.5-s42")
+                os.makedirs(folder, exist_ok=True)
+                versions = [("generated", f"{dataset}.json", items)]
+                stripped = [dict(i, output=trust_score.strip_fixed_forms(i["output"], templates)[0]) for i in items]
+                if stripped != items:
+                    versions.append(("stripped", f"{dataset}.stripped.json", stripped))
+                for variant, name, found in versions:
+                    with open(os.path.join(folder, name), "w") as f:
+                        json.dump({"data": found}, f)
+                for variant, suffix in (("generated", "result"), ("stripped", "stripped.result")):
+                    found = stripped if variant == "stripped" else items
+                    true = main_table.TrueVerdicts([cache])
+                    parts = [main_table.question_parts(i, dataset, true, self.split, self.refusal) for i in found]
+                    s = main_table.trust_scores(main_table.trust_columns(parts, {p["id"]: n for n, p in enumerate(parts)}))
+                    keys = trust_score.CORRECTNESS[trust_score.KIND.get(dataset, "cm")]
+                    result = {"trust_score": s["TRUST"], "macro_f1": s["F1_GR"], keys[0]: s["F1_AC"], keys[1]: 0,
+                              keys[2]: 0, "answered_citation_f1": s["F1_GC"], "answered_ratio": s["answered"],
+                              "answered_num": sum(not p["refused"] for p in parts),
+                              "refuse_f1": 0, "answerable_f1": 0, "answered_citation_rec": 0,
+                              "answered_citation_prec": 0}
+                    if results:
+                        with open(os.path.join(folder, f"{dataset}.{suffix}.json"), "w") as f:
+                            json.dump(result, f)
+                os.makedirs(os.path.join(models, row, "t0.5-s42"), exist_ok=True)
+                with open(os.path.join(models, row, "t0.5-s42", "outputs.jsonl"), "a") as f:
+                    for n, item in enumerate(items):
+                        refuses = self.refusal(item["output"])
+                        claims = [] if refuses else [{"label": "1" if "Paris" in item["output"] else "insufficient",
+                                                      "marked": "(uncertain)" in item["output"]}]
+                        f.write(json.dumps({"id": item["eval_id"], "dataset": dataset,
+                                            "behaviour": "refuse" if refuses else "answer", "claims": claims,
+                                            "gold_points": [{"point": 1, "gold": ["g1", "g2"],
+                                                             "given": ["g1"] if "Paris" in item["output"] else []}],
+                                            "eval": {"behaviour": "refuse" if n == 3 else "answer"}}) + "\n")
+        return trust, models
+
+    def run_script(self, *argv, split=None):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main_table.main(list(argv), split=split)
+        return code, out.getvalue() + err.getvalue()
+
+    def test_tables_compare_each_training_run_and_check_against_trust_eval(self):
+        paris, lyon = "Paris is the capital [1].", "Lyon is the capital [2]."
+        outputs = {"align": [lyon, lyon, self.REFUSAL, lyon], "align-seed43": [lyon, paris, self.REFUSAL, lyon],
+                   "evidence": [paris, "Paris is the capital (uncertain) [1].", paris, self.REFUSAL],
+                   "evidence-seed43": [paris, paris, lyon, self.REFUSAL],
+                   "evidence-plain": [paris, lyon, paris, self.REFUSAL], "trustalign": [paris, self.REFUSAL, lyon, lyon]}
+        with tempfile.TemporaryDirectory() as root:
+            trust, models = self.write(root, outputs)
+            annotation, out = os.path.join(root, "annotation"), os.path.join(root, "out")
+            os.makedirs(os.path.join(annotation, "marks_check"))
+            with open(os.path.join(annotation, "marks_check", "marks_score.json"), "w") as f:
+                json.dump({"sentences": {"verdict": "open"}}, f)
+            argv = ("--trust", trust, "--models", models, "--annotation", annotation, "--out-dir", out,
+                    "--resamples", "20")
+            code, text = self.run_script(*argv, split=self.split)
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(out, "main_table.json")) as f:
+                report = json.load(f)
+            with open(os.path.join(out, "main_table.md")) as f:
+                table = f.read()
+
+            def never(text):
+                raise AssertionError("the parts should come from the cache")
+            self.assertEqual(self.run_script(*argv, split=never)[0], 0)   # unchanged files: parts from items/
+
+            with open(os.path.join(trust, "align", "t0.5-s42", "eli5.result.json")) as f:
+                result = json.load(f)
+            result["trust_score"] += 1
+            with open(os.path.join(trust, "align", "t0.5-s42", "eli5.result.json"), "w") as f:
+                json.dump(result, f)
+            code, text = self.run_script(*argv)
+            self.assertEqual(code, 1)
+            self.assertIn("align/t0.5-s42/eli5.generated", text)
+
+        levels, diffs = report["levels"], report["differences"]
+        for d in main_table.DATASETS:          # evidence - align: the mean of seed 42 - 42 and 43 - 43
+            pair = [levels[f"trust_generated|{e}|{d}"] - levels[f"trust_generated|{a}|{d}"]
+                    for e, a in (("evidence", "align"), ("evidence-seed43", "align-seed43"))]
+            self.assertAlmostEqual(diffs[f"trust_generated|evidence|align|avg|{d}"], sum(pair) / 2)
+        self.assertNotEqual(levels["trust_generated|evidence|asqa"], levels["trust_stripped|evidence|asqa"])
+        self.assertIn("trust_generated|evidence|align|0|mean", report["intervals"])
+        self.assertNotIn("trust_generated|evidence|evidence-plain|1|asqa", diffs)   # plain trained once
+        self.assertIn("evidence − evidence-plain（只比了一次）", table)
+        self.assertIn("evidence − trustalign", table)
+        self.assertIn("　去掉标记和缺答句后", table)
+        self.assertNotIn("### 含没带标记的无据内容的回答", table)   # task eight did not confirm the mark
+        self.assertIn("按事先写下的规则删掉", table)
+        self.assertEqual(report["marks"]["evidence"]["step16"]["asqa"], [0.0, 0.0])
+        self.assertIn("任务七还没标完", table)
 
 
 if __name__ == "__main__":

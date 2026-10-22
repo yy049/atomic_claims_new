@@ -694,6 +694,36 @@ python -m atomic.label --outputs outputs_trust --report --output-dir outputs_lab
   4. `marks`：带标记和不带标记的陈述各标签的比例。
   5. `gaps`：缺答句的个数、对上评测侧问点的个数，其中文档能答的、回答自己答了的。
 
+### 主表（第 17 步）
+
+把第 15、16 步的结果和人工评分合成论文的表，不用模型、不用 GPU。
+
+```bash
+# 超算上（trust_eval 环境，有 nltk）
+python scripts/main_table.py --trust outputs_trust --models outputs_label_models --out-dir outputs_table
+# 本地：同步回来的结果分在几个目录里，后面的目录替换前面的同一行
+python scripts/main_table.py --trust outputs_stage3/outputs_trust outputs_stage3/ablation_20261021/outputs_trust \
+    outputs_stage3/plainseed43_20261021/outputs_trust --models outputs_stage3/outputs_label_models
+```
+
+- **表 1，Trust-Score：** TRUST 分评测集列出，最后一列是四个评测集的平均；带固定写法的行（evidence、shuffled）
+  多一行"去掉标记和缺答句后"。F1_GR 两种可答性并排：Trust-Score 的，和我们的（评测侧的可答性，即第 16 步每条
+  回答记下的 `eval.behaviour`，只算有评测侧记录的题）；分项是四个评测集的平均；任务五的人工数字附在下面。
+- **表 2，我们的口径（第 16 步）：** 含无据内容的回答、含没带标记的无据内容的回答（次要）、问点内覆盖（已答一侧，
+  ELI5 一格加括号）；按回答数合在一起的数字在脚注。任务七评过分（`models_score.json`）就填人工结果。
+- **表 3，标记的信息量：** 带标记 / 不带标记的句子被所引文档支持的比例（TRUE，标记去掉后判）、陈述无据的比例
+  （第 16 步），任务八评过分（`marks_score.json`）就填人工结果。任务八判"标记有信息量"不成立时，表 2 的
+  "没带标记"一行按事先的规则删掉。
+- **差值：** evidence − align、evidence − plain、plain − align 两次训练各比一次（seed 42 对 42，43 对 43），
+  两次的区间都在 0 的同一边才打箭头；evidence 对 shuffled、对 Trust-Align 公开模型只作参照。区间是每个评测集里
+  按题配对重抽样（`--resamples`，默认 1000 次）。
+- **平均的口径：** 一行有两次训练（align、evidence、evidence-plain）取两次的平均；每次训练取各生成 seed 的平均
+  （第 16 步只有 seed 42）。shuffled 第 408 步和温度 0.1 的结果在附录。
+- **核对：** Trust-Score 按题重算（照 trust_eval 的 `metrics.py` 写，TRUE 的判定读 `true_cache/`），每个结果
+  文件的 TRUST、F1_GR、F1_AC、F1_GC 都要和 trust_eval 自己的一致，不一致就不出表。按题重算要用 nltk 分句；
+  算好的放在 `outputs_table/items/`，生成文件没变就直接用，所以在有 nltk 的环境里跑过一次以后，哪里都能出表。
+- **输出：** `outputs_table/main_table.md`（中文的表，不要手改）、`main_table.json`（各行各评测集的数、差值和区间）。
+
 ### 人工盲标与评分
 
 各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。

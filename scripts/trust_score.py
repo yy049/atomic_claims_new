@@ -235,6 +235,11 @@ def generate(args, cfg):
 
 # ------------------------------------------------------------------ scoring (GPU node: TRUE)
 
+def true_key(passage, claim):
+    """The key a TRUE verdict is kept under in true_cache/ (scripts/main_table.py reads them back)."""
+    return hashlib.sha1(f"{passage}\x00{claim}".encode("utf-8")).hexdigest()
+
+
 def install_true_cache(cache_dir):
     """Route trust_eval's TRUE calls through the verdicts kept in cache_dir: every file there is
     read, new verdicts go to a file of this process's own. Returns the counters."""
@@ -256,7 +261,7 @@ def install_true_cache(cache_dir):
     original = metrics._run_nli_autoais
 
     def cached(passage, claim, args):
-        key = hashlib.sha1(f"{passage}\x00{claim}".encode("utf-8")).hexdigest()
+        key = true_key(passage, claim)
         if key in known:
             counts["reused"] += 1
             return known[key]
