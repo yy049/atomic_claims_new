@@ -17,6 +17,11 @@ Outputs under <output-dir>/:
   errors.jsonl        records that failed in this run, with the reason
   stats.json          label distribution, coverage and consistency figures
 
+    python -m atomic.label --source sft --all-records --any-split --match outputs_full outputs_extra \
+        --only outputs_dpo/sft_pilot_draw.jsonl --output-dir outputs_label_sft_pilot
+labels only the records an id list names (here a draw of scripts/dpo_sources.py), every one of
+them whatever --per-dataset says.
+
     python -m atomic.label --relabel --output-dir outputs_pilot_v3
 applies the current label rule to a finished run without calling any model.
 
@@ -138,8 +143,8 @@ def parse_args(argv=None):
                         help="with --outputs: the figures of every labelled row in --output-dir, side "
                              "by side (no models needed)")
     parser.add_argument("--only", nargs="+", metavar="PATH",
-                        help="with --second-look: only the records named by these annotation sheet "
-                             "directories (key files), jsonl files or id lists")
+                        help="with --second-look, or when labelling a split: only the records named by "
+                             "these annotation sheet directories (key files), jsonl files or id lists")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     return parser.parse_args(argv)
 
@@ -586,9 +591,16 @@ async def run_gold(cfg, args):
               f"检查目录名，或者从 --match 里去掉它。", file=sys.stderr)
         return 1
     print("第一阶段的陈述：" + "，".join(path for found in files.values() for path in found))
+    only = None
+    if args.only:
+        from .second_look import selected_ids
+        only = selected_ids(args.only)
+        if only is None:
+            return 1
+        print(f"--only：{len(only)} 条记录")
     os.makedirs(args.output_dir, exist_ok=True)
     labels_path = os.path.join(args.output_dir, "labels.jsonl")
-    items, missing = select_items(cfg, args)
+    items, missing = select_items(cfg, args, only=only)
     with open(os.path.join(args.output_dir, "selection.jsonl"), "w", encoding="utf-8") as f:
         for item in items:
             f.write(json.dumps({"id": item["id"], "dataset": item["dataset"],

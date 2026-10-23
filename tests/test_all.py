@@ -1481,6 +1481,25 @@ class LabelCliTest(unittest.TestCase):
                 chosen = [json.loads(line) for line in f]
             self.assertEqual({c["question"] for c in chosen}, {self.QUESTION, "An evaluation question?"})
 
+    def test_only_labels_the_records_an_id_list_names(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            with open(os.path.join(root, "align", "train", "data.jsonl"), "a") as f:
+                f.write(json.dumps({"prompt": alce_prompt(self.QUESTION, [("Mayflower", "It left in 1620.")]),
+                                    "chosen": "x [1].", "rejected": "y [1]."}) + "\n")
+            ids = os.path.join(root, "draw.jsonl")
+            with open(ids, "w") as f:      # a draw of dpo_sources.py; the question nobody decomposed stays out
+                f.writelines(json.dumps({"id": f"align/train/{n}"}) + "\n" for n in (1, 4, 5))
+            code, text = self.run_cli(root, "--only", ids)
+            self.assertEqual(code, 0, text)
+            self.assertIn("--only：3 条记录", text)
+            with open(os.path.join(root, "out", "labels.jsonl"), encoding="utf-8") as f:
+                self.assertEqual(sorted(json.loads(line)["id"] for line in f), ["align/train/1", "align/train/5"])
+            with open(os.path.join(root, "empty.txt"), "w"):
+                pass
+            code, _ = self.run_cli(root, "--only", os.path.join(root, "empty.txt"))
+            self.assertEqual(code, 1)
+
     def test_every_record_of_the_split_is_labelled_and_same_evidence_is_shared(self):
         with tempfile.TemporaryDirectory() as root:
             self.write(root)
@@ -4417,6 +4436,27 @@ class DpoPairsTest(unittest.TestCase):
             self.assertEqual(figures["worst"]["refuses"], 0.5)
             self.assertEqual((figures["any"]["within"], figures["samples_identical_to_target"]), (0.5, 0.25))
             self.assertEqual(figures["targets_with_unsupported"], 0.0)
+            self.assertNotIn("towards_answer_without_gold", figures)
+
+            # --records: record 0's pair pushes towards answering and its documents hold no gold answer
+            draw = os.path.join(root, "draw.jsonl")
+            with open(draw, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps({"id": f"align/train/{n}", "gold_in_docs": gold}) + "\n"
+                             for n, gold in ((0, False), (1, True)))
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(dpo_pairs.main(["report", "--labels", labels, "--rows", "evidence", "--run", "pilot",
+                                                 "--records", draw]), 0)
+            self.assertIn("1 / 2（50.0%）", text.getvalue())
+            with open(os.path.join(labels, "pairs.pilot.json"), encoding="utf-8") as f:
+                towards = json.load(f)["rows"]["evidence"]["all"]["towards_answer_without_gold"]
+            self.assertEqual(towards, {"pairs": 2, "count": 1, "share": 0.5})
+            with open(draw, "w", encoding="utf-8") as f:     # a record it cannot tell (ELI5) is not counted
+                f.write(json.dumps({"id": "align/train/1", "gold_in_docs": None}) + "\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                dpo_pairs.main(["report", "--labels", labels, "--rows", "evidence", "--run", "pilot", "--records", draw])
+            with open(os.path.join(labels, "pairs.pilot.json"), encoding="utf-8") as f:
+                towards = json.load(f)["rows"]["evidence"]["all"]["towards_answer_without_gold"]
+            self.assertEqual(towards, {"pairs": 0, "count": 0, "share": None})
 
 
 class DpoSourcesTest(unittest.TestCase):
@@ -4511,6 +4551,21 @@ class DpoSourcesTest(unittest.TestCase):
             self.assertIn("Which films, never seen?", drawn)
             self.assertIn("标准答案（前 1 个）：Provincetown Harbor", drawn)
             self.assertIn("标准答案在文档里：是", drawn)
+
+    def test_draw_takes_unseen_records_per_dataset_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_data(root)
+            out = os.path.join(root, "out", "draw.jsonl")
+            text, result = self.run_main(root, "--draw", "5", "--draw-out", out, "--any-split")
+            self.assertTrue(result["any_split"])
+            self.assertEqual(result["draw"]["records"], 2)
+            with open(out, encoding="utf-8") as f:
+                drawn = [json.loads(line) for line in f]
+            self.assertEqual([(d["id"], d["dataset"], d["positive_refuses"], d["gold_in_docs"]) for d in drawn],
+                             [("sft/train/3", "asqa", True, None), ("sft/train/4", "qampari", False, True)])
+            with contextlib.redirect_stderr(io.StringIO()) as err:      # a draw once labelled is not redrawn
+                self.assertEqual(dpo_sources.main(["--draw", "5", "--draw-out", out]), 1)
+            self.assertIn("已经存在", err.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

@@ -759,6 +759,9 @@ python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence a
 - **偏好对**：一条记录的前 n 次采样里有错的，取最重的那条当负例，一样重取先采到的。
 - **`report`**：两组各采 1 到 N 次时能出偏好对的记录比例（另报算上第 5 种的），按数据集分；出偏好对的那条采样
   错在哪；采样和正例逐字相同的比例；正例自己带无据陈述的比例。结果在 `<labels>/pairs.<run>.json`。
+  加 `--records <dpo_sources.py 的抽样>` 时另报：把模型推向作答（采样拒答、正例作答）、文档里却没有标准答案的偏好对
+  占多少（只算查得到的 ASQA、QAMPARI；采 N 次、算上问点内覆盖）。这是 Trust-Score 会算错的方向，计划第 32 节定的
+  试点标准是超过 10% 先停下讨论。
 
 **没见过的题从哪儿来**（`scripts/dpo_sources.py`，只读，CPU，几分钟）：我们的 SFT 训的是 Align 的记录，在这些记录上
 模型多半照抄目标；Trust-Align 自己 SFT 用的是另一份公开数据 `SFT_Cited_Text`（`paths.evidence.sft`），DPO 才用 Align。
@@ -779,6 +782,18 @@ Align 记录逐数据集对比：提示词版式（模型看到的用户消息�
 ```bash
 python scripts/dpo_sources.py --match outputs_full outputs_extra --compare \
     --examples outputs_dpo/source_examples.txt --out outputs_dpo/sources_compare.json
+```
+
+`--draw N --draw-out FILE` 从没见过的题的记录里每个数据集随机抽 N 条（`--seed`，默认 0），每条一行 jsonl：
+id、数据集、问题、正例是否拒答、`gold_in_docs`。文件已存在时不重抽（抽样一旦拿去标注就不能换）。
+`--match`、`--any-split` 要和标注时一样。`atomic.label --only FILE` 只标这些记录（不管 `--per-dataset`，每条都标），
+`dpo_pairs.py report --records FILE` 读回 `gold_in_docs`。
+
+```bash
+python scripts/dpo_sources.py --match outputs_full outputs_extra --any-split --splits train \
+    --draw 200 --draw-out outputs_dpo/sft_pilot_draw.jsonl --out outputs_dpo/sft_pilot_sources.json
+python -m atomic.label --source sft --per-dataset 0 --all-records --any-split --match outputs_full outputs_extra \
+    --only outputs_dpo/sft_pilot_draw.jsonl --output-dir outputs_label_sft_pilot
 ```
 
 ### 人工盲标与评分

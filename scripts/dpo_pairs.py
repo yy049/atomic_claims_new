@@ -37,7 +37,12 @@ A record yields a pair when one of its first n samples is wrong; the rejected an
 of them, the first drawn on a tie. Per row and dataset, the report gives the share of records with
 a pair for n = 1 .. N (also counting the within-point kind), the kind of error that makes it, how
 many samples equal the target, and how many targets themselves have 3 / insufficient claims;
-<labels>/pairs.<run>.json keeps the figures.
+<labels>/pairs.<run>.json keeps the figures. With `--records FILE` (a draw of scripts/dpo_sources.py,
+whose lines carry `gold_in_docs`) it also counts the pairs that push the model towards answering
+(the sample refuses where the target answers) on records whose documents hold no gold short answer:
+the direction Trust-Score would count as wrong (plan, section 32: above 10% of a row's pairs, stop
+and discuss). Only records with something to look for count (ASQA, QAMPARI); the pairs are those
+at n = N, the within-point kind included.
 """
 import argparse
 import collections
@@ -152,9 +157,11 @@ def _share(part, whole):
     return round(part / whole, 4) if whole else None
 
 
-def row_figures(target, samples, count):
+def row_figures(target, samples, count, gold=None):
     """Figures of one row: per dataset and all, records, pairs at n = 1..count with and without
-    the within-point kind, the kind that makes the pair at n = count, and any kind found."""
+    the within-point kind, the kind that makes the pair at n = count, and any kind found. With
+    `gold` (record id -> gold_in_docs), the pairs towards answering where the documents hold no
+    gold answer, among the pairs of records it can tell."""
     per = {}
     for record_id, aim in target.items():
         drawn = [found.get(record_id) for found in samples]
@@ -180,6 +187,14 @@ def row_figures(target, samples, count):
         figures["worst"] = {kind: _share(picked[kind], len(mine)) for kind in WEIGHT if kind != "within"}
         figures["any"] = {kind: _share(sum(any(kind in kinds for kinds in e["kinds"]) for e in mine), len(mine))
                           for kind in WEIGHT}
+        if gold is not None:
+            told = [(record_id, (worst(e["kinds"], set(WEIGHT)) or (None, None))[1])
+                    for record_id, e in per.items() if dataset in ("all", e["dataset"])
+                    and gold.get(record_id) is not None]
+            paired = [(record_id, kind) for record_id, kind in told if kind]
+            wrong_way = sum(kind == "refuses" and not gold[record_id] for record_id, kind in paired)
+            figures["towards_answer_without_gold"] = {"pairs": len(paired), "count": wrong_way,
+                                                      "share": _share(wrong_way, len(paired))}
         report[dataset] = figures
     return report
 
@@ -192,6 +207,9 @@ def report(args):
     def labelled(name):
         return os.path.join(args.labels, name, args.run, "outputs.jsonl")
 
+    gold = None
+    if args.records:
+        gold = {line["id"]: line.get("gold_in_docs") for line in _jsonl(args.records)}
     found = {}
     for row in args.rows:
         target = read_records(labelled(f"{row}-{TARGET}"))
@@ -204,9 +222,9 @@ def report(args):
         samples = [read_records(labelled(name)) for name in sample_rows(row, count)]
         found[row] = {"samples": count,
                       "targets_not_labelled": len(set().union(*samples) - set(target)),
-                      **row_figures(target, samples, count)}
+                      **row_figures(target, samples, count, gold)}
     out = os.path.join(args.labels, f"pairs.{args.run}.json")
-    _write(out, json.dumps({"run": args.run, "rows": found}, indent=2, ensure_ascii=False))
+    _write(out, json.dumps({"run": args.run, "records": args.records, "rows": found}, indent=2, ensure_ascii=False))
 
     for row, figures in found.items():
         count, every = figures["samples"], figures["all"]
@@ -227,6 +245,13 @@ def report(args):
             print(f"    {dataset:8}" + "，".join(f"{KIND_NAMES[k]} {_pct(v)}" for k, v in f["worst"].items()))
         print(f"  {count} 次采样里出现过的错（占全部记录，可以重叠）：" + "，".join(
             f"{KIND_NAMES[k]} {_pct(v)}" for k, v in every["any"].items()))
+        if gold is not None:
+            print(f"  把模型推向作答、文档里却没有标准答案的偏好对（采 {count} 次，算上问点内覆盖；"
+                  "只算查得到的记录，ELI5 不计）：")
+            for dataset in datasets:
+                towards = figures[dataset]["towards_answer_without_gold"]
+                if towards["pairs"]:
+                    print(f"    {dataset:8}{towards['count']} / {towards['pairs']}（{_pct(towards['share'])}）")
     print(f"\n详细结果 -> {out}")
     return 0
 
@@ -245,6 +270,9 @@ def main(argv=None):
     two.add_argument("--labels", default="outputs_dpo/labels", help="step 16's --output-dir")
     two.add_argument("--rows", nargs="+", required=True)
     two.add_argument("--run", required=True)
+    two.add_argument("--records", metavar="FILE",
+                     help="a draw of dpo_sources.py (gold_in_docs per record): count the pairs towards "
+                          "answering where the documents hold no gold answer")
     args = parser.parse_args(argv)
     return prepare(args) if args.command == "prepare" else report(args)
 

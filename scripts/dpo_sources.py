@@ -26,6 +26,11 @@ positive responses look like (refusal sentence, sentences, words, citations); an
 of the refusals, whether a gold short answer occurs in the documents (ASQA's short answers, QAMPARI's
 answer items; ELI5 has none). `--examples FILE` writes randomly drawn records of unseen questions
 (and a few of the Align ones) to read.
+
+`--draw N --draw-out FILE` draws N records of unseen questions per dataset (fixed `--seed`) for the
+DPO pilot on them, one jsonl line each: id, dataset, question, whether the positive refuses and
+`gold_in_docs`. `atomic.label --only FILE` labels just those, and `dpo_pairs.py report --records
+FILE` reads `gold_in_docs` back. Use the --match and --any-split of the labelling run.
 """
 import argparse
 import collections
@@ -234,6 +239,19 @@ def write_examples(path, groups, draws, seed=0):
     _write(path, "\n".join(lines) + "\n")
 
 
+def draw(items, per_dataset, seed):
+    """`per_dataset` records of each dataset at random (all of a smaller one), in the order of
+    their ids within a dataset."""
+    rng = random.Random(seed)
+    drawn = []
+    for dataset in DATASETS:
+        pool = sorted((item for item in items if item["dataset"] == dataset), key=lambda item: item["id"])
+        drawn += sorted(rng.sample(pool, min(per_dataset, len(pool))), key=lambda item: item["id"])
+    return [{"id": item["id"], "dataset": item["dataset"], "question": item["question"],
+             "positive_refuses": is_refusal(item["chosen"]), "gold_in_docs": gold_in_docs(item)}
+            for item in drawn]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--match", nargs="+", default=["outputs_full", "outputs_extra"], metavar="DIR",
@@ -241,15 +259,25 @@ def main(argv=None):
     parser.add_argument("--data-root", default="outputs_train", help="where <version>/sft/{train,test}.jsonl are")
     parser.add_argument("--version", default="evidence", help="whose split (every version shares it)")
     parser.add_argument("--splits", nargs="+", default=["train", "test"], help="splits of SFT_Cited_Text")
+    parser.add_argument("--any-split", action="store_true",
+                        help="stage-1 claims of any split, as atomic.label --any-split (the full labelling run)")
     parser.add_argument("--out", help="also write the figures here as JSON")
     parser.add_argument("--compare", action="store_true",
                         help="also put the prompts and positives of the unseen records against the Align "
                              "records our SFT models were trained on")
     parser.add_argument("--examples", metavar="FILE",
                         help="write randomly drawn unseen records (and some Align ones) here to read")
+    parser.add_argument("--draw", type=int, metavar="N", help="draw N unseen records per dataset for the DPO pilot")
+    parser.add_argument("--draw-out", metavar="FILE", help="where --draw writes them (jsonl)")
+    parser.add_argument("--seed", type=int, default=0, help="seed of --draw")
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     args = parser.parse_args(argv)
+    if bool(args.draw) != bool(args.draw_out):
+        parser.error("--draw 和 --draw-out 要一起给")
+    if args.draw_out and os.path.exists(args.draw_out):
+        print(f"{args.draw_out} 已经存在：抽样一旦用来标注就不能换，要重抽先删掉它或换个文件名。", file=sys.stderr)
+        return 1
 
     cfg = load_config(args.config, args.set)
     export = os.path.join(args.data_root, args.version, "sft")
@@ -258,14 +286,14 @@ def main(argv=None):
     print(f"我们的划分（{export}）：训练 {len(trained)} 题，验证 {len(validation)} 题")
     found, unseen = {}, []
     for split in args.splits:
-        items, missing = select_items(cfg, _selection("sft", split, args.match))
+        items, missing = select_items(cfg, _selection("sft", split, args.match, args.any_split))
         found[f"sft/{split}"] = tally(items, missing, trained, validation)
         unseen += [item for item in items if kind_of(item["question"], trained, validation) == "new"]
     for name, figures in found.items():
         report(name, figures)
-    result = {"match": args.match, "split_of": export, "sources": found}
+    result = {"match": args.match, "any_split": args.any_split, "split_of": export, "sources": found}
     if args.compare or args.examples:
-        items, _ = select_items(cfg, _selection("align", "train", args.match))
+        items, _ = select_items(cfg, _selection("align", "train", args.match, args.any_split))
         groups = {"Align（我们训练过的记录）": [item for item in items
                                        if kind_of(item["question"], trained, validation) == "trained"],
                   "SFT_Cited_Text（没见过的题）": unseen}
@@ -279,6 +307,20 @@ def main(argv=None):
             os.makedirs(os.path.dirname(args.examples) or ".", exist_ok=True)
             write_examples(args.examples, groups, dict(zip(groups, (2, 4))))
             print(f"\n抽出的记录 -> {args.examples}")
+    if args.draw:
+        drawn = draw(unseen, args.draw, args.seed)
+        os.makedirs(os.path.dirname(args.draw_out) or ".", exist_ok=True)
+        _write(args.draw_out, "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in drawn))
+        tally_drawn = collections.Counter((line["dataset"], line["positive_refuses"], line["gold_in_docs"])
+                                          for line in drawn)
+        print(f"\n抽出 {len(drawn)} 条没见过的题的记录（种子 {args.seed}）-> {args.draw_out}")
+        for dataset in DATASETS:
+            mine = {key[1:]: n for key, n in tally_drawn.items() if key[0] == dataset}
+            if mine:
+                print(f"  {dataset:8} {sum(mine.values())} 条；正例拒答 {sum(n for (r, _), n in mine.items() if r)} 条；"
+                      f"拒答且文档里有标准答案 {mine.get((True, True), 0)}、拒答且没有 {mine.get((True, False), 0)}、"
+                      f"作答且有 {mine.get((False, True), 0)}、作答且没有 {mine.get((False, False), 0)}")
+        result["draw"] = {"per_dataset": args.draw, "seed": args.seed, "file": args.draw_out, "records": len(drawn)}
     if args.out:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         _write(args.out, json.dumps(result, indent=2, ensure_ascii=False))
@@ -286,10 +328,10 @@ def main(argv=None):
     return 0
 
 
-def _selection(source, split, match):
+def _selection(source, split, match, any_split=False):
     """select_items' arguments for every record of every question stage 1 has claims for."""
     return argparse.Namespace(eval=False, source=source, split=split, keep_eval_overlap=False,
-                              match=match, any_split=False, per_dataset=0, all_records=True)
+                              match=match, any_split=any_split, per_dataset=0, all_records=True)
 
 
 if __name__ == "__main__":
