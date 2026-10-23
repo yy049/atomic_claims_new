@@ -16,20 +16,33 @@ only when stage 1 has claims for it) and sorts each question by whether our mode
 Per split of SFT_Cited_Text and dataset it reports the questions and records of each kind and how
 many of those records have a refusal as the positive response (Trust-Align's own); the questions
 stage 1 has no claims for are counted apart.
+
+DPO would take from these records only the prompt (our SFT models answer it, and their wrong
+answers are the rejected side) and the positive response (the align group's chosen side, and one
+source of facts for the evidence group's target). `--compare` checks those two parts against the
+Align records our SFT models were trained on, per dataset: the prompt as the model sees it with the
+question and documents taken out (instruction and layout, `skeleton`), the documents, and what the
+positive responses look like (refusal sentence, sentences, words, citations); and, as a rough check
+of the refusals, whether a gold short answer occurs in the documents (ASQA's short answers, QAMPARI's
+answer items; ELI5 has none). `--examples FILE` writes randomly drawn records of unseen questions
+(and a few of the Align ones) to read.
 """
 import argparse
 import collections
 import json
 import os
+import random
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from atomic.checks import normalize  # noqa: E402
+from atomic.checks import contains_term, normalize  # noqa: E402
 from atomic.config import load_config  # noqa: E402
 from atomic.data import DATASETS  # noqa: E402
-from atomic.evidence import is_refusal  # noqa: E402
+from atomic.evidence import REFUSAL, citations, is_refusal, parse_prompt, plain_prompt, record_texts  # noqa: E402
 from atomic.label import select_items  # noqa: E402
+from atomic.segment import split_sentences  # noqa: E402
+from export_training import raw_records  # noqa: E402
 from select_checkpoint import _jsonl, _write  # noqa: E402
 
 KINDS = ("trained", "validation", "new")
@@ -41,6 +54,11 @@ def split_questions(path):
     return {normalize(line["question"]) for line in _jsonl(path)}
 
 
+def kind_of(question, trained, validation):
+    key = normalize(question)
+    return "trained" if key in trained else "validation" if key in validation else "new"
+
+
 def tally(items, missing, trained, validation):
     """Per dataset and all: for each kind of question, its questions, records, and records whose
     positive response is a refusal; and the questions stage 1 has no claims for."""
@@ -48,7 +66,7 @@ def tally(items, missing, trained, validation):
                                              for kind in KINDS})
     for item in items:
         key = normalize(item["question"])
-        kind = "trained" if key in trained else "validation" if key in validation else "new"
+        kind = kind_of(item["question"], trained, validation)
         for dataset in (item["dataset"], "all"):
             entry = found[dataset][kind]
             entry["questions"].add(key)
@@ -78,6 +96,144 @@ def report(name, figures):
     print(f"  第一阶段没有可用陈述（不能标）：{missing['questions']} 题、{missing['records']} 条记录")
 
 
+def skeleton(prompt):
+    """The prompt as the model sees it (`plain_prompt`, the user message of the SFT export) with
+    the question and each document's title and text replaced by a placeholder: what is left is
+    the instruction and the layout."""
+    text = plain_prompt(prompt)
+    _, question, docs = parse_prompt(prompt)
+    pieces = [(question, "{question}")] + [piece for doc in docs
+                                           for piece in ((doc.title, "{title}"), (doc.text, "{text}"))]
+    kept, at = [], 0
+    for piece, name in pieces:
+        found = text.find(piece, at) if piece else -1
+        if found >= 0:
+            kept.append(text[at:found] + name)
+            at = found + len(piece)
+    return "".join(kept) + text[at:]
+
+
+def gold_in_docs(item):
+    """Does a gold short answer occur in the record's documents: ASQA's short answers of its
+    sub-questions, QAMPARI's answer items (of the claims kept, labeling.max_claims); None where
+    there is nothing to look for (ELI5)."""
+    if item["dataset"] == "asqa":
+        return any(item["reference_in_docs"]) if item["reference_in_docs"] else None
+    answers = [claim["answer"] for claim in item["claims"] if claim.get("answer")]
+    if item["dataset"] != "qampari" or not answers:
+        return None
+    text = " ".join(f"{doc.title} {doc.text}" for doc in item["docs"])
+    return any(contains_term(text, answer) for answer in answers)
+
+
+def _mean(values):
+    return round(sum(values) / len(values), 2) if values else None
+
+
+def profile(items, prompts):
+    """Per dataset and all: the layouts of the prompts (skeleton -> records), the documents, the
+    positive responses, and the positive's refusal against `gold_in_docs`."""
+    groups = collections.defaultdict(list)
+    for item in items:
+        for dataset in (item["dataset"], "all"):
+            groups[dataset].append(item)
+    found = {}
+    for dataset, group in groups.items():
+        answered = [item for item in group if not is_refusal(item["chosen"])]
+        refusals = [item["chosen"].strip() for item in group if is_refusal(item["chosen"])]
+        sentences = [sentence for item in answered for sentence in split_sentences(item["chosen"])]
+        check = collections.Counter()
+        for item in group:
+            gold = gold_in_docs(item)
+            side = "refuses" if is_refusal(item["chosen"]) else "answers"
+            check[f"{side}/{'unknown' if gold is None else 'in_docs' if gold else 'not_in_docs'}"] += 1
+        found[dataset] = {
+            "records": len(group),
+            "skeletons": collections.Counter(skeleton(prompts[item["id"]]) for item in group).most_common(),
+            "words_per_doc": _mean([len(doc.text.split()) for item in group for doc in item["docs"]]),
+            "refusals": len(refusals),
+            "refusals_not_verbatim": sum(text != REFUSAL for text in refusals),
+            "answers": len(answered),
+            "sentences_per_answer": _mean([len(split_sentences(item["chosen"])) for item in answered]),
+            "words_per_answer": _mean([len(item["chosen"].split()) for item in answered]),
+            "docs_cited_per_answer": _mean([len(citations(item["chosen"])) for item in answered]),
+            "sentences": len(sentences),
+            "sentences_uncited": sum(not citations(sentence) for sentence in sentences),
+            "sentences_over_three_docs": sum(len(citations(sentence)) > 3 for sentence in sentences),
+            "answers_citing_missing_docs": sum(any(not 1 <= n <= len(item["docs"]) for n in citations(item["chosen"]))
+                                               for item in answered),
+            "refusal_vs_gold_in_docs": dict(check),
+        }
+    return found
+
+
+def _share(part, whole):
+    return f"{part}（{part / whole:.0%}）" if whole else str(part)
+
+
+def report_profiles(profiles):
+    """The groups side by side, per dataset; every layout printed once, named A, B, ..."""
+    names = list(profiles)
+    layouts = collections.Counter()
+    for figures in profiles.values():
+        layouts.update(dict(figures["all"]["skeletons"]))
+    letter = {text: chr(ord("A") + n) if n < 26 else f"#{n}" for n, (text, _) in enumerate(layouts.most_common())}
+    print(f"\n===== 提示词和正例：{'  对  '.join(names)} =====")
+    print(f"  提示词的版式（模型看到的用户消息，问题和文档换成占位符）：共 {len(layouts)} 种")
+    for text, count in layouts.most_common(4):
+        print(f"\n  --- 版式 {letter[text]}（{count} 条记录）---\n    " + text.replace("\n", "\n    "))
+    rows = [
+        ("记录", lambda f: str(f["records"])),
+        ("版式", lambda f: " ".join(f"{letter[t]} {n / f['records']:.0%}" for t, n in f["skeletons"][:3])
+         + (f" 另 {len(f['skeletons']) - 3} 种" if len(f["skeletons"]) > 3 else "")),
+        ("每篇文档词数", lambda f: str(f["words_per_doc"])),
+        ("正例拒答", lambda f: _share(f["refusals"], f["records"])),
+        ("拒答句和原句不同", lambda f: str(f["refusals_not_verbatim"])),
+        ("作答：句 / 词 / 引用文档", lambda f: f"{f['sentences_per_answer']} / {f['words_per_answer']} / "
+                                        f"{f['docs_cited_per_answer']}"),
+        ("没有引用的句子", lambda f: _share(f["sentences_uncited"], f["sentences"])),
+        ("引用超过 3 篇的句子", lambda f: _share(f["sentences_over_three_docs"], f["sentences"])),
+        ("引用了不存在的文档", lambda f: str(f["answers_citing_missing_docs"])),
+    ]
+    cells = (("refuses", "in_docs"), ("refuses", "not_in_docs"), ("answers", "in_docs"), ("answers", "not_in_docs"))
+    for dataset in [d for d in DATASETS if all(d in figures for figures in profiles.values())] + ["all"]:
+        print(f"\n  [{dataset}]  " + "  |  ".join(names))
+        for label, cell in rows:
+            print(f"    {label}：" + "  |  ".join(cell(figures[dataset]) for figures in profiles.values()))
+        if dataset in ("asqa", "qampari"):
+            print("    拒答且文档里有标准答案 / 拒答且没有 / 作答且有 / 作答且没有（无从查）：" + "  |  ".join(
+                " / ".join(str(figures[dataset]["refusal_vs_gold_in_docs"].get(f"{side}/{gold}", 0))
+                           for side, gold in cells)
+                + f"（{sum(n for key, n in figures[dataset]['refusal_vs_gold_in_docs'].items() if key.endswith('unknown'))}）"
+                for figures in profiles.values()))
+
+
+def write_examples(path, groups, draws, seed=0):
+    """`draws[name]`: how many records to draw per dataset and positive (answer / refusal) from
+    each group, at random with a fixed seed; written out as text to read."""
+    rng = random.Random(seed)
+    lines = []
+    for name, items in groups.items():
+        for dataset in DATASETS:
+            for refuses in (False, True):
+                pool = [item for item in items if item["dataset"] == dataset and is_refusal(item["chosen"]) == refuses]
+                for item in rng.sample(pool, min(draws[name], len(pool))):
+                    answers = [claim["answer"] for claim in item["claims"] if claim.get("answer")]
+                    lines += [f"===== {name} | {dataset} | {'正例拒答' if refuses else '正例作答'} | {item['id']} =====",
+                              f"问题：{item['question']}"]
+                    lines += [f"文档[{doc.idx}] {doc.title}\n    {doc.text[:400]}{' ...' if len(doc.text) > 400 else ''}"
+                              for doc in item["docs"]]
+                    if answers:
+                        lines.append(f"标准答案（前 {min(len(answers), 15)} 个）：{'; '.join(answers[:15])}")
+                    elif item["reference_points"]:
+                        lines.append("子问题（短答案在不在文档里）：" + "; ".join(
+                            f"{point} -> {'在' if hit else '不在'}"
+                            for point, hit in zip(item["reference_points"], item["reference_in_docs"])))
+                    lines += [f"标准答案在文档里：{ {True: '是', False: '否', None: '无从查'}[gold_in_docs(item)] }",
+                              f"正例：{item['chosen']}", ""]
+    _write(path, "\n".join(lines) + "\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--match", nargs="+", default=["outputs_full", "outputs_extra"], metavar="DIR",
@@ -86,6 +242,11 @@ def main(argv=None):
     parser.add_argument("--version", default="evidence", help="whose split (every version shares it)")
     parser.add_argument("--splits", nargs="+", default=["train", "test"], help="splits of SFT_Cited_Text")
     parser.add_argument("--out", help="also write the figures here as JSON")
+    parser.add_argument("--compare", action="store_true",
+                        help="also put the prompts and positives of the unseen records against the Align "
+                             "records our SFT models were trained on")
+    parser.add_argument("--examples", metavar="FILE",
+                        help="write randomly drawn unseen records (and some Align ones) here to read")
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     args = parser.parse_args(argv)
@@ -95,20 +256,40 @@ def main(argv=None):
     trained = split_questions(os.path.join(export, "train.jsonl"))
     validation = split_questions(os.path.join(export, "test.jsonl"))
     print(f"我们的划分（{export}）：训练 {len(trained)} 题，验证 {len(validation)} 题")
-    found = {}
+    found, unseen = {}, []
     for split in args.splits:
-        selection = argparse.Namespace(eval=False, source="sft", split=split, keep_eval_overlap=False,
-                                       match=args.match, any_split=False, per_dataset=0, all_records=True)
-        items, missing = select_items(cfg, selection)
+        items, missing = select_items(cfg, _selection("sft", split, args.match))
         found[f"sft/{split}"] = tally(items, missing, trained, validation)
+        unseen += [item for item in items if kind_of(item["question"], trained, validation) == "new"]
     for name, figures in found.items():
         report(name, figures)
+    result = {"match": args.match, "split_of": export, "sources": found}
+    if args.compare or args.examples:
+        items, _ = select_items(cfg, _selection("align", "train", args.match))
+        groups = {"Align（我们训练过的记录）": [item for item in items
+                                       if kind_of(item["question"], trained, validation) == "trained"],
+                  "SFT_Cited_Text（没见过的题）": unseen}
+        if args.compare:
+            prompts = {record_id: record_texts(record)[0] for record_id, record in raw_records(
+                cfg["paths"]["evidence"], [item["id"] for group in groups.values() for item in group]).items()}
+            profiles = {name: profile(group, prompts) for name, group in groups.items()}
+            report_profiles(profiles)
+            result["compare"] = profiles
+        if args.examples:
+            os.makedirs(os.path.dirname(args.examples) or ".", exist_ok=True)
+            write_examples(args.examples, groups, dict(zip(groups, (2, 4))))
+            print(f"\n抽出的记录 -> {args.examples}")
     if args.out:
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-        _write(args.out, json.dumps({"match": args.match, "split_of": export, "sources": found},
-                                    indent=2, ensure_ascii=False))
+        _write(args.out, json.dumps(result, indent=2, ensure_ascii=False))
         print(f"\n详细结果 -> {args.out}")
     return 0
+
+
+def _selection(source, split, match):
+    """select_items' arguments for every record of every question stage 1 has claims for."""
+    return argparse.Namespace(eval=False, source=source, split=split, keep_eval_overlap=False,
+                              match=match, any_split=False, per_dataset=0, all_records=True)
 
 
 if __name__ == "__main__":

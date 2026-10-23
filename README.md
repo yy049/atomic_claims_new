@@ -769,6 +769,18 @@ python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence a
 python scripts/dpo_sources.py --match outputs_full outputs_extra --out outputs_dpo/sources.json
 ```
 
+`SFT_Cited_Text` 只有提示词和一个正例（`messages`），没有负例；DPO 从它只取提示词（我们的模型来答，答错的当负例）和
+正例（align 组的 chosen，也是 evidence 组目标回答的事实来源之一）。`--compare` 把没见过的题的这两样和我们 SFT 训过的
+Align 记录逐数据集对比：提示词版式（模型看到的用户消息，问题、文档标题和正文换成占位符后剩下的指令和排版）、每篇文档词数、
+正例的拒答句、句数、词数、引用（没有引用的句子、一句引用超过 3 篇、引用了不存在的文档），以及正例拒答和"标准答案在不在
+文档里"的交叉（ASQA 用子问题的短答案，QAMPARI 用答案项；ELI5 无从查，只是粗查）。`--examples FILE` 按固定种子抽记录
+写成文本：没见过的题每个数据集作答、拒答各 4 条，Align 各 2 条。
+
+```bash
+python scripts/dpo_sources.py --match outputs_full outputs_extra --compare \
+    --examples outputs_dpo/source_examples.txt --out outputs_dpo/sources_compare.json
+```
+
 ### 人工盲标与评分
 
 各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。

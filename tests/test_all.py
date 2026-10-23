@@ -4422,50 +4422,95 @@ class DpoPairsTest(unittest.TestCase):
 class DpoSourcesTest(unittest.TestCase):
     DOCS = [("Plymouth Colony", "The Mayflower anchored at Provincetown Harbor on November 11, 1620.")]
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+    CHAT = "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|>"   # how Align keeps prompts
+
+    def write_data(self, root):
+        records = [("Seen in training?", "Yes [1]."), ("Seen in training?", self.REFUSAL),
+                   ("In our validation split?", "Yes [1]."), ("Never seen?", self.REFUSAL),
+                   ("Which films, never seen?", "Riddick [1]."),
+                   ("An evaluation question?", "x [1]."), ("Nobody decomposed this?", "x [1].")]
+        os.makedirs(os.path.join(root, "sft", "train"))
+        with open(os.path.join(root, "sft", "train", "data.jsonl"), "w") as f:
+            for question, chosen in records:
+                f.write(json.dumps({"messages": [{"role": "user", "content": alce_prompt(question, self.DOCS)},
+                                                 {"role": "assistant", "content": chosen}]}) + "\n")
+        os.makedirs(os.path.join(root, "align", "train"))
+        with open(os.path.join(root, "align", "train", "data.jsonl"), "w") as f:
+            for question, chosen in (("Seen in training?", "Yes, at Provincetown [1][2][3][4]."),
+                                     ("In our validation split?", "Yes [1].")):
+                f.write(json.dumps({"prompt": self.CHAT.format(alce_prompt(question, self.DOCS)),
+                                    "chosen": chosen, "rejected": self.REFUSAL}) + "\n")
+        os.makedirs(os.path.join(root, "eval"))
+        with open(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"), "w") as f:
+            json.dump([{"question": "An evaluation question?", "answers": [["a"]], "docs": []}], f)
+        claim = [{"text": "The Mayflower anchored in 1620.", "type": "factual", "flags": [], "sources": [0]}]
+        for dataset, questions in (("asqa", ["Seen in training?", "In our validation split?", "Never seen?",
+                                             "An evaluation question?"]),
+                                   ("qampari", ["Which films, never seen?"])):
+            os.makedirs(os.path.join(root, "ours", dataset))
+            with open(os.path.join(root, "ours", dataset, "claims.jsonl"), "w") as f:
+                for n, question in enumerate(questions):
+                    f.write(json.dumps({"id": f"{dataset}{n}", "split": "train", "question": question,
+                                        "claims": claim, "units": [{"idx": 0, "text": "Provincetown Harbor"}]})
+                            + "\n")
+        os.makedirs(os.path.join(root, "exports", "evidence", "sft"))
+        for split, question in (("train", "Seen in training?"), ("test", "In our validation split?")):
+            with open(os.path.join(root, "exports", "evidence", "sft", f"{split}.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "align/train/0", "question": question}) + "\n")
+
+    def run_main(self, root, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            code = dpo_sources.main([
+                "--match", os.path.join(root, "ours"), "--data-root", os.path.join(root, "exports"),
+                "--splits", "train", "--out", os.path.join(root, "sources.json"),
+                "--set", f"paths.evidence.sft={root}/sft", "--set", f"paths.evidence.align={root}/align",
+                "--set", f"paths.evidence.trust_score={root}/eval", "--set", "paths.datasets.asqa=/nonexistent",
+                *extra])
+        self.assertEqual(code, 0)
+        with open(os.path.join(root, "sources.json"), encoding="utf-8") as f:
+            return text.getvalue(), json.load(f)
 
     def test_questions_are_sorted_by_whether_our_models_saw_them(self):
         with tempfile.TemporaryDirectory() as root:
-            records = [("Seen in training?", "Yes [1]."), ("Seen in training?", self.REFUSAL),
-                       ("In our validation split?", "Yes [1]."), ("Never seen?", self.REFUSAL),
-                       ("Which films, never seen?", "Riddick [1]."),
-                       ("An evaluation question?", "x [1]."), ("Nobody decomposed this?", "x [1].")]
-            os.makedirs(os.path.join(root, "sft", "train"))
-            with open(os.path.join(root, "sft", "train", "data.jsonl"), "w") as f:
-                for question, chosen in records:
-                    f.write(json.dumps({"messages": [{"role": "user", "content": alce_prompt(question, self.DOCS)},
-                                                     {"role": "assistant", "content": chosen}]}) + "\n")
-            os.makedirs(os.path.join(root, "eval"))
-            with open(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"), "w") as f:
-                json.dump([{"question": "An evaluation question?", "answers": [["a"]], "docs": []}], f)
-            claim = [{"text": "The Mayflower anchored in 1620.", "type": "factual", "flags": []}]
-            for dataset, questions in (("asqa", ["Seen in training?", "In our validation split?", "Never seen?",
-                                                 "An evaluation question?"]),
-                                       ("qampari", ["Which films, never seen?"])):
-                os.makedirs(os.path.join(root, "ours", dataset))
-                with open(os.path.join(root, "ours", dataset, "claims.jsonl"), "w") as f:
-                    for n, question in enumerate(questions):
-                        f.write(json.dumps({"id": f"{dataset}{n}", "split": "train", "question": question,
-                                            "claims": claim}) + "\n")
-            os.makedirs(os.path.join(root, "exports", "evidence", "sft"))
-            for split, question in (("train", "Seen in training?"), ("test", "In our validation split?")):
-                with open(os.path.join(root, "exports", "evidence", "sft", f"{split}.jsonl"), "w") as f:
-                    f.write(json.dumps({"id": "align/train/0", "question": question}) + "\n")
-            out = os.path.join(root, "sources.json")
-            with contextlib.redirect_stdout(io.StringIO()) as text:
-                code = dpo_sources.main([
-                    "--match", os.path.join(root, "ours"), "--data-root", os.path.join(root, "exports"),
-                    "--splits", "train", "--out", out, "--set", f"paths.evidence.sft={root}/sft",
-                    "--set", f"paths.evidence.trust_score={root}/eval", "--set", "paths.datasets.asqa=/nonexistent"])
-            self.assertEqual(code, 0)
-            self.assertIn("没见过的题", text.getvalue())
-            with open(out, encoding="utf-8") as f:
-                figures = json.load(f)["sources"]["sft/train"]
+            self.write_data(root)
+            text, result = self.run_main(root)
+            self.assertIn("没见过的题", text)
+            figures = result["sources"]["sft/train"]
             cell = lambda dataset, kind: tuple(figures[dataset][kind].values())   # questions, records, refusals
             self.assertEqual([cell("asqa", kind) for kind in dpo_sources.KINDS], [(1, 2, 1), (1, 1, 0), (1, 1, 1)])
             self.assertEqual(cell("qampari", "new"), (1, 1, 0))
             self.assertEqual(cell("all", "new"), (2, 2, 1))
             self.assertEqual(figures["no_stage1_claims"], {"questions": 1, "records": 1})
+            self.assertNotIn("compare", result)
 
+    def test_skeleton_keeps_only_the_instruction_and_layout(self):
+        plain = alce_prompt("Where did they land?", self.DOCS)
+        other = alce_prompt("Which films?", [("Riddick (film)", "Riddick is a 2013 film."), ("B", "c")])
+        self.assertEqual(dpo_sources.skeleton(self.CHAT.format(plain)), dpo_sources.skeleton(plain))
+        self.assertEqual(dpo_sources.skeleton(plain).split("\n\n", 1)[1],
+                         "Question: {question}\n\nDocument [1](Title: {title}): {text}\n\nAnswer:")
+        self.assertNotEqual(dpo_sources.skeleton(plain), dpo_sources.skeleton(other))   # two documents
+        self.assertNotEqual(dpo_sources.skeleton(plain), dpo_sources.skeleton("Answer briefly." + plain[len(INSTRUCTION):]))
+
+    def test_compare_puts_unseen_records_against_the_trained_align_ones(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_data(root)
+            examples = os.path.join(root, "out", "examples.txt")
+            text, result = self.run_main(root, "--compare", "--examples", examples)
+            self.assertIn("共 1 种", text)                       # Align's chat markup is not what the model sees
+            align, unseen = result["compare"].values()
+            self.assertEqual(align["all"]["records"], 1)          # the validation question's record left out
+            self.assertEqual(align["all"]["docs_cited_per_answer"], 4)
+            self.assertEqual(align["all"]["answers_citing_missing_docs"], 1)
+            self.assertEqual(align["all"]["sentences_over_three_docs"], 1)
+            self.assertEqual((unseen["all"]["records"], unseen["all"]["refusals"]), (2, 1))
+            self.assertEqual(unseen["qampari"]["refusal_vs_gold_in_docs"], {"answers/in_docs": 1})
+            self.assertEqual(unseen["asqa"]["refusal_vs_gold_in_docs"], {"refuses/unknown": 1})
+            with open(examples, encoding="utf-8") as f:
+                drawn = f.read()
+            self.assertIn("Which films, never seen?", drawn)
+            self.assertIn("标准答案（前 1 个）：Provincetown Harbor", drawn)
+            self.assertIn("标准答案在文档里：是", drawn)
 
 if __name__ == "__main__":
     unittest.main()
