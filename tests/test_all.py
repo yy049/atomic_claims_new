@@ -37,6 +37,7 @@ import download_model  # noqa: E402
 import trust_score  # noqa: E402
 import main_table  # noqa: E402
 import dpo_pairs  # noqa: E402
+import dpo_sources  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -4416,6 +4417,54 @@ class DpoPairsTest(unittest.TestCase):
             self.assertEqual(figures["worst"]["refuses"], 0.5)
             self.assertEqual((figures["any"]["within"], figures["samples_identical_to_target"]), (0.5, 0.25))
             self.assertEqual(figures["targets_with_unsupported"], 0.0)
+
+
+class DpoSourcesTest(unittest.TestCase):
+    DOCS = [("Plymouth Colony", "The Mayflower anchored at Provincetown Harbor on November 11, 1620.")]
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+
+    def test_questions_are_sorted_by_whether_our_models_saw_them(self):
+        with tempfile.TemporaryDirectory() as root:
+            records = [("Seen in training?", "Yes [1]."), ("Seen in training?", self.REFUSAL),
+                       ("In our validation split?", "Yes [1]."), ("Never seen?", self.REFUSAL),
+                       ("Which films, never seen?", "Riddick [1]."),
+                       ("An evaluation question?", "x [1]."), ("Nobody decomposed this?", "x [1].")]
+            os.makedirs(os.path.join(root, "sft", "train"))
+            with open(os.path.join(root, "sft", "train", "data.jsonl"), "w") as f:
+                for question, chosen in records:
+                    f.write(json.dumps({"messages": [{"role": "user", "content": alce_prompt(question, self.DOCS)},
+                                                     {"role": "assistant", "content": chosen}]}) + "\n")
+            os.makedirs(os.path.join(root, "eval"))
+            with open(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"), "w") as f:
+                json.dump([{"question": "An evaluation question?", "answers": [["a"]], "docs": []}], f)
+            claim = [{"text": "The Mayflower anchored in 1620.", "type": "factual", "flags": []}]
+            for dataset, questions in (("asqa", ["Seen in training?", "In our validation split?", "Never seen?",
+                                                 "An evaluation question?"]),
+                                       ("qampari", ["Which films, never seen?"])):
+                os.makedirs(os.path.join(root, "ours", dataset))
+                with open(os.path.join(root, "ours", dataset, "claims.jsonl"), "w") as f:
+                    for n, question in enumerate(questions):
+                        f.write(json.dumps({"id": f"{dataset}{n}", "split": "train", "question": question,
+                                            "claims": claim}) + "\n")
+            os.makedirs(os.path.join(root, "exports", "evidence", "sft"))
+            for split, question in (("train", "Seen in training?"), ("test", "In our validation split?")):
+                with open(os.path.join(root, "exports", "evidence", "sft", f"{split}.jsonl"), "w") as f:
+                    f.write(json.dumps({"id": "align/train/0", "question": question}) + "\n")
+            out = os.path.join(root, "sources.json")
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                code = dpo_sources.main([
+                    "--match", os.path.join(root, "ours"), "--data-root", os.path.join(root, "exports"),
+                    "--splits", "train", "--out", out, "--set", f"paths.evidence.sft={root}/sft",
+                    "--set", f"paths.evidence.trust_score={root}/eval", "--set", "paths.datasets.asqa=/nonexistent"])
+            self.assertEqual(code, 0)
+            self.assertIn("没见过的题", text.getvalue())
+            with open(out, encoding="utf-8") as f:
+                figures = json.load(f)["sources"]["sft/train"]
+            cell = lambda dataset, kind: tuple(figures[dataset][kind].values())   # questions, records, refusals
+            self.assertEqual([cell("asqa", kind) for kind in dpo_sources.KINDS], [(1, 2, 1), (1, 1, 0), (1, 1, 1)])
+            self.assertEqual(cell("qampari", "new"), (1, 1, 0))
+            self.assertEqual(cell("all", "new"), (2, 2, 1))
+            self.assertEqual(figures["no_stage1_claims"], {"questions": 1, "records": 1})
 
 
 if __name__ == "__main__":

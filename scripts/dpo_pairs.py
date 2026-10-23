@@ -30,8 +30,8 @@ worse than the target (plan, section 32), in this order of weight:
   unmarked            more 3 / insufficient claims without the mark than the target has
   marked              more 3 / insufficient claims once the marked ones count too (only marked ones are in excess)
   points              both answer, and it states fewer of the ask-points the documents answer
-  within              both answer, as many ask-points, fewer of their gold claims (reported beside
-                      the others; whether it makes a pair is decided after the pilot)
+  within              both answer, as many ask-points, fewer of their gold claims (decided 10-23: the
+                      lightest kind, it makes a pair only when no sample of the record has another error)
 
 A record yields a pair when one of its first n samples is wrong; the rejected answer is the worst
 of them, the first drawn on a tie. Per row and dataset, the report gives the share of records with

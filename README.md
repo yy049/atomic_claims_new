@@ -755,10 +755,19 @@ python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence a
   2. 无据（没带标记）：没带标记的 ③ / 无据陈述比正例多；
   3. 无据（带标记）：算上带标记的才比正例多；
   4. 覆盖不全：两边都作答，写到的可答问点比正例少；
-  5. 问点内覆盖（只报，不出偏好对）：问点一样多，写到的参考陈述比正例少。
+  5. 问点内覆盖（10-23 定：最轻的一级，一条记录的采样里没有别的错时才用它出对）：问点一样多，写到的参考陈述比正例少。
 - **偏好对**：一条记录的前 n 次采样里有错的，取最重的那条当负例，一样重取先采到的。
 - **`report`**：两组各采 1 到 N 次时能出偏好对的记录比例（另报算上第 5 种的），按数据集分；出偏好对的那条采样
   错在哪；采样和正例逐字相同的比例；正例自己带无据陈述的比例。结果在 `<labels>/pairs.<run>.json`。
+
+**没见过的题从哪儿来**（`scripts/dpo_sources.py`，只读，CPU，几分钟）：我们的 SFT 训的是 Align 的记录，在这些记录上
+模型多半照抄目标；Trust-Align 自己 SFT 用的是另一份公开数据 `SFT_Cited_Text`（`paths.evidence.sft`），DPO 才用 Align。
+脚本照第二阶段选记录的规则（`select_items`：每条记录、去掉评测题、第一阶段有陈述的题）取 `SFT_Cited_Text`，按题分成
+我们训练过的、在验证集里的、没见过的三种，按数据集报题数、记录数和正例是拒答的记录数。
+
+```bash
+python scripts/dpo_sources.py --match outputs_full outputs_extra --out outputs_dpo/sources.json
+```
 
 ### 人工盲标与评分
 
