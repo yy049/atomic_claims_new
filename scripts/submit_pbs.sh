@@ -9,7 +9,8 @@
 #   QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB WALLTIME=200:00:00   (PPN and MEM are per shard)
 #   SHARDS=2      run two vLLM + NLI pairs in this one job (see run_job.sh)
 #   AFTER=<id>    start only after that job has ended
-#   VLLM_GPUS / NLI_GPUS / NLI_GPU_COUNT / GPU_UTIL / PORT / MODEL are passed on to run_job.sh
+#   VLLM_GPUS / NLI_GPUS / NLI_GPU_COUNT / GPU_UTIL / PORT / MODEL are passed on to run_job.sh,
+#   and so are VLLM_MIN_FREE_MIB / NLI_MIN_FREE_MIB (free memory a GPU needs to be picked)
 # Job output: logs/job-<dataset>-<timestamp>.out     Monitor: qstat -u $USER
 #
 # When submitting several jobs at once (shards), give each its own GPUs with
@@ -51,7 +52,8 @@ OUT="$REPO/logs/job-$DATASET-$STAMP.out"
 {
     echo '#!/bin/bash'
     printf 'export PATH=%q:"$PATH"\n' "$ENV_BIN"
-    for name in SHARDS VLLM_GPUS NLI_GPUS NLI_GPU NLI_GPU_COUNT GPU_UTIL PORT MODEL; do
+    for name in SHARDS VLLM_GPUS NLI_GPUS NLI_GPU NLI_GPU_COUNT GPU_UTIL PORT MODEL \
+                VLLM_MIN_FREE_MIB NLI_MIN_FREE_MIB; do
         if [ -n "${!name:-}" ]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
     done
     printf 'ENV_BIN=%q\nREPO=%q\n' "$ENV_BIN" "$REPO"
