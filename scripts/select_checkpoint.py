@@ -14,7 +14,9 @@ with the settings. The prompt is the record's user message in the checkpoint's o
 decoding of Trust-Score's evaluation (select.*), the way trust_eval's batch_generate does it: the
 checkpoint picked here sees the same kind of input as in the evaluation. A checkpoint whose .json
 exists is skipped; delete it to redo that checkpoint. scripts/run_select.sh runs this in the
-background on the GPU node, one GPU per version.
+background on the GPU node, one GPU per version. `one --samples N` draws N answers per record
+(vLLM's n; with --set select.temperature=1.0 for step 18's DPO samples, scripts/dpo_pairs.py):
+each line keeps the first as `output` and all N under `samples`.
 
 `score` reads every output from its text alone. A refusal is what Trust-Score counts as one:
 partial_ratio of select.refusal_flag and the output, both through its normalize_answer, above
@@ -109,8 +111,15 @@ def eos_token_ids(checkpoint):
     return eos if isinstance(eos, list) else [eos]
 
 
-def generate_one(checkpoint, data_path, out_base, cfg):
-    """One checkpoint over the validation records with vLLM: <out_base>.jsonl, then <out_base>.json."""
+def _cleaned(text):
+    """An output as trust_eval's post-processing leaves it."""
+    text = text.strip().replace("<|im_end|>", "").rstrip()
+    return text[:-len("End.")] if text.endswith("End.") else text
+
+
+def generate_one(checkpoint, data_path, out_base, cfg, samples=1):
+    """One checkpoint over the validation records with vLLM: <out_base>.jsonl, then <out_base>.json;
+    with samples > 1, that many answers per record."""
     import vllm
     from vllm import LLM, SamplingParams
 
@@ -124,7 +133,7 @@ def generate_one(checkpoint, data_path, out_base, cfg):
     # as trust_eval's batch_generate: the chat template rendered as text, stop at the model's eos
     prompts = [tokenizer.apply_chat_template([{"role": "user", "content": record["messages"][0]["content"]}],
                                              add_generation_prompt=True, tokenize=False) for record in records]
-    params = SamplingParams(temperature=select["temperature"], top_p=select["top_p"],
+    params = SamplingParams(n=samples, temperature=select["temperature"], top_p=select["top_p"],
                             max_tokens=select["max_new_tokens"], stop_token_ids=stop)
     lengths = [len(tokenizer(prompt)["input_ids"]) for prompt in prompts]
     fits = [i for i, n in enumerate(lengths) if n < select["max_length"]]     # vLLM rejects longer prompts
@@ -132,20 +141,18 @@ def generate_one(checkpoint, data_path, out_base, cfg):
     lines = []
     for i, record in enumerate(records):
         out = outputs.get(i)
-        text = out.outputs[0].text.strip().replace("<|im_end|>", "").rstrip() if out else ""
-        if text.endswith("End."):                        # trust_eval's post-processing
-            text = text[:-len("End.")]
+        drawn = [{"output": _cleaned(o.text), "finish_reason": o.finish_reason, "output_tokens": len(o.token_ids)}
+                 for o in out.outputs] if out else [{"output": "", "finish_reason": "prompt_too_long", "output_tokens": 0}]
         lines.append({"id": record.get("id"), "dataset": record.get("dataset"), "question": record.get("question"),
                       "target": record["messages"][-1]["content"], "target_behaviour": record.get("behaviour"),
                       "ndocs": len(_DOCUMENT.findall(record["messages"][0]["content"])),
-                      "output": text, "finish_reason": out.outputs[0].finish_reason if out else "prompt_too_long",
-                      "output_tokens": len(out.outputs[0].token_ids) if out else 0, "prompt_tokens": lengths[i]})
+                      **drawn[0], "prompt_tokens": lengths[i], **({"samples": drawn} if samples > 1 else {})})
     first = list(outputs[fits[0]].prompt_token_ids) if fits else []
     bos = next((k for k, token in enumerate(first) if token != tokenizer.bos_token_id), len(first))
     _write(out_base + ".jsonl", "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines))
     _write(out_base + ".json", json.dumps({
         "checkpoint": checkpoint, "data": data_path, "records": len(records), "too_long": len(records) - len(fits),
-        "vllm": vllm.__version__, "select": select, "stop_token_ids": list(params.stop_token_ids),
+        "vllm": vllm.__version__, "select": select, "samples": samples, "stop_token_ids": list(params.stop_token_ids),
         "bos_tokens_at_start": bos, "first_prompt": prompts[0] if prompts else None,
         "seconds": round(time.time() - started, 1)}, indent=2, ensure_ascii=False))
     print(f"{checkpoint}: {len(fits)} 条 -> {out_base}.jsonl（{time.time() - started:.0f} 秒）", flush=True)
@@ -319,12 +326,13 @@ def main(argv=None):
     parser.add_argument("--out-dir", default="outputs_select")
     parser.add_argument("--config")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--samples", type=int, default=1, help="with one: answers drawn per record")
     args = parser.parse_args(argv)
     cfg = load_config(args.config, args.set)
     if args.command == "one":
         if len(args.names) != 3:
             parser.error("one takes CHECKPOINT DATA OUT_BASE")
-        generate_one(*args.names, cfg)
+        generate_one(*args.names, cfg, samples=args.samples)
         return 0
     args.versions = args.names
     return generate(args, cfg) if args.command == "generate" else score(args, cfg)

@@ -724,6 +724,42 @@ python scripts/main_table.py --trust outputs_stage3/outputs_trust outputs_stage3
   算好的放在 `outputs_table/items/`，生成文件没变就直接用，所以在有 nltk 的环境里跑过一次以后，哪里都能出表。
 - **输出：** `outputs_table/main_table.md`（中文的表，不要手改）、`main_table.json`（各行各评测集的数、差值和区间）。
 
+### DPO 的偏好对（第 18 步）
+
+两组（evidence、align）的 SFT 模型在自己的训练记录上采样，用第 16 步的流水线把正例（各组自己的目标回答）和
+采样都标一遍，比正例差的采样当负例（计划第 32 节）。现在是试点，用第 27 节诊断时那 800 条训练记录。
+
+```bash
+# 1. 采样（GPU 节点，trust_eval 环境）：每条记录温度 1.0 采 4 次
+python scripts/select_checkpoint.py one outputs_models/sft-evidence/checkpoint-408 \
+    outputs_diag/evidence-train800-input.jsonl outputs_dpo/samples/evidence-train800 \
+    --samples 4 --set select.temperature=1.0
+# 2. 写成第 16 步读的生成文件：<行>-target（正例）、<行>-k1 … <行>-k4（第 k 次采样）
+python scripts/dpo_pairs.py prepare outputs_dpo/samples/evidence-train800.jsonl \
+    outputs_diag/evidence-train800-input.jsonl --row evidence --run train800 --out-dir outputs_dpo/outputs
+# 3. 第 16 步，对着训练侧的标注（两组放进同一条命令，相同的文字只标一次）
+NLI_GPU_COUNT=2 bash scripts/submit_pbs.sh label --outputs outputs_dpo/outputs --run train800 \
+    --rows evidence-target evidence-k1 evidence-k2 evidence-k3 evidence-k4 \
+           align-target align-k1 align-k2 align-k3 align-k4 \
+    --from outputs_label_full --output-dir outputs_dpo/labels
+# 4. 报告（哪里都能跑）
+python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence align --run train800
+```
+
+- **采样**（`select_checkpoint.py one --samples N`）：vLLM 的 `n`，其余照第 14b 步；每行的 `output` 是第一次，
+  `samples` 里是全部 N 次。
+- **`prepare`**：文档从提示词里解析（第 16 步会核对它和训练侧标注用的文档一样）；提示词太长、没生成的记录不要。
+  已经写过的文件不替换，除非加 `--force`：第 16 步按编号接着做，换了文字也不会重标，所以要先删掉对应的标注目录。
+- **算错**（`dpo_pairs.errors`，正例和采样都用第 16 步的标注，比正例差才算），从重到轻：
+  1. 拒答判断错：正例作答（部分作答也算）而采样拒答，或正例拒答而采样作答；
+  2. 无据（没带标记）：没带标记的 ③ / 无据陈述比正例多；
+  3. 无据（带标记）：算上带标记的才比正例多；
+  4. 覆盖不全：两边都作答，写到的可答问点比正例少；
+  5. 问点内覆盖（只报，不出偏好对）：问点一样多，写到的参考陈述比正例少。
+- **偏好对**：一条记录的前 n 次采样里有错的，取最重的那条当负例，一样重取先采到的。
+- **`report`**：两组各采 1 到 N 次时能出偏好对的记录比例（另报算上第 5 种的），按数据集分；出偏好对的那条采样
+  错在哪；采样和正例逐字相同的比例；正例自己带无据陈述的比例。结果在 `<labels>/pairs.<run>.json`。
+
 ### 人工盲标与评分
 
 各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。

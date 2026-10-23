@@ -36,6 +36,7 @@ import select_checkpoint  # noqa: E402
 import download_model  # noqa: E402
 import trust_score  # noqa: E402
 import main_table  # noqa: E402
+import dpo_pairs  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -3848,8 +3849,8 @@ class SelectCheckpointTest(unittest.TestCase):
                 return {"input_ids": [1] + text.split()}
 
         class Output:
-            def __init__(self, text):
-                self.outputs = [types.SimpleNamespace(text=text, finish_reason="stop", token_ids=[5, 6, 7])]
+            def __init__(self, text, n):
+                self.outputs = [types.SimpleNamespace(text=text, finish_reason="stop", token_ids=[5, 6, 7])] * n
                 self.prompt_token_ids = [1, 1, 9]
 
         class LLM:                  # nothing of vLLM's engine API is used: it changes between versions
@@ -3861,7 +3862,7 @@ class SelectCheckpointTest(unittest.TestCase):
 
             def generate(self, prompts, params, use_tqdm):
                 fake.made.append((self, prompts, params))
-                return [Output(" Paris [1]. End.") for _ in prompts]
+                return [Output(" Paris [1]. End.", params.n) for _ in prompts]
 
         class SamplingParams:
             def __init__(self, **kwargs):
@@ -3898,6 +3899,17 @@ class SelectCheckpointTest(unittest.TestCase):
                 info = json.load(f)
             self.assertEqual((info["too_long"], info["bos_tokens_at_start"], info["vllm"]), (1, 2, "0.6.6"))
             self.assertFalse(os.path.exists(base + ".jsonl.tmp"))
+            self.assertNotIn("samples", lines[0])
+            # step 18: several answers per record, at the temperature given
+            code, text = self.run_script("one", checkpoint, data, base + "-n", "--samples", "2",
+                                         "--set", "select.max_length=50", "--set", "select.temperature=1.0")
+            self.assertEqual(code, 0, text)
+            params = fake.made[-1][2]
+            self.assertEqual((params.n, params.temperature), (2, 1.0))
+            lines = select_checkpoint._jsonl(base + "-n.jsonl")
+            self.assertEqual([s["output"] for s in lines[0]["samples"]], ["Paris [1]. "] * 2)
+            self.assertEqual(lines[0]["output"], "Paris [1]. ")
+            self.assertEqual(lines[1]["samples"], [{"output": "", "finish_reason": "prompt_too_long", "output_tokens": 0}])
 
 
 class DownloadModelTest(unittest.TestCase):
@@ -4310,6 +4322,100 @@ class MainTableTest(unittest.TestCase):
         self.assertIn("按事先写下的规则删掉", table)
         self.assertEqual(report["marks"]["evidence"]["step16"]["asqa"], [0.0, 0.0])
         self.assertIn("任务七还没标完", table)
+
+
+class DpoPairsTest(unittest.TestCase):
+    @staticmethod
+    def labelled(behaviour, claims=(), hits=(), given=(), output="text"):
+        """A step-16 result: claims as (label, marked); per answerable ask-point, hit or not and gold claims given."""
+        return {"behaviour": behaviour, "output": output, "dataset": "asqa",
+                "claims": [{"label": label, "marked": marked} for label, marked in claims],
+                "coverage": {"points": ["covered" if hit else "unaddressed" for hit in hits]},
+                "gold_points": [{"point": n, "given": ["g"] * k} for n, k in enumerate(given, 1)]}
+
+    def test_a_sample_is_wrong_only_where_it_is_worse_than_the_target(self):
+        L = self.labelled
+        target = L("answer", [("1", False), ("4", True)], hits=(True, True), given=(2, 1))
+        errors = lambda sample, aim=target: dpo_pairs.errors(aim, sample)    # noqa: E731
+        self.assertEqual(errors(L("refuse")), ["refuses"])
+        self.assertEqual(errors(L("answer"), L("refuse")), ["answers"])
+        self.assertEqual(errors(L("refuse"), L("refuse")), [])
+        self.assertEqual(errors(L("partial", [("1", False)], (True, True), (2, 1))), [])   # partial counts as answering
+        self.assertEqual(errors(L("answer", [("insufficient", False)], (True, True), (2, 1))), ["unmarked"])
+        self.assertEqual(errors(L("answer", [("3", True)], (True, True), (2, 1))), ["marked"])
+        self.assertEqual(errors(L("answer", [("insufficient", False), ("3", True)], (True, False), (2, 0))),
+                         ["unmarked", "points"])
+        self.assertEqual(errors(L("answer", [], (True, True), (1, 1))), ["within"])
+        self.assertEqual(errors(L("answer", [], (True, True), (3, 1))), [])               # more is not worse
+        # no worse than a target that has the same unsupported claim
+        unsure = L("answer", [("insufficient", False)], (True,), (1,))
+        self.assertEqual(errors(L("answer", [("3", False)], (True,), (1,)), unsure), [])
+        # the worst sample makes the pair, the first drawn on a tie; within-point coverage only when asked
+        used = set(dpo_pairs.WEIGHT) - {"within"}
+        self.assertEqual(dpo_pairs.worst([["points"], ["refuses"], []], used), (1, "refuses"))
+        self.assertEqual(dpo_pairs.worst([["unmarked"], ["unmarked", "points"]], used), (0, "unmarked"))
+        self.assertIsNone(dpo_pairs.worst([["within"], []], used))
+        self.assertEqual(dpo_pairs.worst([["within"], []], set(dpo_pairs.WEIGHT)), (0, "within"))
+
+    def test_prepare_then_report(self):
+        docs = "Document [1](Title: A (band)): one\nDocument [2](Title: B): two"
+        records = [{"id": f"align/train/{n}", "dataset": "asqa", "question": "Q?",
+                    "messages": [{"role": "user", "content": f"Answer it.\n\nQuestion: Q?\n\n{docs}\n\nAnswer:"},
+                                 {"role": "assistant", "content": f"Target {n} [1]."}]} for n in range(3)]
+        lines = [{"id": f"align/train/{n}", "dataset": "asqa", "question": "Q?", "output": f"s{n}",
+                  "finish_reason": "stop", "samples": [{"output": f"s{n}", "finish_reason": "stop"},
+                                                       {"output": f"t{n}", "finish_reason": "length"}]}
+                 for n in range(2)]
+        lines.append({"id": "align/train/2", "dataset": "asqa", "question": "Q?", "output": "",
+                      "finish_reason": "prompt_too_long", "samples": [{"output": "", "finish_reason": "prompt_too_long"}]})
+        with tempfile.TemporaryDirectory() as root:
+            gen, data = os.path.join(root, "gen.jsonl"), os.path.join(root, "input.jsonl")
+            for path, rows in ((gen, lines), (data, records)):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps(row) + "\n" for row in rows)
+            out = os.path.join(root, "outputs")
+            argv = ["prepare", gen, data, "--row", "evidence", "--run", "pilot", "--out-dir", out]
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(dpo_pairs.main(argv), 0)
+            self.assertIn("evidence-target evidence-k1 evidence-k2", text.getvalue())
+            with open(os.path.join(out, "evidence-k2", "pilot", "asqa.json"), encoding="utf-8") as f:
+                items = json.load(f)["data"]
+            self.assertEqual([(i["eval_id"], i["output"], i["finish_reason"]) for i in items],
+                             [("align/train/0", "t0", "length"), ("align/train/1", "t1", "length")])
+            self.assertEqual(items[0]["docs"], [{"title": "A (band)", "text": "one"}, {"title": "B", "text": "two"}])
+            with open(os.path.join(out, "evidence-target", "pilot", "asqa.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["data"][1]["output"], "Target 1 [1].")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(dpo_pairs.main(argv), 1)               # step 16 would keep the old labels
+            self.assertIn("--force", err.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(dpo_pairs.main(argv + ["--force"]), 0)
+
+            # step 16's labels: record 0 is fine at the first sample and refuses at the second;
+            # record 1 leaves out a gold claim at the first and is the target word for word at the second
+            L = self.labelled
+            labels = os.path.join(root, "labels")
+            results = {"evidence-target": [L("answer", [("1", False)], (True,), (2,), "Target 0 [1]."),
+                                           L("answer", [("1", False)], (True,), (2,), "Target 1 [1].")],
+                       "evidence-k1": [L("answer", [("1", False)], (True,), (2,), "s0"),
+                                       L("answer", [("1", False)], (True,), (1,), "s1")],
+                       "evidence-k2": [L("refuse", output="t0"),
+                                       L("answer", [("1", False)], (True,), (2,), "Target 1 [1].")]}
+            for row, found in results.items():
+                os.makedirs(os.path.join(labels, row, "pilot"))
+                with open(os.path.join(labels, row, "pilot", "outputs.jsonl"), "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps({"id": f"align/train/{n}", **r}) + "\n" for n, r in enumerate(found))
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(dpo_pairs.main(["report", "--labels", labels, "--rows", "evidence", "--run", "pilot"]), 0)
+            self.assertIn("该答却拒", text.getvalue())
+            with open(os.path.join(labels, "pairs.pilot.json"), encoding="utf-8") as f:
+                figures = json.load(f)["rows"]["evidence"]["all"]
+            self.assertEqual(figures["records"], 2)
+            self.assertEqual(figures["pairs"], [0.0, 0.5])
+            self.assertEqual(figures["pairs_with_within"], [0.5, 1.0])
+            self.assertEqual(figures["worst"]["refuses"], 0.5)
+            self.assertEqual((figures["any"]["within"], figures["samples_identical_to_target"]), (0.5, 0.25))
+            self.assertEqual(figures["targets_with_unsupported"], 0.0)
 
 
 if __name__ == "__main__":
