@@ -4346,9 +4346,9 @@ class MainTableTest(unittest.TestCase):
 
 class DpoPairsTest(unittest.TestCase):
     @staticmethod
-    def labelled(behaviour, claims=(), hits=(), output="text"):
+    def labelled(behaviour, claims=(), hits=(), output="text", finish="stop"):
         """A step-16 result: the labels of its claims, and per answerable ask-point whether it states it."""
-        return {"behaviour": behaviour, "output": output, "dataset": "asqa",
+        return {"behaviour": behaviour, "output": output, "dataset": "asqa", "finish_reason": finish,
                 "claims": [{"label": label, "marked": False} for label in claims],
                 "coverage": {"points": ["covered" if hit else "unaddressed" for hit in hits]},
                 "gold_points": [{"point": n} for n in range(1, len(hits) + 1)]}
@@ -4369,6 +4369,9 @@ class DpoPairsTest(unittest.TestCase):
         self.assertEqual(dpo_pairs.worst(["points", "refuses", None]), (1, "refuses"))
         self.assertEqual(dpo_pairs.worst([None, "points", "points"]), (1, "points"))
         self.assertIsNone(dpo_pairs.worst([None, None]))
+        # a sample cut at max_new_tokens is never the rejected answer, nor one that was not labelled
+        self.assertEqual(dpo_pairs.sample_errors(target, [L("refuse", finish="length"), None, L("refuse")]),
+                         [None, None, "refuses"])
         # records that yield no pair whatever their samples do
         self.assertEqual(dpo_pairs.held_back(L("refuse"), True), "gold_in_docs")            # F2
         self.assertIsNone(dpo_pairs.held_back(L("refuse"), False))
@@ -4452,6 +4455,80 @@ class DpoPairsTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(dpo_pairs.main(argv), 1)
             self.assertIn("4 条记录不在", err.getvalue())
+
+    def test_export_writes_both_sets_with_their_origin(self):
+        L = self.labelled
+        head, tail = "<|start_header_id|>assistant<|end_header_id|>\n\n", "<|eot_id|>"
+        # run tr: record 0 refuses at the second sample (the first is cut off), F3 holds record 1 back,
+        # record 2 answers without a 1 / 4 claim where the target refuses; run va: record 5 leaves out an ask-point
+        results = {"tr": {"target": [L("answer", ["1"], (True,), "Target 0 [1]."),
+                                     L("answer", ["insufficient"], (True,), "Target 1 [1]."),
+                                     L("refuse", output="Target 2.")],
+                          "k1": [L("refuse", output="s0", finish="length"), L("refuse", output="s1"),
+                                 L("answer", ["insufficient"], output="s2")],
+                          "k2": [L("refuse", output="t0"), L("refuse", output="t1"), L("refuse", output="t2")]},
+                   "va": {"target": [L("answer", ["1"], (True, True), "Target 5 [1].")],
+                          "k1": [L("answer", ["1"], (True, False), "v1")],
+                          "k2": [L("answer", ["1"], (True, True), "v2")]}}
+        ids = {"tr": [0, 1, 2], "va": [5]}
+        with tempfile.TemporaryDirectory() as root:
+            labels, data = os.path.join(root, "labels"), {}
+            for run, rows in results.items():
+                for name, found in rows.items():
+                    folder = os.path.join(labels, f"evidence-s42-{name}", run)
+                    os.makedirs(folder)
+                    with open(os.path.join(folder, "outputs.jsonl"), "w", encoding="utf-8") as f:
+                        f.writelines(json.dumps({"id": f"align/train/{n}", **r}) + "\n" for n, r in zip(ids[run], found))
+                data[run] = os.path.join(root, f"{run}.jsonl")
+                with open(data[run], "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps({"id": f"align/train/{n}", "messages": [
+                        {"role": "user", "content": f"Prompt {n}"},
+                        {"role": "assistant", "content": r["output"]}]}) + "\n"
+                        for n, r in zip(ids[run], rows["target"]))
+            gold = os.path.join(root, "gold.jsonl")
+            with open(gold, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps({"id": f"align/train/{n}", "gold_in_docs": None}) + "\n" for n in (0, 1, 2, 5))
+            out = os.path.join(root, "data")
+            argv = ["export", "--row", "evidence-s42", "--labels", labels, "--train", f"tr={data['tr']}",
+                    "--test", f"va={data['va']}", "--records", gold, "--out-dir", out, "--jsonl-only"]
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(dpo_pairs.main(argv), 0)
+            self.assertIn("3 条记录出 2 对", text.getvalue())
+            with open(os.path.join(out, "evidence-s42", "train.jsonl"), encoding="utf-8") as f:
+                train = [json.loads(line) for line in f]
+            self.assertEqual([(r["id"], r["kind"], r["sample"]) for r in train],
+                             [("align/train/0", "refuses", 2), ("align/train/2", "answers", 1)])
+            self.assertEqual((train[0]["prompt"], train[0]["chosen"], train[0]["rejected"]),
+                             ("Prompt 0", head + "Target 0 [1]." + tail, head + "t0" + tail))
+            with open(os.path.join(out, "evidence-s42", "test.jsonl"), encoding="utf-8") as f:
+                self.assertEqual([(r["id"], r["kind"], r["run"]) for r in map(json.loads, f)],
+                                 [("align/train/5", "points", "va")])
+            with open(os.path.join(out, "evidence-s42", "manifest.json"), encoding="utf-8") as f:
+                manifest = json.load(f)
+            self.assertEqual(manifest["figures"]["train"]["tr"]["kinds"]["asqa"], {"refuses": 1, "answers": 1, "points": 0})
+            self.assertEqual(manifest["format"], {"answer_head": head, "answer_tail": tail})
+            self.assertEqual(len(manifest["inputs"]), 1 + 2 * 4)        # gold file; per run the export and 3 label files
+            self.assertIn("commit", manifest)
+
+            with contextlib.redirect_stderr(io.StringIO()) as err:      # it may have gone into a training run
+                self.assertEqual(dpo_pairs.main(argv), 1)
+            self.assertIn("--force", err.getvalue())
+            with open(data["tr"], encoding="utf-8") as f:
+                exported = f.read()
+            with open(data["tr"], "a", encoding="utf-8") as f:          # the export no longer holds what step 16 labelled
+                f.write(json.dumps({"id": "align/train/0", "messages": [{"role": "user", "content": "Prompt 0"},
+                                                                        {"role": "assistant", "content": "Other."}]}) + "\n")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(dpo_pairs.main(argv + ["--force"]), 1)
+            self.assertIn("不一样", err.getvalue())
+            with open(data["tr"], "w", encoding="utf-8") as f:
+                f.write(exported)
+            with open(os.path.join(labels, "evidence-s42-k2", "va", "outputs.jsonl"), "w", encoding="utf-8"):
+                pass                                                    # a step-16 job left a row unfinished
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(dpo_pairs.main(argv + ["--force"]), 1)
+            self.assertIn("不全", err.getvalue())
+
 
 
 class DpoSourcesTest(unittest.TestCase):

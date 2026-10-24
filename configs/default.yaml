@@ -120,6 +120,10 @@ export:                           # 微调数据（scripts/export_training.py）
   test_fraction: 0.05             # 按问题留作验证集的比例（同一问题的所有记录在同一边；各版本用同一个划分）
   shuffle_seed: 42                # 消融 evidence-shuffled 打乱标记用的随机种子（--rules evidence-plain evidence-shuffled 时导出）
 
+dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo_pairs.py export）
+  answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）
+  answer_tail: "<|eot_id|>"       # 结尾：起点检查点的分词器 eos 是它时，trl 不再另加 eos（训练前核对）
+
 select:                           # 第 14b 步：在验证集上生成，按三档行为挑检查点（scripts/select_checkpoint.py）
   temperature: 0.5                # 解码与 Trust-Score 评测相同（trust_eval 的默认值）
   top_p: 0.95

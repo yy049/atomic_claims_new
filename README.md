@@ -757,17 +757,37 @@ python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence a
 
   无据陈述和问点内覆盖不出对：读下来多是标注的误差（计划第 32 节）。
 - **偏好对**：一条记录的前 n 次采样里有错的，取最重的那条当负例，一样重取先采到的。
+  生成到 `max_new_tokens` 被截断的采样不当负例（10-24 定）。
   两种记录不论采样怎样都不出对（`dpo_pairs.held_back`）：
   - 正例拒答，文档里却有标准答案（F2）；
   - 正例作答，却没有一条 ① / ④ 陈述（F3）。
 - **`report`**：
-  - 要 `--records FILE`：每条记录一行 jsonl，带 id 和 `gold_in_docs`（`dpo_sources.py` 的抽样就是）。
+  - 要 `--records FILE …`：每条记录一行 jsonl，带 id 和 `gold_in_docs`（`dpo_sources.py` 的 `--draw-out`、
+    `--align-records` 写的就是），可以给几个。
     F2 用它；标注里有记录不在文件里就停下。`gold_in_docs` 是 null 的（ELI5，无从查）不用 F2。
   - 报两组各采 1 到 N 次时能出偏好对的记录比例，按数据集分。另报出偏好对的那条采样错在哪、F2 和 F3 拦下的记录、
     采样和正例逐字相同的比例。
   - 另报把模型推向作答（采样拒答、正例作答）、文档里却没有标准答案的偏好对占多少（只算查得到的 ASQA、QAMPARI，
     采 N 次）。这是 Trust-Score 会算错的方向，计划第 32 节定的试点标准是超过 10% 先停下讨论。
   - 结果在 `<labels>/pairs.<run>.json`。
+- **`export`**：一个起点（`prepare` 的 `--row`）导出一次，写到 `<out-dir>/<起点>/`，挑对和 `report` 用同一套规则。
+
+  ```bash
+  python scripts/dpo_pairs.py export --row evidence-s42 \
+      --train aligntrain=outputs_train/evidence/sft/train.jsonl sftfull=outputs_train_sft_full/evidence/sft/train.jsonl \
+      --test alignvalid=outputs_train/evidence/sft/test.jsonl \
+      --records outputs_dpo/align_records.jsonl outputs_dpo/sft_full_draw.jsonl --out-dir outputs_dpo/data
+  ```
+
+  - `--train`、`--test` 各给几个 `RUN=FILE`：FILE 是 `prepare` 读的 SFT 导出。`train` / `test` 是 TA 的 `dpo.py` 读的
+    `save_to_disk` 目录（`dataset_mixer` 指向 `<out-dir>/<起点>`），`train.jsonl` / `test.jsonl` 是同样的内容。
+  - `prompt` 是 SFT 导出里用户消息的原文；`chosen` / `rejected` 是目标回答、采样原文，前后加上 `dpo.answer_head`、
+    `dpo.answer_tail`（`configs/default.yaml`）。TA 的 `dpo.py` 套模板时不加 assistant 头，头放在回答前，拼起来的
+    token 和 SFT 时一样（计划第 32 节）。
+  - 每行另带来历：记录 id、run、数据集、错类、第几次采样、正负例的行为（`dpo.py` 读数据时只留三列，不受影响）。
+    `manifest.json` 记规则、头尾字符串、各 run 各数据集各错类的对数、仓库 commit、读过的每个文件的 sha256。
+  - 停下的情况：一个 run 第 16 步各行的记录对不上（作业有错没补完）；记录不在 SFT 导出或 `gold_in_docs` 文件里；
+    SFT 导出里的目标回答和第 16 步标的正例不一样；目录已存在而没加 `--force`。
 
 **没见过的题从哪儿来**（`scripts/dpo_sources.py`，只读，CPU，几分钟）：我们的 SFT 训的是 Align 的记录，在这些记录上
 模型多半照抄目标；Trust-Align 自己 SFT 用的是另一份公开数据 `SFT_Cited_Text`（`paths.evidence.sft`），DPO 才用 Align。
