@@ -36,6 +36,8 @@
 一个脚本用另一个脚本里的函数时写成 `from scripts.evaluation.select_checkpoint import ...`（各目录是 Python 包），
 测试也这样导入。
 
+论文架构图的生成脚本不在 `scripts/` 里，在 `docs/figures/`（见最后一节"论文架构图"）。
+
 ## 对 Trust-Align 代码的依赖
 
 训练和打分直接调用 Trust-Align（TA）没改过的代码，没有复制进本仓库：这样"照 TA 的做法"才可核查。
@@ -1076,3 +1078,25 @@ python scripts/inventory/dataset_stats.py eli5 --outputs outputs/eli5   # 另外
 ```
 
 只读、不需要 GPU。同时会报告在多个 split 中重复出现的样本 id。
+
+## 论文架构图
+
+```bash
+python docs/figures/architecture.py --png /tmp/arch.png    # 写 docs/atomic_claims_架构图_<版本>.svg 和 .drawio，另画一张 PNG 预览
+python docs/figures/svg_render.py docs/atomic_claims_架构图_v3.svg /tmp/v3.png   # 只把一张 SVG 画成 PNG
+```
+
+- 图在 `architecture.py` 的 `build()` 里描述一次，同时写成 SVG 和 draw.io 两份，内容一致。
+  - draw.io 里的框、文字、箭头都能编辑，主要箭头连在框上；
+  - 图标以内嵌 SVG 图片的形式放进 draw.io。
+- 版本号是脚本里的 `VERSION`：
+  - 这一版的文件已经存在时不覆盖；
+  - 改了图就把版本号加一，确实要重写当前版本才加 `--force`。
+- 文字宽度用系统的 cairo 和 pango 量（DejaVu Sans），不装 Python 包。
+  - 两份文件都按这个字体排版；
+  - 生成时会检查文字有没有重叠、有没有超出画布，有就打 WARNING。
+- 10-24 定的：
+  - 三关在图里和论文里都叫 Evidence support / Alignment / Stability；
+  - 四个模块编号 1–4，各配一个图标；
+  - 评测不进主图，放到实验部分；
+  - DPO 阶段做完后补进第 4 步，再出新版本。

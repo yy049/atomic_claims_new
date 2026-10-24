@@ -36,6 +36,18 @@ from scripts.train import check_dpo_data, export_training
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "figures"))
+import architecture  # noqa: E402  (docs/figures is not a package)
+import svg_render  # noqa: E402
+
+
+def _has_pango():
+    try:
+        svg_render.libs()
+        return True
+    except (OSError, RuntimeError):
+        return False
+
 
 class SegmentTest(unittest.TestCase):
     def test_abbreviations_and_initials(self):
@@ -4710,6 +4722,41 @@ class DpoSourcesTest(unittest.TestCase):
             self.assertEqual(sorted((d["id"], d["dataset"], d["positive_refuses"], d["gold_in_docs"]) for d in lines),
                              [("align/train/0", "asqa", False, None), ("align/train/1", "asqa", False, None)])
             self.assertIn("查不了 2", text)
+
+
+@unittest.skipUnless(_has_pango(), "needs the system's cairo and pango")
+class ArchitectureFigureTest(unittest.TestCase):
+    def test_both_files_describe_the_same_figure_and_are_not_overwritten(self):
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(architecture.main(["--out-dir", root]), 0)
+            stem = os.path.join(root, f"atomic_claims_架构图_{architecture.VERSION}")
+            svg = ET.parse(stem + ".svg").getroot()
+            cells = ET.parse(stem + ".drawio").getroot().findall(".//mxCell")
+            ids = [c.get("id") for c in cells]
+            self.assertEqual(len(ids), len(set(ids)))
+            for edge in (c for c in cells if c.get("edge")):
+                for end in ("source", "target"):
+                    self.assertIn(edge.get(end) or "1", ids)
+            texts = [t.text for t in svg.iter("{http://www.w3.org/2000/svg}text")]
+            self.assertIn("Evidence support", texts)
+            self.assertIn("ref", texts)                     # the subscript of y_ref is its own text in SVG ...
+            self.assertTrue(any("<sub" in (c.get("value") or "") for c in cells))   # ... and <sub> in draw.io
+            self.assertEqual(sum(t.text in ("1", "2", "3", "4") for t in svg.iter("{http://www.w3.org/2000/svg}text")), 4)
+            before = os.path.getmtime(stem + ".svg")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(architecture.main(["--out-dir", root]), 1)
+            self.assertIn("已经存在", err.getvalue())
+            self.assertEqual(os.path.getmtime(stem + ".svg"), before)
+            self.assertEqual(architecture.main(["--out-dir", root, "--force"]), 0)
+
+    def test_no_text_overlaps_another_or_leaves_the_canvas(self):
+        self.assertEqual(architecture.overlaps(architecture.build()), [])
+        fig = architecture.Fig()
+        fig.text(100, 100, "Alignment", 20)
+        fig.text(110, 104, "Stability", 20)
+        fig.text(5, 100, "edge", 20, anchor="end")
+        self.assertEqual(architecture.overlaps(fig), [("Alignment", "Stability"), ("edge", "画布边缘")])
 
 if __name__ == "__main__":
     unittest.main()
