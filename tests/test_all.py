@@ -4346,36 +4346,35 @@ class MainTableTest(unittest.TestCase):
 
 class DpoPairsTest(unittest.TestCase):
     @staticmethod
-    def labelled(behaviour, claims=(), hits=(), given=(), output="text"):
-        """A step-16 result: claims as (label, marked); per answerable ask-point, hit or not and gold claims given."""
+    def labelled(behaviour, claims=(), hits=(), output="text"):
+        """A step-16 result: the labels of its claims, and per answerable ask-point whether it states it."""
         return {"behaviour": behaviour, "output": output, "dataset": "asqa",
-                "claims": [{"label": label, "marked": marked} for label, marked in claims],
+                "claims": [{"label": label, "marked": False} for label in claims],
                 "coverage": {"points": ["covered" if hit else "unaddressed" for hit in hits]},
-                "gold_points": [{"point": n, "given": ["g"] * k} for n, k in enumerate(given, 1)]}
+                "gold_points": [{"point": n} for n in range(1, len(hits) + 1)]}
 
     def test_a_sample_is_wrong_only_where_it_is_worse_than_the_target(self):
         L = self.labelled
-        target = L("answer", [("1", False), ("4", True)], hits=(True, True), given=(2, 1))
-        errors = lambda sample, aim=target: dpo_pairs.errors(aim, sample)    # noqa: E731
-        self.assertEqual(errors(L("refuse")), ["refuses"])
-        self.assertEqual(errors(L("answer"), L("refuse")), ["answers"])
-        self.assertEqual(errors(L("refuse"), L("refuse")), [])
-        self.assertEqual(errors(L("partial", [("1", False)], (True, True), (2, 1))), [])   # partial counts as answering
-        self.assertEqual(errors(L("answer", [("insufficient", False)], (True, True), (2, 1))), ["unmarked"])
-        self.assertEqual(errors(L("answer", [("3", True)], (True, True), (2, 1))), ["marked"])
-        self.assertEqual(errors(L("answer", [("insufficient", False), ("3", True)], (True, False), (2, 0))),
-                         ["unmarked", "points"])
-        self.assertEqual(errors(L("answer", [], (True, True), (1, 1))), ["within"])
-        self.assertEqual(errors(L("answer", [], (True, True), (3, 1))), [])               # more is not worse
-        # no worse than a target that has the same unsupported claim
-        unsure = L("answer", [("insufficient", False)], (True,), (1,))
-        self.assertEqual(errors(L("answer", [("3", False)], (True,), (1,)), unsure), [])
-        # the worst sample makes the pair, the first drawn on a tie; within-point coverage only when asked
-        used = set(dpo_pairs.WEIGHT) - {"within"}
-        self.assertEqual(dpo_pairs.worst([["points"], ["refuses"], []], used), (1, "refuses"))
-        self.assertEqual(dpo_pairs.worst([["unmarked"], ["unmarked", "points"]], used), (0, "unmarked"))
-        self.assertIsNone(dpo_pairs.worst([["within"], []], used))
-        self.assertEqual(dpo_pairs.worst([["within"], []], set(dpo_pairs.WEIGHT)), (0, "within"))
+        target = L("answer", ["1", "4"], hits=(True, True))
+        error = lambda sample, aim=target: dpo_pairs.error(aim, sample)    # noqa: E731
+        self.assertEqual(error(L("refuse")), "refuses")
+        self.assertEqual(error(L("answer", ["2", "insufficient"]), L("refuse")), "answers")
+        self.assertIsNone(error(L("answer", ["2", "4"]), L("refuse")))         # an answer with a 1 / 4 claim (F4)
+        self.assertIsNone(error(L("refuse"), L("refuse")))
+        self.assertIsNone(error(L("partial", ["1"], (True, True))))              # partial counts as answering
+        self.assertEqual(error(L("answer", ["1"], (True, False))), "points")
+        self.assertIsNone(error(L("answer", ["1", "3", "insufficient"], (True, True))))  # unsupported claims make no pair
+        self.assertIsNone(error(L("answer", ["1"], (True, True)), L("answer", ["1"], (True, False))))  # more is not worse
+        # the worst sample makes the pair, the first drawn on a tie
+        self.assertEqual(dpo_pairs.worst(["points", "refuses", None]), (1, "refuses"))
+        self.assertEqual(dpo_pairs.worst([None, "points", "points"]), (1, "points"))
+        self.assertIsNone(dpo_pairs.worst([None, None]))
+        # records that yield no pair whatever their samples do
+        self.assertEqual(dpo_pairs.held_back(L("refuse"), True), "gold_in_docs")            # F2
+        self.assertIsNone(dpo_pairs.held_back(L("refuse"), False))
+        self.assertIsNone(dpo_pairs.held_back(L("refuse"), None))                           # nothing to look for
+        self.assertEqual(dpo_pairs.held_back(L("answer", ["2", "insufficient"]), False), "ungrounded")  # F3
+        self.assertIsNone(dpo_pairs.held_back(target, False))
 
     def test_prepare_then_report(self):
         docs = "Document [1](Title: A (band)): one\nDocument [2](Title: B): two"
@@ -4411,52 +4410,48 @@ class DpoPairsTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(dpo_pairs.main(argv + ["--force"]), 0)
 
-            # step 16's labels: record 0 is fine at the first sample and refuses at the second;
-            # record 1 leaves out a gold claim at the first and is the target word for word at the second
+            # step 16's labels: record 0 refuses at the second sample; record 1 leaves out an ask-point at
+            # the first and is the target word for word at the second; F2 holds record 2 back, F3 record 3;
+            # record 4's sample answers with a 1 claim where the target refuses (F4)
             L = self.labelled
             labels = os.path.join(root, "labels")
-            results = {"evidence-target": [L("answer", [("1", False)], (True,), (2,), "Target 0 [1]."),
-                                           L("answer", [("1", False)], (True,), (2,), "Target 1 [1].")],
-                       "evidence-k1": [L("answer", [("1", False)], (True,), (2,), "s0"),
-                                       L("answer", [("1", False)], (True,), (1,), "s1")],
-                       "evidence-k2": [L("refuse", output="t0"),
-                                       L("answer", [("1", False)], (True,), (2,), "Target 1 [1].")]}
+            results = {"evidence-target": [L("answer", ["1"], (True,), "Target 0 [1]."),
+                                           L("answer", ["1"], (True, True), "Target 1 [1]."),
+                                           L("refuse", output="Target 2."), L("answer", ["insufficient"], (False,)),
+                                           L("refuse", output="Target 4.")],
+                       "evidence-k1": [L("answer", ["1"], (True,), "s0"), L("answer", ["1"], (True, False), "s1"),
+                                       L("answer", ["insufficient"], output="s2"), L("refuse", output="s3"),
+                                       L("answer", ["1"], (False,), "s4")],
+                       "evidence-k2": [L("refuse", output="t0"), L("answer", ["1"], (True, True), "Target 1 [1]."),
+                                       L("refuse", output="t2"), L("refuse", output="t3"), L("refuse", output="t4")]}
             for row, found in results.items():
                 os.makedirs(os.path.join(labels, row, "pilot"))
                 with open(os.path.join(labels, row, "pilot", "outputs.jsonl"), "w", encoding="utf-8") as f:
                     f.writelines(json.dumps({"id": f"align/train/{n}", **r}) + "\n" for n, r in enumerate(found))
-            with contextlib.redirect_stdout(io.StringIO()) as text:
-                self.assertEqual(dpo_pairs.main(["report", "--labels", labels, "--rows", "evidence", "--run", "pilot"]), 0)
-            self.assertIn("该答却拒", text.getvalue())
-            with open(os.path.join(labels, "pairs.pilot.json"), encoding="utf-8") as f:
-                figures = json.load(f)["rows"]["evidence"]["all"]
-            self.assertEqual(figures["records"], 2)
-            self.assertEqual(figures["pairs"], [0.0, 0.5])
-            self.assertEqual(figures["pairs_with_within"], [0.5, 1.0])
-            self.assertEqual(figures["worst"]["refuses"], 0.5)
-            self.assertEqual((figures["any"]["within"], figures["samples_identical_to_target"]), (0.5, 0.25))
-            self.assertEqual(figures["targets_with_unsupported"], 0.0)
-            self.assertNotIn("towards_answer_without_gold", figures)
-
-            # --records: record 0's pair pushes towards answering and its documents hold no gold answer
+            # gold_in_docs per record: record 0's pair pushes towards answering where the documents hold no gold answer
             draw = os.path.join(root, "draw.jsonl")
             with open(draw, "w", encoding="utf-8") as f:
                 f.writelines(json.dumps({"id": f"align/train/{n}", "gold_in_docs": gold}) + "\n"
-                             for n, gold in ((0, False), (1, True)))
+                             for n, gold in enumerate((False, True, True, None, False)))
+            argv = ["report", "--labels", labels, "--rows", "evidence", "--run", "pilot", "--records", draw]
             with contextlib.redirect_stdout(io.StringIO()) as text:
-                self.assertEqual(dpo_pairs.main(["report", "--labels", labels, "--rows", "evidence", "--run", "pilot",
-                                                 "--records", draw]), 0)
+                self.assertEqual(dpo_pairs.main(argv), 0)
+            self.assertIn("该答却拒", text.getvalue())
             self.assertIn("1 / 2（50.0%）", text.getvalue())
             with open(os.path.join(labels, "pairs.pilot.json"), encoding="utf-8") as f:
-                towards = json.load(f)["rows"]["evidence"]["all"]["towards_answer_without_gold"]
-            self.assertEqual(towards, {"pairs": 2, "count": 1, "share": 0.5})
-            with open(draw, "w", encoding="utf-8") as f:     # a record it cannot tell (ELI5) is not counted
+                figures = json.load(f)["rows"]["evidence"]["all"]
+            self.assertEqual(figures["records"], 5)
+            self.assertEqual(figures["pairs"], [0.2, 0.4])
+            self.assertEqual(figures["worst"], {"refuses": 0.2, "answers": 0.0, "points": 0.2})
+            self.assertEqual(figures["held_back"], {"gold_in_docs": 0.2, "ungrounded": 0.2})
+            self.assertEqual(figures["samples_identical_to_target"], 0.1)
+            self.assertEqual(figures["towards_answer_without_gold"], {"pairs": 2, "count": 1, "share": 0.5})
+
+            with open(draw, "w", encoding="utf-8") as f:     # every record must be in it
                 f.write(json.dumps({"id": "align/train/1", "gold_in_docs": None}) + "\n")
-            with contextlib.redirect_stdout(io.StringIO()):
-                dpo_pairs.main(["report", "--labels", labels, "--rows", "evidence", "--run", "pilot", "--records", draw])
-            with open(os.path.join(labels, "pairs.pilot.json"), encoding="utf-8") as f:
-                towards = json.load(f)["rows"]["evidence"]["all"]["towards_answer_without_gold"]
-            self.assertEqual(towards, {"pairs": 0, "count": 0, "share": None})
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(dpo_pairs.main(argv), 1)
+            self.assertIn("4 条记录不在", err.getvalue())
 
 
 class DpoSourcesTest(unittest.TestCase):
@@ -4566,6 +4561,19 @@ class DpoSourcesTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as err:      # a draw once labelled is not redrawn
                 self.assertEqual(dpo_sources.main(["--draw", "5", "--draw-out", out]), 1)
             self.assertIn("已经存在", err.getvalue())
+
+    def test_align_records_lists_every_align_record_with_gold_in_docs(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_data(root)
+            out = os.path.join(root, "out", "align.jsonl")
+            text, result = self.run_main(root, "--align-records", out)
+            self.assertEqual(result["align_records"]["records"], 2)     # the validation question's record too
+            self.assertNotIn("compare", result)
+            with open(out, encoding="utf-8") as f:
+                lines = [json.loads(line) for line in f]
+            self.assertEqual(sorted((d["id"], d["dataset"], d["positive_refuses"], d["gold_in_docs"]) for d in lines),
+                             [("align/train/0", "asqa", False, None), ("align/train/1", "asqa", False, None)])
+            self.assertIn("查不了 2", text)
 
 if __name__ == "__main__":
     unittest.main()

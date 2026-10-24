@@ -10,8 +10,9 @@
     # labelled as step 16 labels model outputs, against the training-side records
     python -m atomic.label --outputs outputs_dpo/outputs --run train800 --from outputs_label_full \\
         --rows evidence-target evidence-k1 evidence-k2 evidence-k3 evidence-k4 --output-dir outputs_dpo/labels
-    # anywhere: what the samples do worse than the target answer
-    python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence align --run train800
+    # anywhere: what the samples do worse than the target answer (FILE: gold_in_docs of every record)
+    python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence align --run train800 \\
+        --records FILE
 
 `prepare` reads the lines of `select_checkpoint.py one --samples N` and the records it generated
 from (the SFT export's lines: the prompt as the user message, the row's target answer as the
@@ -22,27 +23,29 @@ prompt did not fit is left out. It refuses to replace files it wrote before with
 16 keeps the labels of an id it has done, and would not see that the text changed.
 
 `report` reads step 16's outputs.jsonl of those rows and puts every sample against the target
-answer of its record, both labelled the same way (`errors`). A sample is wrong only where it does
-worse than the target (plan, section 32), in this order of weight:
+answer of its record, both labelled the same way (`error`). A sample is wrong only where it does
+worse than the target (plan, section 32; the kinds and filters as settled on 10-24), in this order
+of weight:
 
   refuses / answers   it refuses where the target answers (a partial answer counts as answering),
-                      or answers where the target refuses
-  unmarked            more 3 / insufficient claims without the mark than the target has
-  marked              more 3 / insufficient claims once the marked ones count too (only marked ones are in excess)
+                      or answers where the target refuses; an answer with a 1 / 4 claim is not
+                      worse than the target's refusal (F4)
   points              both answer, and it states fewer of the ask-points the documents answer
-  within              both answer, as many ask-points, fewer of their gold claims (decided 10-23: the
-                      lightest kind, it makes a pair only when no sample of the record has another error)
 
 A record yields a pair when one of its first n samples is wrong; the rejected answer is the worst
-of them, the first drawn on a tie. Per row and dataset, the report gives the share of records with
-a pair for n = 1 .. N (also counting the within-point kind), the kind of error that makes it, how
-many samples equal the target, and how many targets themselves have 3 / insufficient claims;
-<labels>/pairs.<run>.json keeps the figures. With `--records FILE` (a draw of scripts/dpo_sources.py,
-whose lines carry `gold_in_docs`) it also counts the pairs that push the model towards answering
-(the sample refuses where the target answers) on records whose documents hold no gold short answer:
-the direction Trust-Score would count as wrong (plan, section 32: above 10% of a row's pairs, stop
-and discuss). Only records with something to look for count (ASQA, QAMPARI); the pairs are those
-at n = N, the within-point kind included.
+of them, the first drawn on a tie. Two kinds of record yield none whatever the samples do
+(`held_back`): the target refuses although a gold short answer is in the documents (F2), and the
+target answers without a 1 / 4 claim (F3). F2 reads `gold_in_docs` from `--records FILE` (a draw
+of scripts/dpo_sources.py, or any jsonl with an id and `gold_in_docs` per record), which must name
+every record; where there is nothing to look for (ELI5, `gold_in_docs` null) F2 does not apply.
+
+Per row and dataset, the report gives the share of records with a pair for n = 1 .. N, the kind
+of error that makes it, the records F2 and F3 hold back from a pair, and how many samples equal
+the target; <labels>/pairs.<run>.json keeps the figures. It also counts the pairs that push the
+model towards answering (the sample refuses where the target answers) on records whose documents
+hold no gold short answer: the direction Trust-Score would count as wrong (plan, section 32: above
+10% of a row's pairs, stop and discuss). Only records with something to look for count (ASQA,
+QAMPARI); the pairs are those at n = N.
 """
 import argparse
 import collections
@@ -54,12 +57,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from atomic.evidence import parse_prompt  # noqa: E402
 from atomic.label import read_records  # noqa: E402
-from atomic.model_outputs import ANSWERABLE, UNSUPPORTED  # noqa: E402
+from atomic.model_outputs import ANSWERABLE  # noqa: E402
+from atomic.targets import WRITABLE  # noqa: E402
 from select_checkpoint import _jsonl, _write  # noqa: E402
 
-WEIGHT = {"refuses": 0, "answers": 0, "unmarked": 1, "marked": 2, "points": 3, "within": 4}
-KIND_NAMES = {"refuses": "该答却拒", "answers": "该拒却答", "unmarked": "无据（没带标记）",
-              "marked": "无据（带标记）", "points": "覆盖不全：问点少", "within": "覆盖不全：问点一样、参考陈述少"}
+WEIGHT = {"refuses": 0, "answers": 0, "points": 1}
+KIND_NAMES = {"refuses": "该答却拒", "answers": "该拒却答", "points": "问点少"}
+HELD_BACK = {"gold_in_docs": "目标拒答、文档里有标准答案（F2）", "ungrounded": "目标作答、没有 ①/④ 陈述（F3）"}
 TARGET = "target"
 
 
@@ -115,41 +119,37 @@ def _refuses(result):
     return result["behaviour"] == "refuse"
 
 
-def _unsupported(result, marked=None):
-    return sum(1 for claim in result["claims"]
-               if claim["label"] in UNSUPPORTED and (marked is None or claim["marked"] == marked))
+def _grounded(result):
+    """Whether the answer states a claim labelled 1 / 4 (supported, answers an ask-point)."""
+    return any(claim["label"] in WRITABLE for claim in result["claims"])
 
 
-def _coverage(result):
-    """(ask-points the documents answer that the answer states, gold claims of them it gives)."""
-    points = result["gold_points"]
-    return (sum(result["coverage"]["points"][p["point"] - 1] in ANSWERABLE for p in points),
-            sum(len(p["given"]) for p in points))
+def _points(result):
+    """The ask-points the documents answer that the answer states."""
+    return sum(result["coverage"]["points"][p["point"] - 1] in ANSWERABLE for p in result["gold_points"])
 
 
-def errors(target, sample):
-    """What a sample does worse than the target answer, by step 16's labels of both, worst first."""
+def error(target, sample):
+    """What a sample does worse than the target answer, by step 16's labels of both; None if nothing."""
     if _refuses(sample) != _refuses(target):
-        return ["refuses" if _refuses(sample) else "answers"]
-    if _refuses(sample):
-        return []
-    found = []
-    if _unsupported(sample, marked=False) > _unsupported(target, marked=False):
-        found.append("unmarked")
-    elif _unsupported(sample) > _unsupported(target):
-        found.append("marked")
-    (points, given), (target_points, target_given) = _coverage(sample), _coverage(target)
-    if points < target_points:
-        found.append("points")
-    elif points == target_points and given < target_given:
-        found.append("within")
-    return found
+        if not _refuses(sample) and _grounded(sample):
+            return None                                     # F4
+        return "refuses" if _refuses(sample) else "answers"
+    if not _refuses(sample) and _points(sample) < _points(target):
+        return "points"
+    return None
 
 
-def worst(kinds_per_sample, used):
+def held_back(target, gold_in_docs):
+    """Why a record yields no pair whatever its samples do (a key of HELD_BACK), or None."""
+    if _refuses(target):
+        return "gold_in_docs" if gold_in_docs else None     # F2
+    return None if _grounded(target) else "ungrounded"      # F3
+
+
+def worst(kinds):
     """(index, kind) of the worst error among the samples, the first drawn on a tie; None without one."""
-    found = [(WEIGHT[kinds[0]], index, kinds[0]) for index, kinds in enumerate(
-        [k for k in kinds if k in used] for kinds in kinds_per_sample) if kinds]
+    found = [(WEIGHT[kind], index, kind) for index, kind in enumerate(kinds) if kind]
     return min(found)[1:] if found else None
 
 
@@ -157,44 +157,38 @@ def _share(part, whole):
     return round(part / whole, 4) if whole else None
 
 
-def row_figures(target, samples, count, gold=None):
-    """Figures of one row: per dataset and all, records, pairs at n = 1..count with and without
-    the within-point kind, the kind that makes the pair at n = count, and any kind found. With
-    `gold` (record id -> gold_in_docs), the pairs towards answering where the documents hold no
-    gold answer, among the pairs of records it can tell."""
+def row_figures(target, samples, count, gold):
+    """Figures of one row: per dataset and all, records, pairs at n = 1..count, the kind that makes
+    the pair at n = count, the records F2 / F3 hold back from a pair, and among the pairs of records
+    with something to look for (`gold`: record id -> gold_in_docs), those towards answering where
+    the documents hold no gold answer."""
     per = {}
     for record_id, aim in target.items():
         drawn = [found.get(record_id) for found in samples]
-        kinds = [errors(aim, result) if result else [] for result in drawn]
-        per[record_id] = {"dataset": aim["dataset"], "kinds": kinds,
+        kinds = [error(aim, result) if result else None for result in drawn]
+        reason = held_back(aim, gold[record_id]) if worst(kinds) else None
+        per[record_id] = {"dataset": aim["dataset"], "kinds": [None] * len(kinds) if reason else kinds,
+                          "held_back": reason, "gold": gold[record_id],
                           "identical": [result["output"].strip() == aim["output"].strip()
                                         for result in drawn if result],
-                          "missing": sum(result is None for result in drawn),
-                          "target_unsupported": _unsupported(aim) > 0}
+                          "missing": sum(result is None for result in drawn)}
     report = {}
     for dataset in sorted({entry["dataset"] for entry in per.values()}) + ["all"]:
         mine = [entry for entry in per.values() if dataset in ("all", entry["dataset"])]
-        used = set(WEIGHT) - {"within"}
+        picked = collections.Counter((worst(e["kinds"]) or (None, None))[1] for e in mine)
         figures = {"records": len(mine),
-                   "targets_with_unsupported": _share(sum(e["target_unsupported"] for e in mine), len(mine)),
+                   "pairs": [_share(sum(worst(e["kinds"][:n]) is not None for e in mine), len(mine))
+                             for n in range(1, count + 1)],
+                   "worst": {kind: _share(picked[kind], len(mine)) for kind in WEIGHT},
+                   "held_back": {reason: _share(sum(e["held_back"] == reason for e in mine), len(mine))
+                                 for reason in HELD_BACK},
                    "samples_identical_to_target": _share(sum(sum(e["identical"]) for e in mine),
                                                          sum(len(e["identical"]) for e in mine)),
                    "samples_not_labelled": sum(e["missing"] for e in mine)}
-        for name, kinds in (("pairs", used), ("pairs_with_within", set(WEIGHT))):
-            figures[name] = [_share(sum(worst(e["kinds"][:n], kinds) is not None for e in mine), len(mine))
-                             for n in range(1, count + 1)]
-        picked = collections.Counter((worst(e["kinds"], used) or (None, None))[1] for e in mine)
-        figures["worst"] = {kind: _share(picked[kind], len(mine)) for kind in WEIGHT if kind != "within"}
-        figures["any"] = {kind: _share(sum(any(kind in kinds for kinds in e["kinds"]) for e in mine), len(mine))
-                          for kind in WEIGHT}
-        if gold is not None:
-            told = [(record_id, (worst(e["kinds"], set(WEIGHT)) or (None, None))[1])
-                    for record_id, e in per.items() if dataset in ("all", e["dataset"])
-                    and gold.get(record_id) is not None]
-            paired = [(record_id, kind) for record_id, kind in told if kind]
-            wrong_way = sum(kind == "refuses" and not gold[record_id] for record_id, kind in paired)
-            figures["towards_answer_without_gold"] = {"pairs": len(paired), "count": wrong_way,
-                                                      "share": _share(wrong_way, len(paired))}
+        paired = [e for e in mine if e["gold"] is not None and worst(e["kinds"])]
+        wrong_way = sum(worst(e["kinds"])[1] == "refuses" and not e["gold"] for e in paired)
+        figures["towards_answer_without_gold"] = {"pairs": len(paired), "count": wrong_way,
+                                                  "share": _share(wrong_way, len(paired))}
         report[dataset] = figures
     return report
 
@@ -207,9 +201,7 @@ def report(args):
     def labelled(name):
         return os.path.join(args.labels, name, args.run, "outputs.jsonl")
 
-    gold = None
-    if args.records:
-        gold = {line["id"]: line.get("gold_in_docs") for line in _jsonl(args.records)}
+    gold = {line["id"]: line.get("gold_in_docs") for line in _jsonl(args.records)}
     found = {}
     for row in args.rows:
         target = read_records(labelled(f"{row}-{TARGET}"))
@@ -218,6 +210,10 @@ def report(args):
             count += 1
         if not target or not count:
             print(f"{row}：{args.labels} 下没有 {row}-{TARGET} 或 {row}-k1 的 {args.run} 标注。", file=sys.stderr)
+            return 1
+        unknown = sorted(set(target) - set(gold))
+        if unknown:
+            print(f"{row}：{len(unknown)} 条记录不在 {args.records} 里（如 {unknown[0]}），定不了 F2。", file=sys.stderr)
             return 1
         samples = [read_records(labelled(name)) for name in sample_rows(row, count)]
         found[row] = {"samples": count,
@@ -229,29 +225,27 @@ def report(args):
     for row, figures in found.items():
         count, every = figures["samples"], figures["all"]
         print(f"\n===== {row}：{every['records']} 条记录，每条采 {count} 次 =====")
-        print(f"  正例自己带 ③ / 无据陈述：{_pct(every['targets_with_unsupported'])}；"
-              f"采样和正例逐字相同：{_pct(every['samples_identical_to_target'])}"
+        print(f"  采样和正例逐字相同：{_pct(every['samples_identical_to_target'])}"
               + (f"；没标上的采样 {every['samples_not_labelled']} 条" if every["samples_not_labelled"] else "")
               + (f"；正例没标上、不计的记录 {figures['targets_not_labelled']} 条" if figures["targets_not_labelled"] else ""))
         datasets = [d for d in figures if d not in ("samples", "targets_not_labelled", "all")] + ["all"]
         print("  能出偏好对的记录（采 1 / … / N 次）：")
         for dataset in datasets:
             f = figures[dataset]
-            print(f"    {dataset:8}{f['records']:5} 条  " + " / ".join(_pct(v) for v in f["pairs"])
-                  + "    算上问点内覆盖：" + " / ".join(_pct(v) for v in f["pairs_with_within"]))
+            print(f"    {dataset:8}{f['records']:5} 条  " + " / ".join(_pct(v) for v in f["pairs"]))
         print(f"  采 {count} 次时，出偏好对的那条采样错在哪（占全部记录）：")
         for dataset in datasets:
             f = figures[dataset]
             print(f"    {dataset:8}" + "，".join(f"{KIND_NAMES[k]} {_pct(v)}" for k, v in f["worst"].items()))
-        print(f"  {count} 次采样里出现过的错（占全部记录，可以重叠）：" + "，".join(
-            f"{KIND_NAMES[k]} {_pct(v)}" for k, v in every["any"].items()))
-        if gold is not None:
-            print(f"  把模型推向作答、文档里却没有标准答案的偏好对（采 {count} 次，算上问点内覆盖；"
-                  "只算查得到的记录，ELI5 不计）：")
-            for dataset in datasets:
-                towards = figures[dataset]["towards_answer_without_gold"]
-                if towards["pairs"]:
-                    print(f"    {dataset:8}{towards['count']} / {towards['pairs']}（{_pct(towards['share'])}）")
+        print("  本来能出对、被拦下的记录（占全部记录）：")
+        for dataset in datasets:
+            f = figures[dataset]
+            print(f"    {dataset:8}" + "，".join(f"{HELD_BACK[r]} {_pct(v)}" for r, v in f["held_back"].items()))
+        print(f"  把模型推向作答、文档里却没有标准答案的偏好对（采 {count} 次；只算查得到的记录，ELI5 不计）：")
+        for dataset in datasets:
+            towards = figures[dataset]["towards_answer_without_gold"]
+            if towards["pairs"]:
+                print(f"    {dataset:8}{towards['count']} / {towards['pairs']}（{_pct(towards['share'])}）")
     print(f"\n详细结果 -> {out}")
     return 0
 
@@ -270,9 +264,9 @@ def main(argv=None):
     two.add_argument("--labels", default="outputs_dpo/labels", help="step 16's --output-dir")
     two.add_argument("--rows", nargs="+", required=True)
     two.add_argument("--run", required=True)
-    two.add_argument("--records", metavar="FILE",
-                     help="a draw of dpo_sources.py (gold_in_docs per record): count the pairs towards "
-                          "answering where the documents hold no gold answer")
+    two.add_argument("--records", metavar="FILE", required=True,
+                     help="gold_in_docs of every record (a draw of dpo_sources.py): F2, and the pairs "
+                          "towards answering where the documents hold no gold answer")
     args = parser.parse_args(argv)
     return prepare(args) if args.command == "prepare" else report(args)
 

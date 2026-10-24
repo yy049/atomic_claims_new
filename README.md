@@ -742,26 +742,32 @@ NLI_GPU_COUNT=2 bash scripts/submit_pbs.sh label --outputs outputs_dpo/outputs -
     --rows evidence-target evidence-k1 evidence-k2 evidence-k3 evidence-k4 \
            align-target align-k1 align-k2 align-k3 align-k4 \
     --from outputs_label_full --output-dir outputs_dpo/labels
-# 4. 报告（哪里都能跑）
-python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence align --run train800
+# 4. 报告（哪里都能跑；FILE 是每条记录的 gold_in_docs，见下面的 report）
+python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence align --run train800 --records FILE
 ```
 
 - **采样**（`select_checkpoint.py one --samples N`）：vLLM 的 `n`，其余照第 14b 步；每行的 `output` 是第一次，
   `samples` 里是全部 N 次。
 - **`prepare`**：文档从提示词里解析（第 16 步会核对它和训练侧标注用的文档一样）；提示词太长、没生成的记录不要。
   已经写过的文件不替换，除非加 `--force`：第 16 步按编号接着做，换了文字也不会重标，所以要先删掉对应的标注目录。
-- **算错**（`dpo_pairs.errors`，正例和采样都用第 16 步的标注，比正例差才算），从重到轻：
-  1. 拒答判断错：正例作答（部分作答也算）而采样拒答，或正例拒答而采样作答；
-  2. 无据（没带标记）：没带标记的 ③ / 无据陈述比正例多；
-  3. 无据（带标记）：算上带标记的才比正例多；
-  4. 覆盖不全：两边都作答，写到的可答问点比正例少；
-  5. 问点内覆盖（10-23 定：最轻的一级，一条记录的采样里没有别的错时才用它出对）：问点一样多，写到的参考陈述比正例少。
+- **算错**（`dpo_pairs.error`，正例和采样都用第 16 步的标注，比正例差才算；10-24 定稿），从重到轻：
+  1. 拒答判断错：正例作答（部分作答也算）而采样拒答（该答却拒），或正例拒答而采样作答（该拒却答）。
+     采样作答、又有 ① / ④ 陈述的，不算比正例的拒答差（F4）；
+  2. 问点少：两边都作答，写到的可答问点比正例少。
+
+  无据陈述和问点内覆盖不出对：读下来多是标注的误差（计划第 32 节）。
 - **偏好对**：一条记录的前 n 次采样里有错的，取最重的那条当负例，一样重取先采到的。
-- **`report`**：两组各采 1 到 N 次时能出偏好对的记录比例（另报算上第 5 种的），按数据集分；出偏好对的那条采样
-  错在哪；采样和正例逐字相同的比例；正例自己带无据陈述的比例。结果在 `<labels>/pairs.<run>.json`。
-  加 `--records <dpo_sources.py 的抽样>` 时另报：把模型推向作答（采样拒答、正例作答）、文档里却没有标准答案的偏好对
-  占多少（只算查得到的 ASQA、QAMPARI；采 N 次、算上问点内覆盖）。这是 Trust-Score 会算错的方向，计划第 32 节定的
-  试点标准是超过 10% 先停下讨论。
+  两种记录不论采样怎样都不出对（`dpo_pairs.held_back`）：
+  - 正例拒答，文档里却有标准答案（F2）；
+  - 正例作答，却没有一条 ① / ④ 陈述（F3）。
+- **`report`**：
+  - 要 `--records FILE`：每条记录一行 jsonl，带 id 和 `gold_in_docs`（`dpo_sources.py` 的抽样就是）。
+    F2 用它；标注里有记录不在文件里就停下。`gold_in_docs` 是 null 的（ELI5，无从查）不用 F2。
+  - 报两组各采 1 到 N 次时能出偏好对的记录比例，按数据集分。另报出偏好对的那条采样错在哪、F2 和 F3 拦下的记录、
+    采样和正例逐字相同的比例。
+  - 另报把模型推向作答（采样拒答、正例作答）、文档里却没有标准答案的偏好对占多少（只算查得到的 ASQA、QAMPARI，
+    采 N 次）。这是 Trust-Score 会算错的方向，计划第 32 节定的试点标准是超过 10% 先停下讨论。
+  - 结果在 `<labels>/pairs.<run>.json`。
 
 **没见过的题从哪儿来**（`scripts/dpo_sources.py`，只读，CPU，几分钟）：我们的 SFT 训的是 Align 的记录，在这些记录上
 模型多半照抄目标；Trust-Align 自己 SFT 用的是另一份公开数据 `SFT_Cited_Text`（`paths.evidence.sft`），DPO 才用 Align。
@@ -787,13 +793,22 @@ python scripts/dpo_sources.py --match outputs_full outputs_extra --compare \
 `--draw N --draw-out FILE` 从没见过的题的记录里每个数据集随机抽 N 条（`--seed`，默认 0），每条一行 jsonl：
 id、数据集、问题、正例是否拒答、`gold_in_docs`。文件已存在时不重抽（抽样一旦拿去标注就不能换）。
 `--match`、`--any-split` 要和标注时一样。`atomic.label --only FILE` 只标这些记录（不管 `--per-dataset`，每条都标），
-`dpo_pairs.py report --records FILE` 读回 `gold_in_docs`。
+`dpo_pairs.py report --records FILE` 读回 `gold_in_docs`，F2 要用。
 
 ```bash
 python scripts/dpo_sources.py --match outputs_full outputs_extra --any-split --splits train \
     --draw 200 --draw-out outputs_dpo/sft_pilot_draw.jsonl --out outputs_dpo/sft_pilot_sources.json
 python -m atomic.label --source sft --per-dataset 0 --all-records --any-split --match outputs_full outputs_extra \
     --only outputs_dpo/sft_pilot_draw.jsonl --output-dir outputs_label_sft_pilot
+```
+
+`--align-records FILE` 给 Align 训练部分的每条记录写一行，格式同上（我们 SFT 的训练集和验证集都出自这一部分），
+是在 Align 记录上出偏好对时 `dpo_pairs.py report --records` 要的文件。`--match`、`--any-split` 同样要和标注时
+（`outputs_label_full`）一样。
+
+```bash
+python scripts/dpo_sources.py --match outputs_full outputs_extra --any-split \
+    --align-records outputs_dpo/align_records.jsonl --out outputs_dpo/align_records_sources.json
 ```
 
 ### 人工盲标与评分
