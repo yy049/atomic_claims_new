@@ -19,7 +19,7 @@ Outputs under <output-dir>/:
 
     python -m atomic.label --source sft --all-records --any-split --match outputs_full outputs_extra \
         --only outputs_dpo/sft_pilot_draw.jsonl --output-dir outputs_label_sft_pilot
-labels only the records an id list names (here a draw of scripts/dpo_sources.py), every one of
+labels only the records an id list names (here a draw of scripts/dpo/dpo_sources.py), every one of
 them whatever --per-dataset says.
 
     python -m atomic.label --relabel --output-dir outputs_pilot_v3
@@ -133,7 +133,7 @@ def parse_args(argv=None):
                              "--output-dir")
     parser.add_argument("--outputs", metavar="DIR",
                         help="step 16: label the answers models generated on the evaluation sets, "
-                             "DIR/<row>/<run>/<dataset>.json (scripts/trust_score.py), against the "
+                             "DIR/<row>/<run>/<dataset>.json (scripts/evaluation/trust_score.py), against the "
                              "evaluation-side runs in --from (see atomic/model_outputs.py)")
     parser.add_argument("--rows", nargs="+", metavar="ROW", help="with --outputs: the rows (models) to label")
     parser.add_argument("--run", default="t0.5-s42", help="with --outputs: the generation run (default t0.5-s42)")

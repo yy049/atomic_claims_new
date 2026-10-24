@@ -19,6 +19,40 @@
 
 两个 NLI 模型意见一致时直接采纳，不一致时交给 Qwen 裁决（`nli.policy: arbitrate`）。
 
+## 脚本目录
+
+`scripts/` 按功能分目录，命令都在仓库根目录下跑（`python scripts/<目录>/<脚本>`）：
+
+| 目录 | 内容 |
+|---|---|
+| `common/` | 被别的 shell 脚本 `source` 的公用函数：找 conda 环境（`find_env.sh`）、挑 GPU（`pick_gpus.sh`） |
+| `cluster/` | 在超算上跑第一、二阶段（`run_job.sh`、PBS 提交 `submit_pbs.sh`、`stop_vllm.sh`）和提交前的环境诊断（`check_env.py`） |
+| `inventory/` | 看数据集和数据目录里有什么（`inspect_dataset.py`、`inspect_path.py`、`inspect_prompts.py`、`dataset_stats.py`） |
+| `annotation/` | 人工盲标表和评分（`export_annotation.py`）、人工检查用的 CSV（`export_csv.py`） |
+| `train/` | 导出微调数据（`export_training.py`）、训练前核对（`check_train_env.sh`、`check_dpo_data.py`）、SFT 和 DPO 训练（`train_sft.sh`、`train_dpo.sh`、`submit_train.sh`、`run_train.sh`） |
+| `evaluation/` | 挑检查点（第 14b 步）、Trust-Score 评测（第 15 步）、下载 Trust-Align 公开模型、主表（第 17 步） |
+| `dpo/` | DPO 的偏好对（第 18 步：`dpo_sources.py`、`dpo_pairs.py`） |
+
+一个脚本用另一个脚本里的函数时写成 `from scripts.evaluation.select_checkpoint import ...`（各目录是 Python 包），
+测试也这样导入。
+
+## 对 Trust-Align 代码的依赖
+
+训练和打分直接调用 Trust-Align（TA）没改过的代码，没有复制进本仓库：这样"照 TA 的做法"才可核查。
+版本钉在 `configs/default.yaml` 的 `trust_align`。DPO 阶段做完再去掉这层依赖（2026-10-24 定）。
+
+| 用到的 | 在哪 | 谁用 | 钉住、核对 |
+|---|---|---|---|
+| `trust_align/sft_only_out.py`、`dpo.py`、`utils.py`、`training_configs/deepspeed_zero3.yaml` | 超算上的 trust-align 仓库（`TRUST_ALIGN`，默认 `/data/t_2014041/25_yy/projects/trust-align`） | `train_sft.sh`、`train_dpo.sh` 原样运行；`check_train_env.sh`、`check_dpo_data.py` 读取 | 提交 30ac614（`trust_align.commit`，SFT 的四次训练都是它）。训练前和逐 token 核对时由 `scripts/common/trust_align_pin.py` 核对：仓库不在这个提交、或用到的文件有改动就停下 |
+| `trust_eval/docs/prompts/<数据集>_refusal.json` | 同一个仓库（`trust.prompts`） | `trust_score.py generate` 构造提示词 | 同上；生成文件里另记提示词文件的 md5 |
+| `trust_eval` 包（`ResponseGenerator`、`Evaluator`、`metrics`） | `trust_eval` 环境里装的，来自 trust-rag 仓库的 9faac45 | `trust_score.py` 构造提示词、打分 | `trust_align.trust_eval`。和 30ac614 里那份比，只差几处环境设置（计划第 14b 步）。打分时报出它装在哪里，查得到所在仓库的提交就核对 |
+
+- 训练环境的包照 TA 固定的版本装（`training/requirements-trust-align.txt`：trl 0.11.1、alignment-handbook 27f7dbf 等），
+  `check_train_env.sh` 核对。
+- 照着 TA 重写、不调用它的：第 14b 步的生成（`select_checkpoint.py`，同 trust_eval 的 `batch_generate`）、主表按题重算的
+  指标（`main_table.py`，每个文件都和 trust_eval 自己的结果比，对不上就不出表）、拒答的判法（`atomic.evidence.reads_as_refusal`）。
+- TA 公开的数据（Align、`SFT_Cited_Text`、Trust-Score 的评测文件）和模型是输入，不是代码，路径在 `paths.evidence` 和 `trust.rows`。
+
 ## 单元状态
 
 每个句子（QAMPARI 为每个答案实体）是一个处理单元，状态如下：
@@ -44,20 +78,20 @@ python -m atomic.run --dataset asqa --mock --data tests/fixtures/asqa.json --out
 
 ```bash
 # 0. 检查环境：调度器、依赖、模型路径（只读，不需要 GPU）
-python scripts/check_env.py
+python scripts/cluster/check_env.py
 
 # 1. 先确认数据能被正确读取（只读，不需要 GPU）
-python scripts/inspect_dataset.py asqa /data/t_2014041/datasets/asqa_dataset
+python scripts/inventory/inspect_dataset.py asqa /data/t_2014041/datasets/asqa_dataset
 
 # 2. 小样本试跑，人工看 outputs/asqa/claims.jsonl 和 failed.jsonl
-bash scripts/run_job.sh asqa --limit 200 --set pipeline.keep_history=true
+bash scripts/cluster/run_job.sh asqa --limit 200 --set pipeline.keep_history=true
 
 # 3. 全量；中断后重新提交同一条命令即可续跑
-bash scripts/run_job.sh asqa
-bash scripts/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
+bash scripts/cluster/run_job.sh asqa
+bash scripts/cluster/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
 ```
 
-`scripts/run_job.sh` 需在装有 vllm 的环境里执行，会自动选卡和空闲端口：在显存够用的 GPU 里优先选当前空闲的（共享节点上，别人正在计算的卡会让我们的速度减半）。
+`scripts/cluster/run_job.sh` 需在装有 vllm 的环境里执行，会自动选卡和空闲端口：在显存够用的 GPU 里优先选当前空闲的（共享节点上，别人正在计算的卡会让我们的速度减半）。
 
 - 一次运行占 2 张卡：1 张跑 Qwen，1 张跑 NLI 模型。QAMPARI 不使用 NLI 模型，只占 1 张。
 - `VLLM_GPUS=4 NLI_GPUS=5`：手动指定。
@@ -68,8 +102,8 @@ bash scripts/run_job.sh eli5 --shard 0/4     # 大数据集可分片并行
 `SHARDS=N` 把数据按样本 id 分成 N 片，每片各起一套 Qwen + NLI，互不影响：
 
 ```bash
-SHARDS=2 bash scripts/submit_pbs.sh asqa --output-dir outputs_full      # 2 ×（1 + 1）= 4 张卡
-SHARDS=2 AFTER=<上一个作业号> bash scripts/submit_pbs.sh eli5 --output-dir outputs_full   # 排在它后面
+SHARDS=2 bash scripts/cluster/submit_pbs.sh asqa --output-dir outputs_full      # 2 ×（1 + 1）= 4 张卡
+SHARDS=2 AFTER=<上一个作业号> bash scripts/cluster/submit_pbs.sh eli5 --output-dir outputs_full   # 排在它后面
 ```
 
 - 每片的日志在 `logs/shard-<数据集>-<i>.log`，其中每 50 个样本打印一行进度（已处理句子数和速度）。
@@ -81,16 +115,16 @@ SHARDS=2 AFTER=<上一个作业号> bash scripts/submit_pbs.sh eli5 --output-dir
 调试时可以让 vLLM 常驻，只加载一次模型，后续每次运行直接复用：
 
 ```bash
-KEEP_VLLM=1 bash scripts/run_job.sh asqa --limit 200   # 跑完不关 vLLM，并打印所用端口
-PORT=8000   bash scripts/run_job.sh eli5 --limit 200   # 复用该端口上的 vLLM
-bash scripts/stop_vllm.sh                              # 调试结束后关闭
+KEEP_VLLM=1 bash scripts/cluster/run_job.sh asqa --limit 200   # 跑完不关 vLLM，并打印所用端口
+PORT=8000   bash scripts/cluster/run_job.sh eli5 --limit 200   # 复用该端口上的 vLLM
+bash scripts/cluster/stop_vllm.sh                              # 调试结束后关闭
 ```
 
 长任务用 PBS 批处理提交（退出登录后继续运行），参数与 `run_job.sh` 相同：
 
 ```bash
-bash scripts/submit_pbs.sh asqa --set datasets.asqa.split=dev
-QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard 0/4
+bash scripts/cluster/submit_pbs.sh asqa --set datasets.asqa.split=dev
+QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/cluster/submit_pbs.sh eli5 --shard 0/4
 ```
 
 作业输出在 `logs/job-<数据集>-<时间>.out`。同时提交多个作业时，用 `VLLM_GPUS` / `NLI_GPU` 给每个作业指定不同的卡，否则它们可能选中同一张。
@@ -144,15 +178,15 @@ QUEUE=gllgdx NODE=C3-H200 PPN=8 MEM=64GB bash scripts/submit_pbs.sh eli5 --shard
 
 ```bash
 python -m atomic.label --mock --per-dataset 5 --output-dir outputs_pilot_debug   # 本地调试需自备小数据
-bash scripts/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   # 超算，试点：每个数据集 200 题，每题取第一条记录
+bash scripts/cluster/run_job.sh label --per-dataset 200 --output-dir outputs_pilot_v3   # 超算，试点：每个数据集 200 题，每题取第一条记录
 ```
 
 全量标注（整个训练集的每一条记录）分三步，都可以中断后用同一条命令续跑：
 
 ```bash
-NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --per-dataset 0 --all-records --output-dir outputs_label_full
-AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --responses --output-dir outputs_label_full
-AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --targets --output-dir outputs_label_full
+NLI_GPU_COUNT=3 bash scripts/cluster/submit_pbs.sh label --per-dataset 0 --all-records --output-dir outputs_label_full
+AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/cluster/submit_pbs.sh label --responses --output-dir outputs_label_full
+AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/cluster/submit_pbs.sh label --targets --output-dir outputs_label_full
 ```
 
 - `--per-dataset 0` 表示不限题数；`--all-records` 表示一个问题的每条记录都标
@@ -177,10 +211,10 @@ Trust-Align 训练集里的 ELI5 题取自 `eli5_category`（2017-01 至 2021-06
 python -m atomic.run --dataset eli5 --list-only --output-dir outputs_extra \
     --data /data/t_2014041/datasets/eli5_category --questions outputs_label_full/missing_gold.jsonl
 # 2. 只拆清单里的题（--questions 可以给多个文件，评测集的 json 也可以直接给）
-bash scripts/run_job.sh eli5 --output-dir outputs_extra \
+bash scripts/cluster/run_job.sh eli5 --output-dir outputs_extra \
     --data /data/t_2014041/datasets/eli5_category --questions outputs_label_full/missing_gold.jsonl
 # 3. 标注时两个目录都读；之后照常跑 --responses 和 --targets
-bash scripts/run_job.sh label --per-dataset 0 --all-records --any-split \
+bash scripts/cluster/run_job.sh label --per-dataset 0 --all-records --any-split \
     --match outputs_full outputs_extra --output-dir outputs_label_full
 ```
 
@@ -226,7 +260,7 @@ bash scripts/run_job.sh label --per-dataset 0 --all-records --any-split \
 
 ```bash
 python -m atomic.label --forget-readings --output-dir outputs_label_full      # 原文件保留为 *.with_readings
-bash scripts/run_job.sh label --per-dataset 0 --all-records --output-dir outputs_label_full
+bash scripts/cluster/run_job.sh label --per-dataset 0 --all-records --output-dir outputs_label_full
 ```
 
 想看关掉前后的差别，就先把目录复制一份，在副本上做这两步（以及 `--responses`、`--targets`），
@@ -254,7 +288,7 @@ python -m atomic.label --relabel --output-dir outputs_pilot_v3
 （输出里 `form` 为 `list`，`sentences` 是各个条目）。
 
 ```bash
-bash scripts/run_job.sh label --responses --output-dir outputs_pilot_v3   # 需要先有该目录的 labels.jsonl
+bash scripts/cluster/run_job.sh label --responses --output-dir outputs_pilot_v3   # 需要先有该目录的 labels.jsonl
 ```
 
 输出 `responses.jsonl`（每题一行，`chosen` / `rejected` 各自的句子、带标签的陈述、覆盖度；
@@ -266,7 +300,7 @@ bash scripts/run_job.sh label --responses --output-dir outputs_pilot_v3   # 需�
 两侧都标完以后，由带标签的陈述写出每条记录的目标回答（微调用）：
 
 ```bash
-bash scripts/run_job.sh label --targets --output-dir outputs_label_full
+bash scripts/cluster/run_job.sh label --targets --output-dir outputs_label_full
 python -m atomic.label --targets --render --output-dir outputs_label_full   # 只改了固定写法时：重新生成文本，不跑模型
 ```
 
@@ -350,13 +384,13 @@ python -m atomic.label --targets --render --output-dir outputs_label_full   # �
 
 ```bash
 # 在已有的运行上补看，结果写到新目录（只用 Qwen，不用 NLI 的卡）
-NLI_GPU_COUNT=0 bash scripts/run_job.sh label --second-look --from outputs_label_full \
+NLI_GPU_COUNT=0 bash scripts/cluster/run_job.sh label --second-look --from outputs_label_full \
     --output-dir outputs_label_full_v2
 # 只补看某几张标注表用到的记录（标注目录里的 key 文件、jsonl，或每行一个 id 的文本）
-NLI_GPU_COUNT=0 bash scripts/run_job.sh label --second-look --from outputs_label_full \
+NLI_GPU_COUNT=0 bash scripts/cluster/run_job.sh label --second-look --from outputs_label_full \
     --only annotation_ids/second_look.txt --output-dir outputs_second_task6
 # 目标回答：没变的记录已经原样复制过去，这一步只重写变了的
-bash scripts/run_job.sh label --targets --output-dir outputs_label_full_v2
+bash scripts/cluster/run_job.sh label --targets --output-dir outputs_label_full_v2
 ```
 
 - 新目录里的 `labels.jsonl` / `responses.jsonl`：补看过的陈述记下两次的结果（`first_look`、`second_look`，
@@ -375,7 +409,7 @@ bash scripts/run_job.sh label --targets --output-dir outputs_label_full_v2
 把写好目标回答的记录导出成 Trust-Align 训练脚本能直接读的格式（不用模型，几分钟）：
 
 ```bash
-python scripts/export_training.py outputs_label_full --out-dir outputs_train
+python scripts/train/export_training.py outputs_label_full --out-dir outputs_train
 ```
 
 每个版本（`export.rules`，默认四个）一个目录，里面 SFT 和 DPO 两种格式各有 `train` / `test`：
@@ -422,17 +456,17 @@ python scripts/export_training.py outputs_label_full --out-dir outputs_train
 它的最低点在第 20 步，还在预热阶段。
 
 ```bash
-SMOKE=1 bash scripts/submit_train.sh evidence     # 先跑 4 步（见下），通过了再提交正式的
-bash scripts/submit_train.sh evidence     # 我们的目标回答
-bash scripts/submit_train.sh align        # 对照组：同一批记录、同一划分，正例是数据集原来的
-bash scripts/run_train.sh evidence align  # 不经过 PBS：在 GPU 节点的 shell 里后台跑，两个版本各用各的卡
-bash scripts/train_sft.sh evidence        # 不经过 PBS，在当前终端前台跑（要先激活环境）
+SMOKE=1 bash scripts/train/submit_train.sh evidence     # 先跑 4 步（见下），通过了再提交正式的
+bash scripts/train/submit_train.sh evidence     # 我们的目标回答
+bash scripts/train/submit_train.sh align        # 对照组：同一批记录、同一划分，正例是数据集原来的
+bash scripts/train/run_train.sh evidence align  # 不经过 PBS：在 GPU 节点的 shell 里后台跑，两个版本各用各的卡
+bash scripts/train/train_sft.sh evidence        # 不经过 PBS，在当前终端前台跑（要先激活环境）
 ```
 
 `run_train.sh` 适合登录节点卡、或不想排队的时候，在 C3-H200 的 shell 里直接用：
 - 不用激活环境，像 PBS 作业一样按 `CONDA_ENV` / `ENV_BIN` 找；
 - 每个版本在后台单独开一个会话跑，退出登录也不会停，输出写到 `logs/train-<版本>-<时间>.out`；
-- 不指定 `TRAIN_GPUS` 时，一次挑够"版本数 × `GPU_COUNT`"张空闲显存最多的卡分给各版本，所以同时跑不会挑到同一组卡。手动指定时按版本顺序给，比如 `TRAIN_GPUS=4,5,6,7 bash scripts/run_train.sh evidence align`，evidence 用 4、5，align 用 6、7；
+- 不指定 `TRAIN_GPUS` 时，一次挑够"版本数 × `GPU_COUNT`"张空闲显存最多的卡分给各版本，所以同时跑不会挑到同一组卡。手动指定时按版本顺序给，比如 `TRAIN_GPUS=4,5,6,7 bash scripts/train/run_train.sh evidence align`，evidence 用 4、5，align 用 6、7；
 - 开跑前的检查（数据、选卡、torch 能否看到卡、输出目录）要等半分钟左右，它会等这些检查做完：没通过就把报错打印出来，通过了就打印开跑的信息，并给出 `tail -f` 和停止的命令（`kill -- -<pid>`，连 accelerate 和它的子进程一起停）；
 - PBS 不知道这些进程，可能把别的作业排到同样的卡上。
 
@@ -448,10 +482,10 @@ bash scripts/train_sft.sh evidence        # 不经过 PBS，在当前终端前�
   都是约 16 GB 的 bf16 权重，冒烟运行留下约 50 GB，正式训练每个版本约 350 GB（第 20、40……400 步和第 408 步共 21 个检查点，加最后的模型）。
   训练结束时打印各检查点的验证集困惑度和留下的检查点个数。
 - `SEED=43`：同一个版本换一个训练 seed（数据顺序）再训一次，估训练本身的噪声，写到 `outputs_models/sft-<版本>-seed43/`，
-  日志名也带 `-seed43`；不设或设 42 时和原来一样（Trust-Align 的 seed）。比如 `SEED=43 bash scripts/run_train.sh evidence align`。
-  挑检查点时版本名写 `evidence-seed43`，用的是 `evidence` 的验证集：`python scripts/select_checkpoint.py generate evidence-seed43`。
+  日志名也带 `-seed43`；不设或设 42 时和原来一样（Trust-Align 的 seed）。比如 `SEED=43 bash scripts/train/run_train.sh evidence align`。
+  挑检查点时版本名写 `evidence-seed43`，用的是 `evidence` 的验证集：`python scripts/evaluation/select_checkpoint.py generate evidence-seed43`。
 - 用 conda 环境 `CONDA_ENV`（默认 `trust_align`，装法见下）跑，与提交时激活的是哪个环境无关；
-  也可以用 `ENV_BIN=/path/to/env/bin` 指定。作业到了 GPU 节点上才找这个环境（`scripts/find_env.sh`：
+  也可以用 `ENV_BIN=/path/to/env/bin` 指定。作业到了 GPU 节点上才找这个环境（`scripts/common/find_env.sh`：
   `conda env list`，再 `~/.conda/envs/`），找不到就停下：提交作业的 gatk1 上看不到 C3-H200 上的环境，
   提交时找不到只提示一句。
 - 环境变量：`TRUST_ALIGN`（默认 `/data/t_2014041/25_yy/projects/trust-align`）、`MODEL`（默认
@@ -482,12 +516,12 @@ pip install --no-deps $AH
 pip install --no-deps flash_attn-2.6.3+cu123torch2.4cxx11abiFALSE-cp310-cp310-linux_x86_64.whl
 #   wheel 在 https://github.com/Dao-AILab/flash-attention/releases/tag/v2.6.3；不用 wheel 就要现场编译（要 nvcc）
 
-bash scripts/check_train_env.sh                     # 在 C3-H200 的 shell 里检查（gatk1 上看不到这个环境）
-echo "cd $PWD && bash scripts/check_train_env.sh --gpu" | \
+bash scripts/train/check_train_env.sh                     # 在 C3-H200 的 shell 里检查（gatk1 上看不到这个环境）
+echo "cd $PWD && bash scripts/train/check_train_env.sh --gpu" | \
     qsub -N check-env -q gllgdx -l nodes=C3-H200:ppn=4 -l walltime=00:30:00 -j oe -o $PWD/logs/check-env.out
 ```
 
-- `scripts/check_train_env.sh` 在长作业之前查出会让训练停下或训偏的问题：Python 版本；各包与 Trust-Align
+- `scripts/train/check_train_env.sh` 在长作业之前查出会让训练停下或训偏的问题：Python 版本；各包与 Trust-Align
   固定的版本是否一致（训练相关的包不一致算问题，其余只提示），有没有从环境外（用户目录）加载的包；
   alignment-handbook 的提交；`sft_only_out.py` 和它的 `utils.py` 的全部导入；`training/sft.yaml` 能否被这一版的
   参数类解析；模型目录和分词器；导出的数据能否用这个环境的 datasets 读出，我们的版本是否按丙导出；
@@ -508,9 +542,9 @@ echo "cd $PWD && bash scripts/check_train_env.sh --gpu" | \
 （规则 2026-10-17 定，见计划文档第 25 节）。在 C3-H200 的 shell 里：
 
 ```bash
-bash scripts/run_select.sh evidence align                   # 后台跑，一个版本一张卡
+bash scripts/evaluation/run_select.sh evidence align                   # 后台跑，一个版本一张卡
 conda activate trust_eval
-python scripts/select_checkpoint.py score evidence align    # 生成完以后挑；没跑完时先算已有的检查点
+python scripts/evaluation/select_checkpoint.py score evidence align    # 生成完以后挑；没跑完时先算已有的检查点
 ```
 
 - **生成**（`select_checkpoint.py generate`，由 `run_select.sh` 在后台调用）：
@@ -549,7 +583,7 @@ python scripts/select_checkpoint.py score evidence align    # 生成完以后挑
 
 ```bash
 conda activate trust_eval      # 有 huggingface_hub 就行，trust_align 环境也可以
-python scripts/download_model.py declare-lab/trustalign_llama3_8b \
+python scripts/evaluation/download_model.py declare-lab/trustalign_llama3_8b \
     /data/t_2014041/models/trustalign_llama3_8b --revision 44cdf0daafc255499efa337b7fb16d1662a8b243
 # 连不上 huggingface.co：命令前加 HF_ENDPOINT=https://hf-mirror.com
 # 中途断了：同一条命令加 --resume 再跑，下完的文件跳过
@@ -570,20 +604,20 @@ python scripts/download_model.py declare-lab/trustalign_llama3_8b \
 # 0. 试跑：每个评测集只跑前 20 条，写到另一个目录，生成、打分、汇总整条走一遍（前台，一张卡）
 conda activate trust_eval
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<一张空闲卡>
-python scripts/trust_score.py generate base evidence trustalign --seeds 42 --limit 20 --out-dir outputs_trust_smoke
-python scripts/trust_score.py score base evidence trustalign --out-dir outputs_trust_smoke
-python scripts/trust_score.py report --out-dir outputs_trust_smoke
+python scripts/evaluation/trust_score.py generate base evidence trustalign --seeds 42 --limit 20 --out-dir outputs_trust_smoke
+python scripts/evaluation/trust_score.py score base evidence trustalign --out-dir outputs_trust_smoke
+python scripts/evaluation/trust_score.py report --out-dir outputs_trust_smoke
 # 1. 生成：每行一张卡，后台跑；每行跑 trust.seeds 的 3 个生成 seed
-bash scripts/run_trust_score.sh generate base align evidence trustalign align-seed43 evidence-seed43
-TEMPERATURE=0.1 SEEDS=42 bash scripts/run_trust_score.sh generate trustalign evidence align
-bash scripts/run_trust_score.sh generate evidence-plain evidence-shuffled evidence-shuffled-408   # 两个消融，训完、挑好检查点以后
-bash scripts/run_trust_score.sh generate evidence-plain-seed43                                    # plain 的第二次训练
+bash scripts/evaluation/run_trust_score.sh generate base align evidence trustalign align-seed43 evidence-seed43
+TEMPERATURE=0.1 SEEDS=42 bash scripts/evaluation/run_trust_score.sh generate trustalign evidence align
+bash scripts/evaluation/run_trust_score.sh generate evidence-plain evidence-shuffled evidence-shuffled-408   # 两个消融，训完、挑好检查点以后
+bash scripts/evaluation/run_trust_score.sh generate evidence-plain-seed43                                    # plain 的第二次训练
 # 2. 打分：同样每行一张卡；这一行生成完、还没打分的文件都打，原样和去掉固定写法各一次
-bash scripts/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
-bash scripts/run_trust_score.sh score evidence-plain evidence-shuffled evidence-shuffled-408
-bash scripts/run_trust_score.sh score evidence-plain-seed43
+bash scripts/evaluation/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
+bash scripts/evaluation/run_trust_score.sh score evidence-plain evidence-shuffled evidence-shuffled-408
+bash scripts/evaluation/run_trust_score.sh score evidence-plain-seed43
 # 3. 汇总：只读结果文件，同步回来以后本地也能跑
-python scripts/trust_score.py report
+python scripts/evaluation/trust_score.py report
 ```
 
 - **行**（`configs/default.yaml` 的 `trust.rows`）：每行一个模型和它的示例数（trust_eval 的 shot）。
@@ -631,12 +665,12 @@ Trust-Score 的四个评测文件也按训练侧的做法过三关，得到每�
 ```bash
 TS=/data/t_2014041/datasets/Trust-Score
 # 1. 第一阶段：拆评测文件里的陈述（读出来的样本带 split=eval、source=trust_score）
-bash scripts/submit_pbs.sh eli5 --data $TS/eli5_eval_top100_calibrated.json --output-dir outputs_eval \
+bash scripts/cluster/submit_pbs.sh eli5 --data $TS/eli5_eval_top100_calibrated.json --output-dir outputs_eval \
     --set datasets.eli5.allow_non_content=false
-AFTER=<上一步的作业号> bash scripts/submit_pbs.sh expertqa --data $TS/expertqa_eval_top100_calibrated.json \
+AFTER=<上一步的作业号> bash scripts/cluster/submit_pbs.sh expertqa --data $TS/expertqa_eval_top100_calibrated.json \
     --output-dir outputs_eval
 # 2. 第二阶段：四个评测集，每题前 5 篇文档
-AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label --eval --per-dataset 0 \
+AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/cluster/submit_pbs.sh label --eval --per-dataset 0 \
     --match outputs_full outputs_eval --output-dir outputs_label_eval
 ```
 
@@ -657,10 +691,10 @@ AFTER=<上一步的作业号> NLI_GPU_COUNT=3 bash scripts/submit_pbs.sh label -
 
 ```bash
 # 1. 补标：评测侧 61 题的陈述超过 40 条，后面的没标；只标这些，沿用原来的问点和前 40 条的标签
-bash scripts/run_job.sh label --top-up --eval --from outputs_label_eval \
+bash scripts/cluster/run_job.sh label --top-up --eval --from outputs_label_eval \
     --match outputs_full outputs_eval --output-dir outputs_label_eval_full61
 # 2. 给模型回答贴标签；--limit 20 每个评测集只做前 20 条（试跑）。全量时 NLI 是瓶颈之一，可加 NLI_GPU_COUNT=2
-bash scripts/run_job.sh label --outputs outputs_trust --run t0.5-s42 \
+bash scripts/cluster/run_job.sh label --outputs outputs_trust --run t0.5-s42 \
     --rows align align-seed43 evidence evidence-seed43 trustalign evidence-plain \
     --from outputs_label_eval outputs_label_eval_full61 --output-dir outputs_label_models
 # 3. 汇总（不用模型）
@@ -700,9 +734,9 @@ python -m atomic.label --outputs outputs_trust --report --output-dir outputs_lab
 
 ```bash
 # 超算上（trust_eval 环境，有 nltk）
-python scripts/main_table.py --trust outputs_trust --models outputs_label_models --out-dir outputs_table
+python scripts/evaluation/main_table.py --trust outputs_trust --models outputs_label_models --out-dir outputs_table
 # 本地：同步回来的结果分在几个目录里，后面的目录替换前面的同一行
-python scripts/main_table.py --trust outputs_stage3/outputs_trust outputs_stage3/ablation_20261021/outputs_trust \
+python scripts/evaluation/main_table.py --trust outputs_stage3/outputs_trust outputs_stage3/ablation_20261021/outputs_trust \
     outputs_stage3/plainseed43_20261021/outputs_trust --models outputs_stage3/outputs_label_models
 ```
 
@@ -731,19 +765,19 @@ python scripts/main_table.py --trust outputs_stage3/outputs_trust outputs_stage3
 
 ```bash
 # 1. 采样（GPU 节点，trust_eval 环境）：每条记录温度 1.0 采 4 次
-python scripts/select_checkpoint.py one outputs_models/sft-evidence/checkpoint-408 \
+python scripts/evaluation/select_checkpoint.py one outputs_models/sft-evidence/checkpoint-408 \
     outputs_diag/evidence-train800-input.jsonl outputs_dpo/samples/evidence-train800 \
     --samples 4 --set select.temperature=1.0
 # 2. 写成第 16 步读的生成文件：<行>-target（正例）、<行>-k1 … <行>-k4（第 k 次采样）
-python scripts/dpo_pairs.py prepare outputs_dpo/samples/evidence-train800.jsonl \
+python scripts/dpo/dpo_pairs.py prepare outputs_dpo/samples/evidence-train800.jsonl \
     outputs_diag/evidence-train800-input.jsonl --row evidence --run train800 --out-dir outputs_dpo/outputs
 # 3. 第 16 步，对着训练侧的标注（两组放进同一条命令，相同的文字只标一次）
-NLI_GPU_COUNT=2 bash scripts/submit_pbs.sh label --outputs outputs_dpo/outputs --run train800 \
+NLI_GPU_COUNT=2 bash scripts/cluster/submit_pbs.sh label --outputs outputs_dpo/outputs --run train800 \
     --rows evidence-target evidence-k1 evidence-k2 evidence-k3 evidence-k4 \
            align-target align-k1 align-k2 align-k3 align-k4 \
     --from outputs_label_full --output-dir outputs_dpo/labels
 # 4. 报告（哪里都能跑；FILE 是每条记录的 gold_in_docs，见下面的 report）
-python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence align --run train800 --records FILE
+python scripts/dpo/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence align --run train800 --records FILE
 ```
 
 - **采样**（`select_checkpoint.py one --samples N`）：vLLM 的 `n`，其余照第 14b 步；每行的 `output` 是第一次，
@@ -773,7 +807,7 @@ python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence a
 - **`export`**：一个起点（`prepare` 的 `--row`）导出一次，写到 `<out-dir>/<起点>/`，挑对和 `report` 用同一套规则。
 
   ```bash
-  python scripts/dpo_pairs.py export --row evidence-s42 \
+  python scripts/dpo/dpo_pairs.py export --row evidence-s42 \
       --train aligntrain=outputs_train/evidence/sft/train.jsonl sftfull=outputs_train_sft_full/evidence/sft/train.jsonl \
       --test alignvalid=outputs_train/evidence/sft/test.jsonl \
       --records outputs_dpo/align_records.jsonl outputs_dpo/sft_full_draw.jsonl --out-dir outputs_dpo/data
@@ -789,13 +823,13 @@ python scripts/dpo_pairs.py report --labels outputs_dpo/labels --rows evidence a
   - 停下的情况：一个 run 第 16 步各行的记录对不上（作业有错没补完）；记录不在 SFT 导出或 `gold_in_docs` 文件里；
     SFT 导出里的目标回答和第 16 步标的正例不一样；目录已存在而没加 `--force`。
 
-**没见过的题从哪儿来**（`scripts/dpo_sources.py`，只读，CPU，几分钟）：我们的 SFT 训的是 Align 的记录，在这些记录上
+**没见过的题从哪儿来**（`scripts/dpo/dpo_sources.py`，只读，CPU，几分钟）：我们的 SFT 训的是 Align 的记录，在这些记录上
 模型多半照抄目标；Trust-Align 自己 SFT 用的是另一份公开数据 `SFT_Cited_Text`（`paths.evidence.sft`），DPO 才用 Align。
 脚本照第二阶段选记录的规则（`select_items`：每条记录、去掉评测题、第一阶段有陈述的题）取 `SFT_Cited_Text`，按题分成
 我们训练过的、在验证集里的、没见过的三种，按数据集报题数、记录数和正例是拒答的记录数。
 
 ```bash
-python scripts/dpo_sources.py --match outputs_full outputs_extra --out outputs_dpo/sources.json
+python scripts/dpo/dpo_sources.py --match outputs_full outputs_extra --out outputs_dpo/sources.json
 ```
 
 `SFT_Cited_Text` 只有提示词和一个正例（`messages`），没有负例；DPO 从它只取提示词（我们的模型来答，答错的当负例）和
@@ -806,7 +840,7 @@ Align 记录逐数据集对比：提示词版式（模型看到的用户消息�
 写成文本：没见过的题每个数据集作答、拒答各 4 条，Align 各 2 条。
 
 ```bash
-python scripts/dpo_sources.py --match outputs_full outputs_extra --compare \
+python scripts/dpo/dpo_sources.py --match outputs_full outputs_extra --compare \
     --examples outputs_dpo/source_examples.txt --out outputs_dpo/sources_compare.json
 ```
 
@@ -816,7 +850,7 @@ id、数据集、问题、正例是否拒答、`gold_in_docs`。文件已存在�
 `dpo_pairs.py report --records FILE` 读回 `gold_in_docs`，F2 要用。
 
 ```bash
-python scripts/dpo_sources.py --match outputs_full outputs_extra --any-split --splits train \
+python scripts/dpo/dpo_sources.py --match outputs_full outputs_extra --any-split --splits train \
     --draw 200 --draw-out outputs_dpo/sft_pilot_draw.jsonl --out outputs_dpo/sft_pilot_sources.json
 python -m atomic.label --source sft --per-dataset 0 --all-records --any-split --match outputs_full outputs_extra \
     --only outputs_dpo/sft_pilot_draw.jsonl --output-dir outputs_label_sft_pilot
@@ -827,7 +861,7 @@ python -m atomic.label --source sft --per-dataset 0 --all-records --any-split --
 （`outputs_label_full`）一样。
 
 ```bash
-python scripts/dpo_sources.py --match outputs_full outputs_extra --any-split \
+python scripts/dpo/dpo_sources.py --match outputs_full outputs_extra --any-split \
     --align-records outputs_dpo/align_records.jsonl --out outputs_dpo/align_records_sources.json
 ```
 
@@ -841,11 +875,11 @@ python scripts/dpo_sources.py --match outputs_full outputs_extra --any-split \
 
 ```bash
 # trust_align 环境：导出（save_to_disk 的格式随 datasets 版本变，在训练的环境里导出），再逐 token 核对
-python scripts/dpo_pairs.py export --row evidence-s42 --train ... --test ... --records ...   # 见上一节
-python scripts/check_dpo_data.py evidence-s42 evidence-s43 align-s42 align-s43
-TASK=dpo SMOKE=1 bash scripts/submit_train.sh evidence-s42    # 先跑 4 步
-TASK=dpo bash scripts/submit_train.sh evidence-s42            # 正式的；或在 GPU 节点上：
-TASK=dpo bash scripts/run_train.sh evidence-s42 align-s42     # 不经过 PBS，各用各的卡
+python scripts/dpo/dpo_pairs.py export --row evidence-s42 --train ... --test ... --records ...   # 见上一节
+python scripts/train/check_dpo_data.py evidence-s42 evidence-s43 align-s42 align-s43
+TASK=dpo SMOKE=1 bash scripts/train/submit_train.sh evidence-s42    # 先跑 4 步
+TASK=dpo bash scripts/train/submit_train.sh evidence-s42            # 正式的；或在 GPU 节点上：
+TASK=dpo bash scripts/train/run_train.sh evidence-s42 align-s42     # 不经过 PBS，各用各的卡
 ```
 
 - **`check_dpo_data.py`**（不用 GPU）：按 `dpo.py` 的做法读数据、设分词器（pad；路径含 `llama-3` 时才换的模板），
@@ -868,9 +902,9 @@ TASK=dpo bash scripts/run_train.sh evidence-s42 align-s42     # 不经过 PBS，
 各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。
 
 ```bash
-python scripts/export_annotation.py outputs_pilot_v3 --out-dir annotation/pilot_v3   # 导出
-python scripts/export_annotation.py --score annotation/pilot_v3                      # 标完后评分
-python scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v4   # 用同一份标注评新一版
+python scripts/annotation/export_annotation.py outputs_pilot_v3 --out-dir annotation/pilot_v3   # 导出
+python scripts/annotation/export_annotation.py --score annotation/pilot_v3                      # 标完后评分
+python scripts/annotation/export_annotation.py --score annotation/pilot_v3 --run outputs_pilot_v4   # 用同一份标注评新一版
 ```
 
 带 `--run` 评另一次运行时，每条陈述仍按抽样时所在的层（原来那次运行的标签和来源）加权，
@@ -879,8 +913,8 @@ python scripts/export_annotation.py --score annotation/pilot_v3 --run outputs_pi
 按同名对象拆分的问点另有一张表，一题一行，用来判断拆得对不对：
 
 ```bash
-python scripts/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5   # 导出 readings.csv
-python scripts/export_annotation.py --score annotation/readings_v5                                 # 标完后统计
+python scripts/annotation/export_annotation.py outputs_pilot_v5 --readings --out-dir annotation/readings_v5   # 导出 readings.csv
+python scripts/annotation/export_annotation.py --score annotation/readings_v5                                 # 标完后统计
 ```
 
 `拆分判断` 一列填：`合理`（这几个对象确实是同一个名称指的不同东西，问题对每一个都问得通）、
@@ -902,9 +936,9 @@ python scripts/export_annotation.py --score annotation/readings_v5              
 第二轮（标注任务二）从全量里抽，加上回答侧的陈述，并留一部分给第二个人重标：
 
 ```bash
-python scripts/export_annotation.py outputs_label_full --responses --per-dataset 150 --second 100 \
+python scripts/annotation/export_annotation.py outputs_label_full --responses --per-dataset 150 --second 100 \
     --avoid outputs_pilot_v5 outputs_label_smoke --out-dir annotation/claims_full
-python scripts/export_annotation.py --score annotation/claims_full
+python scripts/annotation/export_annotation.py --score annotation/claims_full
 ```
 
 - `--responses`：数据集正负例回答的陈述（`responses.jsonl`）也参与抽样。每个标签分成标准答案侧和回答侧
@@ -918,9 +952,9 @@ python scripts/export_annotation.py --score annotation/claims_full
 标注任务四（把数据集的正例和我们的目标回答并排比较，并补抽两类记录判断文档能不能回答）：
 
 ```bash
-python scripts/export_annotation.py outputs_label_full --compare annotation/records_full \
+python scripts/annotation/export_annotation.py outputs_label_full --compare annotation/records_full \
     --avoid outputs_pilot_v5 outputs_label_smoke annotation/claims_full --out-dir annotation/compare_full
-python scripts/export_annotation.py --score annotation/compare_full
+python scripts/annotation/export_annotation.py --score annotation/compare_full
 ```
 
 - 一条记录一行：问题、文档，最右边是回答 A、B（一个是数据集的正例，一个是我们的目标回答，顺序随机；
@@ -936,8 +970,8 @@ python scripts/export_annotation.py --score annotation/compare_full
 标注任务五（评测题的可回答性，第 13c 步）：
 
 ```bash
-python scripts/export_annotation.py outputs_label_eval --eval --second 23 --out-dir annotation/eval_records
-python scripts/export_annotation.py --score annotation/eval_records
+python scripts/annotation/export_annotation.py outputs_label_eval --eval --second 23 --out-dir annotation/eval_records
+python scripts/annotation/export_annotation.py --score annotation/eval_records
 ```
 
 - **表格**：一题一行，只有问题和文档。标注者判"文档能否回答"，标准和任务三相同。
@@ -958,11 +992,11 @@ python scripts/export_annotation.py --score annotation/eval_records
 标注任务六（回答关第二眼的开发集）：
 
 ```bash
-python scripts/export_annotation.py outputs_label_full --second-look --per-question 2 \
+python scripts/annotation/export_annotation.py outputs_label_full --second-look --per-question 2 \
     --avoid outputs_pilot_v5 outputs_label_smoke annotation/claims_full annotation/records_full \
     annotation/compare_full --out-dir annotation/second_look
-python scripts/export_annotation.py --score annotation/second_look                                # 人工判"回答"的比例
-python scripts/export_annotation.py --score annotation/second_look --run outputs_second_task6     # 第二眼对不对
+python scripts/annotation/export_annotation.py --score annotation/second_look                                # 人工判"回答"的比例
+python scripts/annotation/export_annotation.py --score annotation/second_look --run outputs_second_task6     # 第二眼对不对
 ```
 
 - 一条陈述一行：问题、陈述、文档。只抽标 ② 的陈述（文档支持、回答关判没回答），ASQA、ELI5 各 `--per-dataset`
@@ -975,14 +1009,14 @@ python scripts/export_annotation.py --score annotation/second_look --run outputs
 标注（`--from`，后面的替换前面的同 id 记录）；任务八避开任务七的题：
 
 ```bash
-python scripts/export_annotation.py outputs_label_models --models \
+python scripts/annotation/export_annotation.py outputs_label_models --models \
     --from outputs_label_eval outputs_label_eval_full61 --avoid annotation/eval_records \
     --second 40 --out-dir annotation/models_compare
-python scripts/export_annotation.py outputs_label_models --marks \
+python scripts/annotation/export_annotation.py outputs_label_models --marks \
     --from outputs_label_eval outputs_label_eval_full61 \
     --avoid annotation/eval_records annotation/models_compare --second 50 --out-dir annotation/marks_check
-python scripts/export_annotation.py --score annotation/models_compare
-python scripts/export_annotation.py --score annotation/marks_check
+python scripts/annotation/export_annotation.py --score annotation/models_compare
+python scripts/annotation/export_annotation.py --score annotation/marks_check
 ```
 
 - **任务七**（`models.csv`）：evidence 和 align 对同一道题的回答作 A / B，顺序随机，两边各作 A 一半；evidence 的
@@ -1003,9 +1037,9 @@ python scripts/export_annotation.py --score annotation/marks_check
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 
 ```bash
-python scripts/export_annotation.py outputs_label_full --records \
+python scripts/annotation/export_annotation.py outputs_label_full --records \
     --avoid outputs_pilot_v5 outputs_label_smoke annotation/claims_full --out-dir annotation/records_full
-python scripts/export_annotation.py --score annotation/records_full
+python scripts/annotation/export_annotation.py --score annotation/records_full
 ```
 
 - 一条记录一行：问题、文档，最右边是 `--targets` 写的目标回答。按"数据集答 / 拒"×"按证据答 / 拒"分格抽，
@@ -1020,9 +1054,9 @@ python scripts/export_annotation.py --score annotation/records_full
 ## 导出表格供人工检查
 
 ```bash
-python scripts/export_csv.py outputs_full/asqa              # 全量表 + 200 行抽样表
-python scripts/export_csv.py outputs_full/asqa --sample 300 --seed 1
-python scripts/export_csv.py outputs_full/eli5 --sample-only    # 只要抽样表（ELI5 的全量表有几百 MB）
+python scripts/annotation/export_csv.py outputs_full/asqa              # 全量表 + 200 行抽样表
+python scripts/annotation/export_csv.py outputs_full/asqa --sample 300 --seed 1
+python scripts/annotation/export_csv.py outputs_full/eli5 --sample-only    # 只要抽样表（ELI5 的全量表有几百 MB）
 ```
 
 在结果目录下生成两个 CSV（带 BOM 的 UTF-8，Excel / WPS 可直接打开）：
@@ -1037,8 +1071,8 @@ python scripts/export_csv.py outputs_full/eli5 --sample-only    # 只要抽样�
 ## 数据集构成统计
 
 ```bash
-python scripts/dataset_stats.py eli5                          # 按 split × 子版块统计样本数、句子数、疑似非回答比例
-python scripts/dataset_stats.py eli5 --outputs outputs/eli5   # 另外按子版块统计一次已完成运行的各状态占比
+python scripts/inventory/dataset_stats.py eli5                          # 按 split × 子版块统计样本数、句子数、疑似非回答比例
+python scripts/inventory/dataset_stats.py eli5 --outputs outputs/eli5   # 另外按子版块统计一次已完成运行的各状态占比
 ```
 
 只读、不需要 GPU。同时会报告在多个 split 中重复出现的样本 id。

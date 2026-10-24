@@ -114,23 +114,29 @@ targets:                          # 阶段 4：由带标签的陈述写三档目
   gap_sentence: "No answer was found in the search results for: {point}"   # 每个没有答案的问点一句
   refusal: "I apologize, but I couldn't find an answer to your question in the search results."
 
-export:                           # 微调数据（scripts/export_training.py）
+trust_align:                      # 直接调用、没有复制进本仓库的 Trust-Align 代码（README"对 Trust-Align 代码的依赖"）；DPO 做完再去掉这层依赖（10-24 定）
+  commit: 30ac614ad32d290a340ef08f06558538772c7d1d   # 超算上 trust-align 仓库钉住的提交（SFT 的四次训练都是它）：训练和逐 token 核对用到的
+                                  # 脚本和 DeepSpeed 配置、第 15 步的提示词文件，都要是这个提交里的原样，否则停下（scripts/common/trust_align_pin.py）
+  trust_eval: 9faac45             # trust_eval 环境里装的 trust_eval 来自 trust-rag 仓库的这个提交（第 14b 步核对过：和上面那份只差几处环境设置）；
+                                  # 打分时查得到它所在仓库的提交就核对，查不到只记下位置
+
+export:                           # 微调数据（scripts/train/export_training.py）
   rules: [evidence, certain, follow, align]   # 每条记录的正例：evidence / certain / follow 是 targets.when_dataset_refuses
                                               # 取该值时的目标回答；align = 数据集原来的正例（对照组）
   test_fraction: 0.05             # 按问题留作验证集的比例（同一问题的所有记录在同一边；各版本用同一个划分）
   shuffle_seed: 42                # 消融 evidence-shuffled 打乱标记用的随机种子（--rules evidence-plain evidence-shuffled 时导出）
 
-dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo_pairs.py export）
+dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo/dpo_pairs.py export）
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）
   answer_tail: "<|eot_id|>"       # 结尾：起点检查点的分词器 eos 是它时，trl 不再另加 eos（训练前核对）
-  starts:                         # 起点（scripts/train_dpo.sh <起点>）：第 14b 步给每次 SFT 选的检查点（相对仓库根目录）；
+  starts:                         # 起点（scripts/train/train_dpo.sh <起点>）：第 14b 步给每次 SFT 选的检查点（相对仓库根目录）；
                                   # DPO 的 seed 跟起点走，管数据顺序（10-24 定）
     evidence-s42: {model: outputs_models/sft-evidence/checkpoint-408, seed: 42}
     evidence-s43: {model: outputs_models/sft-evidence-seed43/checkpoint-400, seed: 43}
     align-s42: {model: outputs_models/sft-align/checkpoint-408, seed: 42}
     align-s43: {model: outputs_models/sft-align-seed43/checkpoint-408, seed: 43}
 
-select:                           # 第 14b 步：在验证集上生成，按三档行为挑检查点（scripts/select_checkpoint.py）
+select:                           # 第 14b 步：在验证集上生成，按三档行为挑检查点（scripts/evaluation/select_checkpoint.py）
   temperature: 0.5                # 解码与 Trust-Score 评测相同（trust_eval 的默认值）
   top_p: 0.95
   max_new_tokens: 300
@@ -142,7 +148,7 @@ select:                           # 第 14b 步：在验证集上生成，按三
   smooth_window: 1                # 每个检查点的分数和前后各这么多个检查点一起平均，再挑最高的
   earliest_step: 100              # 选出来的检查点早于这一步时，先拿来讨论，不直接用
 
-trust:                            # 第 15 步：在 Trust-Score 的四个评测集上生成、打分（scripts/trust_score.py）
+trust:                            # 第 15 步：在 Trust-Score 的四个评测集上生成、打分（scripts/evaluation/trust_score.py）
   datasets: [asqa, qampari, eli5, expertqa]   # 评测文件是 paths.evidence.trust_score 下的 <数据集>_eval_top100_calibrated.json
   prompts: /data/t_2014041/25_yy/projects/trust-align/trust_eval/docs/prompts   # trust_eval 自带的提示词文件 <数据集>_refusal.json
   ndoc: 5                         # 每题前 5 篇文档（trust_eval 的 ndoc）
@@ -157,7 +163,7 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     base: {model: /data/t_2014041/models/Meta-Llama-3-8B-Instruct, shot: 2}   # 不训练的底座，照 Trust-Score 对未训练模型的做法给 2 个示例（10-18 定）
     align: {model: outputs_models/sft-align/checkpoint-408, shot: 0}
     evidence: {model: outputs_models/sft-evidence/checkpoint-408, shot: 0}
-    trustalign: {model: /data/t_2014041/models/trustalign_llama3_8b, shot: 0}  # Trust-Align 公开的模型（scripts/download_model.py）
+    trustalign: {model: /data/t_2014041/models/trustalign_llama3_8b, shot: 0}  # Trust-Align 公开的模型（scripts/evaluation/download_model.py）
     align-seed43: {model: outputs_models/sft-align-seed43/checkpoint-408, shot: 0}       # 第二次训练，估训练噪声
     evidence-seed43: {model: outputs_models/sft-evidence-seed43/checkpoint-400, shot: 0}
     evidence-plain: {model: outputs_models/sft-evidence-plain/checkpoint-408, shot: 0}        # 消融：去掉标记和缺答句（第 29 节）

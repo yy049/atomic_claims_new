@@ -4,7 +4,7 @@
         --from outputs_label_eval outputs_label_eval_full61 --output-dir outputs_label_models
     python -m atomic.label --outputs outputs_trust --report --output-dir outputs_label_models
 
-The answers are scripts/trust_score.py's generation files, <outputs>/<row>/<run>/<dataset>.json,
+The answers are scripts/evaluation/trust_score.py's generation files, <outputs>/<row>/<run>/<dataset>.json,
 one item per evaluation question with its "eval_id". Each answer is labelled against the
 evaluation-side record of that question (atomic.label --eval; with several --from runs a later
 one replaces the records of an earlier one): the same five documents, and the ask-points and

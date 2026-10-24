@@ -2,7 +2,7 @@
 
 The exact files on the cluster are not known in advance, so the readers accept
 the common distributions of each dataset (original release, ALCE, HF, KILT).
-Run scripts/inspect_dataset.py on the cluster if a loader reports 0 samples.
+Run scripts/inventory/inspect_dataset.py on the cluster if a loader reports 0 samples.
 """
 import fnmatch
 import gzip

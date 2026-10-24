@@ -1,6 +1,6 @@
 # SFT of Llama-3-8B-Instruct on one version of the exported training data, with Trust-Align's
 # own script (trust_align/sft_only_out.py) and its hyperparameters
-# (trust_align/training_configs/sft_full_only_out.yaml). scripts/train_sft.sh fills in the
+# (trust_align/training_configs/sft_full_only_out.yaml). scripts/train/train_sft.sh fills in the
 # __NAME__ fields; everything else is the same for every version, the control group included.
 #
 # Changes against Trust-Align's file, none of which touches what is learnt:

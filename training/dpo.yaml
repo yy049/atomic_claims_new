@@ -1,6 +1,6 @@
 # DPO of one of our SFT checkpoints on the preference pairs of that starting point
-# (scripts/dpo_pairs.py export), with Trust-Align's own script (trust_align/dpo.py) and its
-# hyperparameters (trust_align/training_configs/dpo_full_align.yaml). scripts/train_dpo.sh fills in
+# (scripts/dpo/dpo_pairs.py export), with Trust-Align's own script (trust_align/dpo.py) and its
+# hyperparameters (trust_align/training_configs/dpo_full_align.yaml). scripts/train/train_dpo.sh fills in
 # the __NAME__ fields; everything else is the same for every starting point, the control group included.
 #
 # Changes against Trust-Align's file, none of which touches what is learnt:

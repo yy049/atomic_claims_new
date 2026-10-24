@@ -1,7 +1,7 @@
 # The packages Trust-Align's training scripts (trust_align/sft_only_out.py, dpo.py) need, at the
 # versions its trust_align/requirements.txt pins. The rest of that file (vLLM, pyserini, jupyter,
 # langchain, ...) serves data generation and evaluation and is not needed to train.
-# Into a Python 3.10 environment, torch first (scripts/check_train_env.sh checks the result):
+# Into a Python 3.10 environment, torch first (scripts/train/check_train_env.sh checks the result):
 #
 #   pip install torch==2.4.0                          # the PyPI build is CUDA 12.1
 #   pip install -r training/requirements-trust-align.txt

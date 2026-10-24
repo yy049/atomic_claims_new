@@ -29,7 +29,7 @@ Reads labels.jsonl, responses.jsonl and targets.jsonl of --from and writes to --
 --only takes the records an annotation sheet was drawn from (the "id" of its key files, of any
 jsonl file, or a text file with one id per line, such as annotation_ids/*.txt), so the sheet
 can be scored against the second look alone
-(scripts/export_annotation.py --score SHEET_DIR --run OUTPUT_DIR).
+(scripts/annotation/export_annotation.py --score SHEET_DIR --run OUTPUT_DIR).
 """
 import asyncio
 import collections

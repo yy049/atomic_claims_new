@@ -145,7 +145,7 @@ def derived_rates(stats, seconds):
     return rates
 
 
-NO_SAMPLES = ("No samples were loaded. Run scripts/inspect_dataset.py on the dataset path and "
+NO_SAMPLES = ("No samples were loaded. Run scripts/inventory/inspect_dataset.py on the dataset path and "
               "check datasets.<name>.files / split / subreddits in the config.")
 _DERIVED = ("rate.", "latency.", "nli_mean_batch.", "nli_busy_share.", "nli_pairs_per_second.")
 

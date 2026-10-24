@@ -7,6 +7,7 @@ import csv
 import io
 import os
 import random
+import subprocess
 import sys
 import tempfile
 import types
@@ -26,19 +27,12 @@ from atomic.responses import list_items, sentence_citations, strip_citations
 from atomic import targets
 from atomic.segment import locate_spans, split_sentences, window
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-import dataset_stats  # noqa: E402
-import inspect_prompts  # noqa: E402
-import export_csv  # noqa: E402
-import export_annotation  # noqa: E402
-import export_training  # noqa: E402
-import select_checkpoint  # noqa: E402
-import download_model  # noqa: E402
-import trust_score  # noqa: E402
-import main_table  # noqa: E402
-import dpo_pairs  # noqa: E402
-import dpo_sources  # noqa: E402
-import check_dpo_data  # noqa: E402
+from scripts.annotation import export_annotation, export_csv
+from scripts.common import trust_align_pin
+from scripts.dpo import dpo_pairs, dpo_sources
+from scripts.evaluation import download_model, main_table, select_checkpoint, trust_score
+from scripts.inventory import dataset_stats, inspect_prompts
+from scripts.train import check_dpo_data, export_training
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -2072,7 +2066,7 @@ class LabelCliTest(unittest.TestCase):
         return docs
 
     def write_generations(self, root, row, outputs, docs):
-        """scripts/trust_score.py's generation files of one row: {dataset: [output, ...]}."""
+        """scripts/evaluation/trust_score.py's generation files of one row: {dataset: [output, ...]}."""
         folder = os.path.join(root, "trust", row, "t0.5-s42")
         os.makedirs(folder)
         questions = {"asqa": [self.QUESTION, "Nobody decomposed this one?"], "qampari": [self.PLACE]}
@@ -3949,6 +3943,32 @@ class DownloadModelTest(unittest.TestCase):
             self.assertIn("--resume", out.getvalue())
 
 
+class TrustAlignPinTest(unittest.TestCase):
+    def test_the_files_must_be_those_of_the_pinned_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            git = lambda *args: subprocess.run(["git", "-C", root, *args], check=True, capture_output=True,   # noqa: E731
+                                               text=True).stdout.strip()
+            git("init", "-q")
+            os.makedirs(os.path.join(root, "trust_align"))
+            script = os.path.join(root, "trust_align", "dpo.py")
+            with open(script, "w") as f:
+                f.write("print(1)\n")
+            git("add", ".")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+            pinned = git("rev-parse", "HEAD")
+            self.assertEqual(trust_align_pin.problems([script, os.path.join(root, "trust_align")], pinned), [])
+            open(os.path.join(root, "trust_align", "new.py"), "w").close()       # files git does not track: not looked at
+            self.assertEqual(trust_align_pin.problems([script], pinned), [])
+            self.assertIn("不是钉住的", trust_align_pin.problems([script], "0" * 40)[0])
+            with open(script, "a") as f:
+                f.write("print(2)\n")
+            self.assertIn("不一样", trust_align_pin.problems([script], pinned)[0])
+            self.assertIn("不存在", trust_align_pin.problems([os.path.join(root, "gone.py")], pinned)[0])
+        with tempfile.TemporaryDirectory() as root:                              # not a checkout at all
+            self.assertIsNone(trust_align_pin.commit_of(root))
+            self.assertIn("不在 git 仓库里", trust_align_pin.problems([root], "0" * 40)[0])
+
+
 class TrustScoreTest(unittest.TestCase):
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
     GAP = "No answer was found in the search results for: "
@@ -4056,6 +4076,12 @@ class TrustScoreTest(unittest.TestCase):
     def test_generate_runs_every_seed_not_generated_in_a_process_of_its_own(self):
         with tempfile.TemporaryDirectory() as root:
             paths = self.setup_paths(root)
+            code, text = self.run_script("generate", "evidence", *paths)     # prompts outside the pinned commit
+            self.assertEqual(code, 1)
+            self.assertIn("钉住", text)
+            pin = mock.patch.object(trust_score.trust_align_pin, "problems", return_value=[])
+            pin.start()
+            self.addCleanup(pin.stop)
             done = os.path.join(root, "out", "evidence", "t0.5-s42")
             os.makedirs(done)
             for dataset in ("asqa", "qampari", "eli5", "expertqa"):

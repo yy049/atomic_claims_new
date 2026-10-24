@@ -7,4 +7,4 @@ logs/
 data_extra/
 data_extra*.zip
 annotation*.zip
-annotation/
+/annotation/
