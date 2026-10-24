@@ -38,6 +38,7 @@ import trust_score  # noqa: E402
 import main_table  # noqa: E402
 import dpo_pairs  # noqa: E402
 import dpo_sources  # noqa: E402
+import check_dpo_data  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -4529,6 +4530,38 @@ class DpoPairsTest(unittest.TestCase):
                 self.assertEqual(dpo_pairs.main(argv + ["--force"]), 1)
             self.assertIn("不全", err.getvalue())
 
+
+class CheckDpoDataTest(unittest.TestCase):
+    FORMATS = {"answer_head": "<H>", "answer_tail": "<E>"}
+
+    def test_a_pair_must_encode_as_sft_did(self):
+        row = {"prompt": "P", "chosen": "<H>A<E>", "rejected": "<H>B<E>"}
+        sft = {"chosen": [1, 10, 11, 20, 21], "rejected": [1, 10, 11, 30, 31]}     # 1 = BOS, prompt = 3 tokens
+        def dpo(chosen=None, labels=None):
+            chosen = chosen or sft["chosen"]
+            return {"chosen_input_ids": chosen, "chosen_labels": labels or [-100] * 3 + chosen[3:],
+                    "rejected_input_ids": sft["rejected"], "rejected_labels": [-100] * 3 + sft["rejected"][3:]}
+        problems = lambda r=row, d=None, length=2048, s=sft: check_dpo_data.pair_problems(   # noqa: E731
+            r, self.FORMATS, s, 3, d or dpo(), 1, length)
+        self.assertEqual(problems(), [])
+        self.assertEqual(problems(d=dpo(chosen=sft["chosen"] + [21])), ["chosen_differs"])   # a second eos
+        self.assertEqual(problems(d=dpo(labels=[-100] * 2 + sft["chosen"][2:])), ["labels"])  # the prompt not masked
+        self.assertEqual(problems(r={**row, "chosen": "A"}), ["not_wrapped"])
+        self.assertEqual(problems(r={**row, "rejected": "<H>B <E>"}), ["blanks"])        # SFT's template trims
+        self.assertEqual(problems(length=4), ["too_long"])
+        twice = {"chosen": [1, 1, 10, 11, 20], "rejected": [1, 1, 10, 11, 30]}
+        both = {"chosen_input_ids": twice["chosen"], "chosen_labels": [-100] * 3 + twice["chosen"][3:],
+                "rejected_input_ids": twice["rejected"], "rejected_labels": [-100] * 3 + twice["rejected"][3:]}
+        self.assertEqual(problems(d=both, s=twice), ["bos"])
+        self.assertEqual(check_dpo_data.unwrap("<H><E>", self.FORMATS), "")
+
+    def test_the_sft_template_is_read_from_trust_aligns_script(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "trust_align"))
+            with open(os.path.join(root, "trust_align", "sft_only_out.py"), "w", encoding="utf-8") as f:
+                f.write('    elif "llama-3" in model_args.model_name_or_path.lower():\n'
+                        '        tokenizer.chat_template = "{{ \'<|eot_id|>\' }}\\n"\n')
+            self.assertEqual(check_dpo_data.sft_template(root), "{{ '<|eot_id|>' }}\n")
 
 
 class DpoSourcesTest(unittest.TestCase):

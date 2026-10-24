@@ -831,6 +831,38 @@ python scripts/dpo_sources.py --match outputs_full outputs_extra --any-split \
     --align-records outputs_dpo/align_records.jsonl --out outputs_dpo/align_records_sources.json
 ```
 
+### DPO 训练（第 18 步）
+
+从第 14b 步给每次 SFT 选的检查点出发（`configs/default.yaml` 的 `dpo.starts`：`evidence-s42`、`evidence-s43`、
+`align-s42`、`align-s43`），用 Trust-Align 自己的 DPO 脚本（`trust_align/dpo.py`）和超参数，在各自的偏好对
+（`dpo_pairs.py export`）上训。配置在 `training/dpo.yaml`，与 Trust-Align 的 `dpo_full_align.yaml` 只差：不连 wandb，
+不覆盖已有输出目录，检查点全部保留（每 20 步一个），梯度累积按 GPU 数换算、使批大小保持 Trust-Align 的 64
+（它的 `dpo.sh` 用 2 张卡 × 每卡 2 × 累积 16），seed 跟起点走（42 / 43）。评测用哪个检查点照第 14b 步挑。
+
+```bash
+# trust_align 环境：导出（save_to_disk 的格式随 datasets 版本变，在训练的环境里导出），再逐 token 核对
+python scripts/dpo_pairs.py export --row evidence-s42 --train ... --test ... --records ...   # 见上一节
+python scripts/check_dpo_data.py evidence-s42 evidence-s43 align-s42 align-s43
+TASK=dpo SMOKE=1 bash scripts/submit_train.sh evidence-s42    # 先跑 4 步
+TASK=dpo bash scripts/submit_train.sh evidence-s42            # 正式的；或在 GPU 节点上：
+TASK=dpo bash scripts/run_train.sh evidence-s42 align-s42     # 不经过 PBS，各用各的卡
+```
+
+- **`check_dpo_data.py`**（不用 GPU）：按 `dpo.py` 的做法读数据、设分词器（pad；路径含 `llama-3` 时才换的模板），
+  用 trl 自己的 `_tokenize`（DPOTrainer 处理数据用的函数）给每一对编码，和 SFT 时同样一问一答的编码
+  （`apply_chat_template`，同 `sft_only_out.py`）逐个 token 比：
+  - `chosen` / `rejected` 是头 + 回答 + 尾，首尾没有空白（SFT 的模板会去掉，DPO 的回答不去）；
+  - prompt + 回答的 token 和 SFT 的完全一样：1 个 BOS、模板只套一次、有 assistant 头、回答的 `<|eot_id|>` 后面没有第二个 eos；
+  - labels 正好遮住提示词，回答的 token 全留着；
+  - 分词器的对话模板是 SFT 用的那个，eos 是 `dpo.answer_tail`，有 pad。
+  - 超过 `max_length` 的对另报（trl 会截断，不算错）。结果写到 `<data-root>/<起点>/token_check.json`，带数据文件的
+    sha256 和起点路径；有问题时退出码为 1。
+- **`train_dpo.sh <起点>`**：照 `train_sft.sh`，在 Trust-Align 仓库下原样跑 `dpo.py`。只训核对过的数据：
+  `token_check.json` 要通过、查的是这个起点、`train.jsonl` / `test.jsonl` 之后没变过。写到 `outputs_models/dpo-<起点>/`，
+  把偏好对的清单、核对结果、实际用的配置、两个仓库的 commit 一起存进去；训完打印验证集上各步的损失、奖励准确率和奖励差。
+  `SMOKE=1` 跑 4 步到 `smoke-dpo-<起点>/`。GPU、端口等设置同 `train_sft.sh`（`BATCH` 默认 64）。
+- `submit_train.sh`、`run_train.sh` 加 `TASK=dpo` 就改跑 `train_dpo.sh`，作业名和日志名是 `dpo-<起点>`。
+
 ### 人工盲标与评分
 
 各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。

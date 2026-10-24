@@ -1,12 +1,13 @@
 #!/bin/bash
-# Run scripts/train_sft.sh on this machine without PBS, from a shell on the GPU node (C3-H200), e.g.
-# when the login host is slow. Every version runs in the background, detached from the terminal (it
+# Run scripts/train_sft.sh (or with TASK=dpo scripts/train_dpo.sh) on this machine without PBS, from a
+# shell on the GPU node (C3-H200), e.g. when the login host is slow. Every version runs in the background, detached from the terminal (it
 # goes on after you log out), with its output in logs/train-<version>-<timestamp>.out as a PBS
 # job's would be.
 #
 #   bash scripts/run_train.sh evidence
 #   bash scripts/run_train.sh evidence align       # both at once, each on its own GPUs
 #   SMOKE=1 bash scripts/run_train.sh evidence     # a few steps first (see train_sft.sh)
+#   TASK=dpo bash scripts/run_train.sh evidence-s42 align-s42   # DPO from starting points of dpo.starts
 #
 # The environment is CONDA_ENV (default trust_align) or ENV_BIN=/path/to/env/bin, found as the PBS
 # job finds it (scripts/find_env.sh): nothing needs to be activated.
@@ -21,7 +22,12 @@
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid> (accelerate and its workers)
 
 set -euo pipefail
-[ $# -ge 1 ] || { echo "usage: run_train.sh <evidence|certain|follow|align> [more versions]"; exit 1; }
+[ $# -ge 1 ] || { echo "usage: run_train.sh <evidence|certain|follow|align> [more versions], or with TASK=dpo starting points"; exit 1; }
+TASK=${TASK:-sft}
+case "$TASK" in
+    sft|dpo) ;;
+    *) echo "ERROR: TASK=$TASK - sft or dpo"; exit 1 ;;
+esac
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO"
 source scripts/find_env.sh
@@ -56,18 +62,19 @@ for VERSION in "$@"; do
     GPUS=$(cut -d, -f"$((i * GPU_COUNT + 1))-$(((i + 1) * GPU_COUNT))" <<< "$ALL")
     i=$((i + 1))
     NAME=$VERSION
-    if [ -n "${SEED:-}" ] && [ "$SEED" != 42 ]; then NAME="$VERSION-seed$SEED"; fi
+    if [ "$TASK" = dpo ]; then NAME="dpo-$VERSION"; fi
+    if [ "$TASK" = sft ] && [ -n "${SEED:-}" ] && [ "$SEED" != 42 ]; then NAME="$VERSION-seed$SEED"; fi
     if [ -n "${SMOKE:-}" ]; then NAME="smoke-$NAME"; fi
     OUT="logs/train-$NAME-$STAMP.out"
     echo "run on $(hostname) at $(date) without PBS (scripts/run_train.sh); environment: $ENV_BIN" > "$OUT"
     # setsid: a session of its own, so logging out does not stop it and kill -- -<pid> stops all of it
-    TRAIN_GPUS=$GPUS setsid bash scripts/train_sft.sh "$VERSION" >> "$OUT" 2>&1 < /dev/null &
+    TRAIN_GPUS=$GPUS setsid bash "scripts/train_$TASK.sh" "$VERSION" >> "$OUT" 2>&1 < /dev/null &
     PIDS+=("$!")
     OUTS+=("$OUT")
     echo "$VERSION: pid $!, GPUs $GPUS, output $OUT"
 done
 
-# train_sft.sh checks the data, the GPUs and the output directory before it starts: report those
+# train_sft.sh / train_dpo.sh check the data, the GPUs and the output directory before they start: report those
 # here rather than leave them to be found in the output later
 echo "waiting for the checks before training (about half a minute; leaving now does not stop the runs) ..."
 FAILED=0

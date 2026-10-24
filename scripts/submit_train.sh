@@ -1,9 +1,11 @@
 #!/bin/bash
-# Submit scripts/train_sft.sh as a PBS batch job.
+# Submit scripts/train_sft.sh (or with TASK=dpo scripts/train_dpo.sh) as a PBS batch job.
 #
 #   bash scripts/submit_train.sh evidence
 #   bash scripts/submit_train.sh align
 #   SMOKE=1 bash scripts/submit_train.sh evidence     # a few steps first (see train_sft.sh)
+#   TASK=dpo bash scripts/submit_train.sh evidence-s42          # DPO from a starting point of dpo.starts
+#   TASK=dpo SMOKE=1 bash scripts/submit_train.sh evidence-s42
 #
 # The job runs with the conda environment CONDA_ENV (default trust_align: Trust-Align's versions of
 # the packages training needs, see README; scripts/check_train_env.sh checks it), whatever is
@@ -12,20 +14,28 @@
 # Settings from environment variables:
 #   QUEUE=gllgdx NODE=C3-H200 PPN=16 MEM=160GB WALLTIME=72:00:00 (02:00:00 with SMOKE)   AFTER=<id>
 #   TRUST_ALIGN / MODEL / DATA_ROOT / MODEL_ROOT / GPU_COUNT / PER_DEVICE / BATCH /
-#   TRAIN_GPUS / MIN_FREE_MIB / PORT / SMOKE / SEED are passed on to train_sft.sh
+#   TRAIN_GPUS / MIN_FREE_MIB / PORT / SMOKE / SEED are passed on to train_sft.sh (train_dpo.sh takes
+#   the same ones but MODEL and SEED, which come with the starting point)
 # Two versions can train at once on one node when it has four free GPUs; give each its own
 # with TRAIN_GPUS, or start the second with AFTER=<first job>.
-# Job output: logs/train-<version>-<timestamp>.out (train-smoke-<version>-...)   Monitor: qstat -u $USER
+# Job output: logs/train-<version>-<timestamp>.out (train-smoke-<version>-..., train-dpo-<row>-...)
+# Monitor: qstat -u $USER
 
 set -euo pipefail
-VERSION=${1:?usage: submit_train.sh <evidence|certain|follow|align>}
+VERSION=${1:?usage: submit_train.sh <evidence|certain|follow|align>, or with TASK=dpo a starting point (evidence-s42 ...)}
+TASK=${TASK:-sft}
+case "$TASK" in
+    sft|dpo) ;;
+    *) echo "ERROR: TASK=$TASK - sft or dpo"; exit 1 ;;
+esac
 
 QUEUE=${QUEUE:-gllgdx}
 NODE=${NODE:-C3-H200}
 PPN=${PPN:-16}
 MEM=${MEM:-160GB}
 NAME=$VERSION
-if [ -n "${SEED:-}" ] && [ "$SEED" != 42 ]; then NAME="$VERSION-seed$SEED"; fi
+if [ "$TASK" = dpo ]; then NAME="dpo-$VERSION"; fi
+if [ "$TASK" = sft ] && [ -n "${SEED:-}" ] && [ "$SEED" != 42 ]; then NAME="$VERSION-seed$SEED"; fi
 if [ -n "${SMOKE:-}" ]; then NAME="smoke-$NAME"; fi
 if [ -n "${SMOKE:-}" ]; then WALLTIME=${WALLTIME:-02:00:00}; else WALLTIME=${WALLTIME:-72:00:00}; fi
 
@@ -56,12 +66,14 @@ source scripts/find_env.sh
 echo "environment: $ENV_BIN"
 export PATH="$ENV_BIN:$PATH"
 JOB
-    printf 'exec bash scripts/train_sft.sh %q\n' "$VERSION"
+    printf 'exec bash scripts/train_%s.sh %q\n' "$TASK" "$VERSION"
 } > "$JOB"
 
 DEPEND=()
 if [ -n "${AFTER:-}" ]; then DEPEND=(-W "depend=afterany:$AFTER"); fi
-qsub -N "sft-$NAME" -q "$QUEUE" \
+JOB_NAME="sft-$NAME"
+if [ "$TASK" = dpo ]; then JOB_NAME=$NAME; fi
+qsub -N "$JOB_NAME" -q "$QUEUE" \
     -l "nodes=$NODE:ppn=$PPN" -l "mem=$MEM" -l "walltime=$WALLTIME" \
     ${DEPEND[@]+"${DEPEND[@]}"} -j oe -o "$OUT" "$JOB"
 echo "job script: $JOB"

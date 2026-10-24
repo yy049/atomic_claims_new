@@ -415,7 +415,8 @@ def export(args):
     manifest = {"row": args.row, "commit": _commit(), "written": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "rules": "plan section 32 (10-24): refuses / answers (F4) / points, F2 and F3 hold records back, "
                          "a truncated sample is no rejected answer; the worst sample, the first drawn on a tie",
-                "format": dict(cfg["dpo"]), "runs": splits, "figures": figures,
+                "format": {key: cfg["dpo"][key] for key in ("answer_head", "answer_tail")},
+                "start": cfg["dpo"]["starts"].get(args.row), "runs": splits, "figures": figures,
                 "save_to_disk": use_hf, "inputs": inputs}
     _write(os.path.join(out, "manifest.json"), json.dumps(manifest, indent=2, ensure_ascii=False))
 

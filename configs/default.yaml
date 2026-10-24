@@ -123,6 +123,12 @@ export:                           # 微调数据（scripts/export_training.py）
 dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo_pairs.py export）
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）
   answer_tail: "<|eot_id|>"       # 结尾：起点检查点的分词器 eos 是它时，trl 不再另加 eos（训练前核对）
+  starts:                         # 起点（scripts/train_dpo.sh <起点>）：第 14b 步给每次 SFT 选的检查点（相对仓库根目录）；
+                                  # DPO 的 seed 跟起点走，管数据顺序（10-24 定）
+    evidence-s42: {model: outputs_models/sft-evidence/checkpoint-408, seed: 42}
+    evidence-s43: {model: outputs_models/sft-evidence-seed43/checkpoint-400, seed: 43}
+    align-s42: {model: outputs_models/sft-align/checkpoint-408, seed: 42}
+    align-s43: {model: outputs_models/sft-align-seed43/checkpoint-408, seed: 43}
 
 select:                           # 第 14b 步：在验证集上生成，按三档行为挑检查点（scripts/select_checkpoint.py）
   temperature: 0.5                # 解码与 Trust-Score 评测相同（trust_eval 的默认值）

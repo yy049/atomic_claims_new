@@ -1,0 +1,64 @@
+# DPO of one of our SFT checkpoints on the preference pairs of that starting point
+# (scripts/dpo_pairs.py export), with Trust-Align's own script (trust_align/dpo.py) and its
+# hyperparameters (trust_align/training_configs/dpo_full_align.yaml). scripts/train_dpo.sh fills in
+# the __NAME__ fields; everything else is the same for every starting point, the control group included.
+#
+# Changes against Trust-Align's file, none of which touches what is learnt:
+#   report_to none            the compute nodes are offline (no wandb)
+#   overwrite_output_dir      false: train_dpo.sh refuses an existing output directory instead
+#   save_total_limit          dropped: every checkpoint kept (one every 20 steps, as Trust-Align saves and
+#                             evaluates); the one to evaluate is picked by generating on the validation split
+#                             (plan doc, step 14b), as for SFT
+#   gradient_accumulation_steps: set so that the batch is Trust-Align's 2 GPUs x 2 x 16 = 64 (its dpo.sh
+#                             trains on two GPUs; plan doc §32, 10-24)
+#   seed                      the starting point's (configs/default.yaml dpo.starts): 42 on the SFT run with
+#                             seed 42, 43 on the one with 43 (10-24)
+#   max_steps                 -1 written out (the default, Trust-Align's too), so that a smoke run can set it
+
+# Model arguments
+model_name_or_path: __MODEL__
+torch_dtype: bfloat16
+trust_remote_code: True
+attn_implementation: flash_attention_2
+
+# Data training arguments
+dataset_mixer:
+  "__DATA__": 1.0
+dataset_splits:
+  - train
+  - test
+preprocessing_num_workers: 1
+truncation_side: "left"
+
+# DPOTrainer arguments
+output_dir: __OUTPUT__
+num_train_epochs: 2
+max_steps: -1
+bf16: true
+beta: 0.5
+per_device_train_batch_size: __PER_DEVICE__
+per_device_eval_batch_size: 2
+gradient_accumulation_steps: __ACCUMULATION__
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: False
+learning_rate: 5.0e-7
+log_level: info
+logging_steps: 2
+logging_strategy: steps
+optim: paged_adamw_8bit
+lr_scheduler_type: cosine
+max_length: 2048
+max_prompt_length: 1600
+overwrite_output_dir: false
+remove_unused_columns: true
+do_eval: true
+eval_strategy: steps
+eval_steps: 20
+run_name: __RUN_NAME__
+report_to: "none"
+save_strategy: "steps"
+save_steps: 20
+save_only_model: True
+seed: __SEED__
+warmup_ratio: 0.1
