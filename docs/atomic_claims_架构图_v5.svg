@@ -1,0 +1,392 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="610" viewBox="0 0 1300 610">
+<rect width="1300" height="610" fill="white"/>
+<polyline points="30,34 30,24 1032,24 1032,34" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-linejoin="round"/>
+<rect x="246.5" y="12.8" width="569.0" height="22.5" fill="#FFFFFF"/>
+<text x="254.5" y="24.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#64748B">Offline labeling: Qwen2.5-32B-Instruct, TRUE (T5-11B), DeBERTa-v3-large</text>
+<rect x="16" y="46" width="272" height="424" rx="18" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+<rect x="30" y="60" width="30" height="30" rx="7" fill="#1E293B" stroke="#1E293B" stroke-width="1"/>
+<text x="38.5" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">1</text>
+<polyline points="70.82,75.00 81.18,75.00" fill="none" stroke="#475569" stroke-width="2.45"/>
+<polyline points="81.18,75.00 92.47,65.59" fill="none" stroke="#475569" stroke-width="2.45"/>
+<polyline points="81.18,75.00 92.47,75.00" fill="none" stroke="#475569" stroke-width="2.45"/>
+<polyline points="81.18,75.00 92.47,84.41" fill="none" stroke="#475569" stroke-width="2.45"/>
+<ellipse cx="94.82352941176471" cy="64.6470588235294" rx="3.2941176470588234" ry="3.2941176470588234" fill="#475569"/>
+<ellipse cx="94.82352941176471" cy="75.0" rx="3.2941176470588234" ry="3.2941176470588234" fill="#475569"/>
+<ellipse cx="94.82352941176471" cy="85.35294117647058" rx="3.2941176470588234" ry="3.2941176470588234" fill="#475569"/>
+<text x="108.0" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="20" font-weight="700" fill="#1E293B">Decomposition</text>
+<rect x="30" y="112" width="76" height="40" rx="9" fill="#FFFFFF" stroke="#475569" stroke-width="1.5"/>
+<text x="61.0" y="132.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="20" font-weight="700" fill="#1E293B">q</text>
+<text x="164.5" y="104.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#1E293B">Aspects</text>
+<ellipse cx="166.0" cy="132.0" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.4"/>
+<text x="157.0" y="132.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#1E293B">a1</text>
+<ellipse cx="200.0" cy="132.0" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.4"/>
+<text x="191.0" y="132.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#1E293B">a2</text>
+<ellipse cx="234.0" cy="132.0" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.4"/>
+<text x="225.0" y="132.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#1E293B">a3</text>
+<polyline points="106,132 139.12,132" fill="none" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="149.00,132.00 139.12,136.62 139.12,127.38" fill="#475569"/>
+<polygon points="39.47,182.06 58.41,182.06 66.53,190.18 66.53,219.94 39.47,219.94" fill="#FFFFFF" stroke="#475569" stroke-width="2.71"/>
+<polyline points="58.41,182.06 58.41,190.18 66.53,190.18" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="44.88,198.29 61.12,198.29" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="44.88,205.06 61.12,205.06" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="44.88,211.82 61.12,211.82" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polygon points="48.47,191.06 67.41,191.06 75.53,199.18 75.53,228.94 48.47,228.94" fill="#FFFFFF" stroke="#475569" stroke-width="2.71"/>
+<polyline points="67.41,191.06 67.41,199.18 75.53,199.18" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="53.88,207.29 70.12,207.29" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="53.88,214.06 70.12,214.06" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="53.88,220.82 70.12,220.82" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polygon points="57.47,200.06 76.41,200.06 84.53,208.18 84.53,237.94 57.47,237.94" fill="#FFFFFF" stroke="#475569" stroke-width="2.71"/>
+<polyline points="76.41,200.06 76.41,208.18 84.53,208.18" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="62.88,216.29 79.12,216.29" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="62.88,223.06 79.12,223.06" fill="none" stroke="#475569" stroke-width="2.16"/>
+<polyline points="62.88,229.82 79.12,229.82" fill="none" stroke="#475569" stroke-width="2.16"/>
+<text x="108.5" y="222.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#1E293B">D</text>
+<rect x="30" y="300" width="76" height="58" rx="9" fill="#FFFFFF" stroke="#475569" stroke-width="1.5"/>
+<text x="53.0" y="318.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#1E293B">y</text>
+<text x="65.0" y="323.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="400" fill="#1E293B">ref</text>
+<text x="57.0" y="342.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#1E293B">y⁺</text>
+<text x="178.0" y="194.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#1E293B">Claims</text>
+<rect x="156" y="212" width="104" height="26" rx="8" fill="#FFFFFF" stroke="#475569" stroke-width="1.3"/>
+<text x="168.0" y="225.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">c1</text>
+<polyline points="196,221 248,221" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="196,229 234,229" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="156" y="246" width="104" height="26" rx="8" fill="#FFFFFF" stroke="#475569" stroke-width="1.3"/>
+<text x="168.0" y="259.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">c2</text>
+<polyline points="196,255 248,255" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="196,263 234,263" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="156" y="280" width="104" height="26" rx="8" fill="#FFFFFF" stroke="#475569" stroke-width="1.3"/>
+<text x="168.0" y="293.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">c3</text>
+<polyline points="196,289 248,289" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="196,297 234,297" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="156" y="314" width="104" height="26" rx="8" fill="#FFFFFF" stroke="#475569" stroke-width="1.3"/>
+<text x="168.0" y="327.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">c4</text>
+<polyline points="196,323 248,323" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="196,331 234,331" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="156" y="348" width="104" height="26" rx="8" fill="#FFFFFF" stroke="#475569" stroke-width="1.3"/>
+<text x="168.0" y="361.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">c5</text>
+<polyline points="196,357 248,357" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="196,365 234,365" fill="none" stroke="#CBD5E1" stroke-width="1.6" stroke-linejoin="round"/>
+<polyline points="106,329 144.12,329" fill="none" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="154.00,329.00 144.12,333.62 144.12,324.38" fill="#475569"/>
+<rect x="302" y="46" width="372" height="424" rx="18" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+<rect x="316" y="60" width="30" height="30" rx="7" fill="#1E293B" stroke="#1E293B" stroke-width="1"/>
+<text x="324.5" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">2</text>
+<polyline points="370.00,64.65 370.00,86.29" fill="none" stroke="#475569" stroke-width="2.45"/>
+<polyline points="362.47,87.71 377.53,87.71" fill="none" stroke="#475569" stroke-width="2.82" stroke-linecap="round"/>
+<polyline points="357.76,67.47 382.24,67.47" fill="none" stroke="#475569" stroke-width="2.26" stroke-linecap="round"/>
+<ellipse cx="370.0" cy="63.705882352941174" rx="2.447058823529412" ry="2.447058823529412" fill="#475569"/>
+<polyline points="355.88,77.82 360.59,67.47 365.29,77.82" fill="none" stroke="#475569" stroke-width="1.32"/>
+<polyline points="374.71,77.82 379.41,67.47 384.12,77.82" fill="none" stroke="#475569" stroke-width="1.32"/>
+<polygon points="354.94,77.82 366.24,77.82 364.35,81.59 356.82,81.59" fill="#475569"/>
+<polygon points="373.76,77.82 385.06,77.82 383.18,81.59 375.65,81.59" fill="#475569"/>
+<text x="394.0" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="20" font-weight="700" fill="#1E293B">Three-gate judgment</text>
+<rect x="316" y="98" width="268" height="172" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="330.0" y="118.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="17" font-weight="700" fill="#1E293B">Evidence support</text>
+<rect x="328" y="147" width="18" height="18" rx="4" fill="#DDF2EE" stroke="#0F766E" stroke-width="1.1"/>
+<text x="331.0" y="156.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#0F766E">+</text>
+<text x="351.0" y="156.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#0F766E">supported</text>
+<rect x="328" y="173" width="18" height="18" rx="4" fill="#FCEFD6" stroke="#B45309" stroke-width="1.1"/>
+<text x="333.0" y="182.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#B45309">?</text>
+<text x="351.0" y="182.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#B45309">uncertain</text>
+<rect x="328" y="199" width="18" height="18" rx="4" fill="#FBE4E4" stroke="#B91C1C" stroke-width="1.1"/>
+<text x="331.0" y="208.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#B91C1C">−</text>
+<text x="351.0" y="208.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#B91C1C">contradicted</text>
+<text x="476.0" y="138.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#64748B">d1</text>
+<text x="498.0" y="138.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#64748B">d2</text>
+<text x="520.0" y="138.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#64748B">d3</text>
+<text x="542.0" y="138.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#64748B">d4</text>
+<text x="564.0" y="138.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#64748B">d5</text>
+<text x="451.0" y="159.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#1E293B">c1</text>
+<rect x="476" y="150" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="498" y="150" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="520" y="150" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="542" y="150" width="18" height="18" rx="4" fill="#DDF2EE" stroke="#0F766E" stroke-width="1.1"/>
+<text x="544.5" y="159.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#0F766E">+</text>
+<rect x="564" y="150" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<text x="451.0" y="181.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#1E293B">c2</text>
+<rect x="476" y="172" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="498" y="172" width="18" height="18" rx="4" fill="#FCEFD6" stroke="#B45309" stroke-width="1.1"/>
+<text x="502.5" y="181.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#B45309">?</text>
+<rect x="520" y="172" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="542" y="172" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="564" y="172" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<text x="451.0" y="203.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#1E293B">c3</text>
+<rect x="476" y="194" width="18" height="18" rx="4" fill="#FBE4E4" stroke="#B91C1C" stroke-width="1.1"/>
+<text x="478.5" y="203.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#B91C1C">−</text>
+<rect x="498" y="194" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="520" y="194" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="542" y="194" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="564" y="194" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<text x="451.0" y="225.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#1E293B">c4</text>
+<rect x="476" y="216" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="498" y="216" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="520" y="216" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="542" y="216" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="564" y="216" width="18" height="18" rx="4" fill="#DDF2EE" stroke="#0F766E" stroke-width="1.1"/>
+<text x="566.5" y="225.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#0F766E">+</text>
+<text x="451.0" y="247.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#1E293B">c5</text>
+<rect x="476" y="238" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="498" y="238" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="520" y="238" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="542" y="238" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="564" y="238" width="18" height="18" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+<rect x="316" y="280" width="268" height="80" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="330.0" y="320.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="17" font-weight="700" fill="#1E293B">Alignment</text>
+<text x="475.0" y="296.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#1E293B">c1</text>
+<polyline points="496,296 546,296" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<ellipse cx="558.0" cy="296.0" rx="11.0" ry="11.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.2"/>
+<text x="550.0" y="296.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="400" fill="#1E293B">a1</text>
+<text x="475.0" y="320.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#1E293B">c2</text>
+<polyline points="496,320 546,320" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<ellipse cx="558.0" cy="320.0" rx="11.0" ry="11.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.2"/>
+<text x="550.0" y="320.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="400" fill="#1E293B">a2</text>
+<text x="475.0" y="344.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#64748B">c4</text>
+<polyline points="496,344 546,344" fill="none" stroke="#CBD5E1" stroke-width="1.4" stroke-linejoin="round"/>
+<ellipse cx="558.0" cy="344.0" rx="11.0" ry="11.0" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 3"/>
+<text x="552.5" y="344.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="400" fill="#64748B">∅</text>
+<rect x="316" y="370" width="268" height="90" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="330.0" y="398.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="17" font-weight="700" fill="#1E293B">Stability</text>
+<polyline points="336.65,422.82 343.71,422.82 352.53,435.18 356.94,435.18" fill="none" stroke="#475569" stroke-width="2.12"/>
+<polyline points="336.65,435.18 343.71,435.18 352.53,422.82 356.94,422.82" fill="none" stroke="#475569" stroke-width="2.12"/>
+<polygon points="356.06,418.85 362.24,422.82 356.06,426.79" fill="#475569"/>
+<polygon points="356.06,431.21 362.24,435.18 356.06,439.15" fill="#475569"/>
+<rect x="444" y="386" width="32" height="26" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<text x="453.5" y="399.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">q′</text>
+<rect x="444" y="420" width="32" height="26" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<text x="452.5" y="433.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">D′</text>
+<rect x="484" y="386" width="32" height="26" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<text x="492.0" y="399.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">q″</text>
+<rect x="484" y="420" width="32" height="26" rx="6" fill="#FFFFFF" stroke="#475569" stroke-width="1.1"/>
+<text x="491.0" y="433.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">D″</text>
+<polyline points="380,429 426.76,429" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<polygon points="436.00,429.00 426.76,433.26 426.76,424.74" fill="#475569"/>
+<polyline points="584,184 596,184" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<polyline points="584,320 596,320" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<polyline points="584,415 596,415" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<polyline points="596,184 596,415" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<polyline points="596,278 596.12,278" fill="none" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="606.00,278.00 596.12,282.62 596.12,273.38" fill="#475569"/>
+<text x="608.0" y="160.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#1E293B">Labels</text>
+<rect x="608" y="182" width="58" height="26" rx="13" fill="#DDF2EE" stroke="#0F766E" stroke-width="1.3"/>
+<text x="618.5" y="195.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#0F766E">c1 ①</text>
+<rect x="608" y="218" width="58" height="26" rx="13" fill="#FCEFD6" stroke="#B45309" stroke-width="1.3"/>
+<text x="618.5" y="231.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#B45309">c2 ④</text>
+<rect x="608" y="254" width="58" height="26" rx="13" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+<text x="619.0" y="267.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#94A3B8">c3 ③</text>
+<rect x="608" y="290" width="58" height="26" rx="13" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+<text x="619.0" y="303.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#94A3B8">c4 ②</text>
+<rect x="608" y="326" width="58" height="26" rx="13" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+<text x="615.5" y="339.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#94A3B8">c5 NE</text>
+<rect x="688" y="46" width="358" height="424" rx="18" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+<rect x="702" y="60" width="30" height="30" rx="7" fill="#1E293B" stroke="#1E293B" stroke-width="1"/>
+<text x="710.5" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">3</text>
+<polygon points="743.76,87.24 752.08,84.91 770.72,66.28 764.72,60.28 746.09,78.92" fill="#F1F5F9" stroke="#475569" stroke-width="2.07"/>
+<polygon points="743.76,87.24 747.10,86.30 744.70,83.90" fill="#475569"/>
+<polyline points="766.73,70.27 760.73,64.27" fill="none" stroke="#475569" stroke-width="2.07"/>
+<polyline points="752.08,84.91 746.09,78.92" fill="none" stroke="#475569" stroke-width="1.51"/>
+<text x="780.0" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="20" font-weight="700" fill="#1E293B">Target construction</text>
+<text x="704.0" y="110.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#1E293B">Claim level</text>
+<rect x="708.0" y="150" width="95.39999999999998" height="32" rx="0" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.2"/>
+<text x="735.2" y="166.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#94A3B8">omit</text>
+<text x="735.2" y="136.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#64748B">c3 c5</text>
+<rect x="803.4" y="150" width="127.20000000000005" height="32" rx="0" fill="#FCEFD6" stroke="#B45309" stroke-width="1.2"/>
+<text x="839.5" y="166.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#B45309">hedge</text>
+<text x="858.0" y="136.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#B45309">c2</text>
+<rect x="930.6" y="150" width="95.39999999999998" height="32" rx="0" fill="#DDF2EE" stroke="#0F766E" stroke-width="1.2"/>
+<text x="949.3" y="166.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#0F766E">assert</text>
+<text x="969.3" y="136.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#0F766E">c1</text>
+<polyline points="803.4,182 803.4,189" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="798.4" y="200.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="400" fill="#475569">β</text>
+<polyline points="930.6,182 930.6,189" fill="none" stroke="#475569" stroke-width="1.4" stroke-linejoin="round"/>
+<text x="925.1" y="200.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="400" fill="#475569">α</text>
+<polyline points="708,218 1016.92,218" fill="none" stroke="#64748B" stroke-width="1.3" stroke-linejoin="round"/>
+<polygon points="1026.00,218.00 1016.92,222.17 1016.92,213.83" fill="#64748B"/>
+<rect x="772.0" y="222.8" width="190.0" height="22.5" fill="#FFFFFF"/>
+<text x="780.0" y="234.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#64748B">evidential support in D</text>
+<text x="704.0" y="252.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#1E293B">Aspect level</text>
+<ellipse cx="718.0" cy="282.0" rx="12.0" ry="12.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.3"/>
+<text x="709.0" y="282.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#1E293B">a1</text>
+<polyline points="730,282 750,282" fill="none" stroke="#475569" stroke-width="1.3" stroke-linejoin="round"/>
+<rect x="752" y="270" width="44" height="24" rx="8" fill="#DDF2EE" stroke="#0F766E" stroke-width="1.3"/>
+<text x="765.0" y="282.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#0F766E">c1</text>
+<ellipse cx="718.0" cy="312.0" rx="12.0" ry="12.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.3"/>
+<text x="709.0" y="312.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#1E293B">a2</text>
+<polyline points="730,312 750,312" fill="none" stroke="#475569" stroke-width="1.3" stroke-linejoin="round"/>
+<rect x="752" y="300" width="44" height="24" rx="8" fill="#FCEFD6" stroke="#B45309" stroke-width="1.3"/>
+<text x="765.0" y="312.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#B45309">c2</text>
+<ellipse cx="718.0" cy="342.0" rx="12.0" ry="12.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.3" stroke-dasharray="4 3"/>
+<text x="709.0" y="342.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="400" fill="#1E293B">a3</text>
+<polyline points="730,342 750,342" fill="none" stroke="#CBD5E1" stroke-width="1.3" stroke-linejoin="round"/>
+<rect x="752" y="330" width="53" height="24" rx="12.0" fill="#EEE9FB" stroke="#6D28D9" stroke-width="1.3"/>
+<text x="764.0" y="342.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#6D28D9">gap</text>
+<text x="704.0" y="370.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#64748B">All aspects ∅ → refusal</text>
+<rect x="806" y="270" width="124" height="46" rx="12" fill="#FFFFFF" stroke="#475569" stroke-width="1.6"/>
+<polyline points="827.00,283.94 827.00,287.18" fill="none" stroke="#1E293B" stroke-width="1.29"/>
+<ellipse cx="827.0" cy="283.94117647058823" rx="1.4235294117647062" ry="1.4235294117647062" fill="#1E293B"/>
+<rect x="819.8823529411765" y="287.1764705882353" width="14.23529411764706" height="11.647058823529413" rx="3.235294117647059" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.42"/>
+<ellipse cx="824.0882352941177" cy="292.3529411764706" rx="1.5529411764705883" ry="1.5529411764705883" fill="#1E293B"/>
+<ellipse cx="829.9117647058823" cy="292.3529411764706" rx="1.5529411764705883" ry="1.5529411764705883" fill="#1E293B"/>
+<polyline points="824.41,295.91 829.59,295.91" fill="none" stroke="#1E293B" stroke-width="1.16"/>
+<rect x="817.2941176470588" y="290.4117647058824" width="1.9411764705882355" height="5.176470588235294" rx="0.6470588235294118" fill="#1E293B"/>
+<rect x="834.7647058823529" y="290.4117647058824" width="1.9411764705882355" height="5.176470588235294" rx="0.6470588235294118" fill="#1E293B"/>
+<rect x="823.1176470588235" y="299.47058823529414" width="7.764705882352942" height="3.235294117647059" rx="1.2941176470588236" fill="#1E293B"/>
+<text x="846.0" y="293.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#1E293B">Compose</text>
+<rect x="940" y="270" width="96" height="46" rx="12" fill="#E9EEF4" stroke="#334155" stroke-width="1.6"/>
+<polyline points="961.00,285.88 961.00,300.76" fill="none" stroke="#334155" stroke-width="1.68"/>
+<polyline points="955.82,301.74 966.18,301.74" fill="none" stroke="#334155" stroke-width="1.94" stroke-linecap="round"/>
+<polyline points="952.59,287.82 969.41,287.82" fill="none" stroke="#334155" stroke-width="1.55" stroke-linecap="round"/>
+<ellipse cx="961.0" cy="285.2352941176471" rx="1.6823529411764708" ry="1.6823529411764708" fill="#334155"/>
+<polyline points="951.29,294.94 954.53,287.82 957.76,294.94" fill="none" stroke="#334155" stroke-width="0.91"/>
+<polyline points="964.24,294.94 967.47,287.82 970.71,294.94" fill="none" stroke="#334155" stroke-width="0.91"/>
+<polygon points="950.65,294.94 958.41,294.94 957.12,297.53 951.94,297.53" fill="#334155"/>
+<polygon points="963.59,294.94 971.35,294.94 970.06,297.53 964.88,297.53" fill="#334155"/>
+<text x="980.0" y="293.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="700" fill="#334155">Verify</text>
+<polyline points="798,293 794.12,293" fill="none" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="804.00,293.00 794.12,297.62 794.12,288.38" fill="#475569"/>
+<polyline points="930,293 928.12,293" fill="none" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="938.00,293.00 928.12,297.62 928.12,288.38" fill="#475569"/>
+<rect x="704" y="390" width="326" height="66" rx="12" fill="#FFFFFF" stroke="#475569" stroke-width="1.6"/>
+<ellipse cx="728.0" cy="409.0" rx="9.882352941176471" ry="9.882352941176471" fill="#FFFFFF" stroke="#475569" stroke-width="1.55"/>
+<ellipse cx="728.0" cy="409.0" rx="6.0" ry="6.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.55"/>
+<ellipse cx="728.0" cy="409.0" rx="2.4705882352941178" ry="2.4705882352941178" fill="#475569"/>
+<text x="748.0" y="410.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="17" font-weight="700" fill="#1E293B">y*</text>
+<text x="776.0" y="410.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#0F766E">c1 [4].  </text>
+<text x="836.0" y="410.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#B45309">c2 (uncertain) [2].</text>
+<text x="718.0" y="436.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#6D28D9">No answer was found … for: a3.</text>
+<polyline points="986,316 986,378.12" fill="none" stroke="#475569" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="986.00,388.00 981.38,378.12 990.62,378.12" fill="#475569"/>
+<rect x="1060" y="46" width="224" height="424" rx="18" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+<rect x="1074" y="60" width="30" height="30" rx="7" fill="#1E293B" stroke="#1E293B" stroke-width="1"/>
+<text x="1082.5" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#FFFFFF">4</text>
+<polygon points="1119.53,73.12 1136.47,73.12 1136.47,81.59 1128.00,85.35 1119.53,81.59" fill="#F1F5F9" stroke="#475569" stroke-width="1.88"/>
+<polygon points="1128.00,63.71 1143.06,70.29 1128.00,76.88 1112.94,70.29" fill="#475569"/>
+<polyline points="1139.76,71.71 1139.76,81.59" fill="none" stroke="#475569" stroke-width="1.69"/>
+<ellipse cx="1139.764705882353" cy="83.0" rx="2.070588235294118" ry="2.070588235294118" fill="#475569"/>
+<text x="1152.0" y="75.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="20" font-weight="700" fill="#1E293B">Training</text>
+<rect x="1076" y="100" width="192" height="46" rx="12" fill="#E3ECFD" stroke="#1D4ED8" stroke-width="1.8"/>
+<polyline points="1090.59,116.88 1099.00,114.59" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,116.88 1099.00,123.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,116.88 1099.00,131.41" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,129.12 1099.00,114.59" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,129.12 1099.00,123.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,129.12 1099.00,131.41" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1099.00,114.59 1107.41,123.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1099.00,123.00 1107.41,123.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1099.00,131.41 1107.41,123.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<ellipse cx="1090.5882352941176" cy="116.88235294117646" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1090.5882352941176" cy="129.11764705882354" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1099.0" cy="114.58823529411765" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1099.0" cy="123.0" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1099.0" cy="131.41176470588235" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1107.4117647058824" cy="123.0" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<text x="1120.0" y="123.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#1D4ED8">SFT</text>
+<text x="1172.0" y="123.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="400" fill="#1E293B">(q, D) → y*</text>
+<rect x="1076" y="168" width="192" height="46" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.4"/>
+<rect x="1089.0588235294117" y="181.05882352941177" width="19.88235294117647" height="19.88235294117647" rx="4.588235294117647" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.68"/>
+<ellipse cx="1094.4117647058824" cy="186.41176470588235" rx="1.8352941176470585" ry="1.8352941176470585" fill="#1D4ED8"/>
+<ellipse cx="1103.5882352941176" cy="186.41176470588235" rx="1.8352941176470585" ry="1.8352941176470585" fill="#1D4ED8"/>
+<ellipse cx="1099.0" cy="191.0" rx="1.8352941176470585" ry="1.8352941176470585" fill="#1D4ED8"/>
+<ellipse cx="1094.4117647058824" cy="195.58823529411765" rx="1.8352941176470585" ry="1.8352941176470585" fill="#1D4ED8"/>
+<ellipse cx="1103.5882352941176" cy="195.58823529411765" rx="1.8352941176470585" ry="1.8352941176470585" fill="#1D4ED8"/>
+<text x="1120.0" y="191.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="17" font-weight="700" fill="#1D4ED8">π</text>
+<text x="1133.0" y="196.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="400" fill="#1D4ED8">SFT</text>
+<text x="1214.0" y="191.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="400" fill="#1E293B">k = 4</text>
+<rect x="1076" y="236" width="192" height="62" rx="12" fill="#E9EEF4" stroke="#334155" stroke-width="1.6"/>
+<polyline points="1100.00,255.65 1100.00,277.29" fill="none" stroke="#334155" stroke-width="2.45"/>
+<polyline points="1092.47,278.71 1107.53,278.71" fill="none" stroke="#334155" stroke-width="2.82" stroke-linecap="round"/>
+<polyline points="1087.76,258.47 1112.24,258.47" fill="none" stroke="#334155" stroke-width="2.26" stroke-linecap="round"/>
+<ellipse cx="1100.0" cy="254.7058823529412" rx="2.447058823529412" ry="2.447058823529412" fill="#334155"/>
+<polyline points="1085.88,268.82 1090.59,258.47 1095.29,268.82" fill="none" stroke="#334155" stroke-width="1.32"/>
+<polyline points="1104.71,268.82 1109.41,258.47 1114.12,268.82" fill="none" stroke="#334155" stroke-width="1.32"/>
+<polygon points="1084.94,268.82 1096.24,268.82 1094.35,272.59 1086.82,272.59" fill="#334155"/>
+<polygon points="1103.76,268.82 1115.06,268.82 1113.18,272.59 1105.65,272.59" fill="#334155"/>
+<rect x="1122" y="245" width="22" height="22" rx="5" fill="#1E293B" stroke="#1E293B" stroke-width="1"/>
+<text x="1128.0" y="256.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">2</text>
+<text x="1150.0" y="256.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#334155">Same gates</text>
+<text x="1122.0" y="282.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">select y⁻ ≺ y*</text>
+<rect x="1076" y="320" width="192" height="46" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.4"/>
+<text x="1137.0" y="343.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#1E293B">y* ≻ y⁻</text>
+<rect x="1076" y="388" width="192" height="66" rx="12" fill="#E3ECFD" stroke="#1D4ED8" stroke-width="1.8"/>
+<polyline points="1090.59,414.88 1099.00,412.59" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,414.88 1099.00,421.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,414.88 1099.00,429.41" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,427.12 1099.00,412.59" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,427.12 1099.00,421.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1090.59,427.12 1099.00,429.41" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1099.00,412.59 1107.41,421.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1099.00,421.00 1107.41,421.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<polyline points="1099.00,429.41 1107.41,421.00" fill="none" stroke="#1D4ED8" stroke-width="0.99"/>
+<ellipse cx="1090.5882352941176" cy="414.88235294117646" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1090.5882352941176" cy="427.11764705882354" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1099.0" cy="412.5882352941176" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1099.0" cy="421.0" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1099.0" cy="429.4117647058824" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<ellipse cx="1107.4117647058824" cy="421.0" rx="2.5999999999999996" ry="2.5999999999999996" fill="#1D4ED8"/>
+<text x="1120.0" y="421.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="700" fill="#1D4ED8">DPO</text>
+<text x="1196.0" y="421.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="16" font-weight="700" fill="#1D4ED8">→ π</text>
+<text x="1228.0" y="426.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="400" fill="#1D4ED8">DPO</text>
+<polyline points="1172,146 1172,156.12" fill="none" stroke="#1D4ED8" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="1172.00,166.00 1167.38,156.12 1176.62,156.12" fill="#1D4ED8"/>
+<polyline points="1172,214 1172,224.12" fill="none" stroke="#1D4ED8" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="1172.00,234.00 1167.38,224.12 1176.62,224.12" fill="#1D4ED8"/>
+<polyline points="1172,298 1172,308.12" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="1172.00,318.00 1167.38,308.12 1176.62,308.12" fill="#334155"/>
+<polyline points="1172,366 1172,376.12" fill="none" stroke="#1D4ED8" stroke-width="1.8" stroke-linejoin="round"/>
+<polygon points="1172.00,386.00 1167.38,376.12 1176.62,376.12" fill="#1D4ED8"/>
+<polyline points="1030,423 1066,423 1066,123 1064.44,123" fill="none" stroke="#475569" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="1074.00,123.00 1064.44,127.44 1064.44,118.56" fill="#475569"/>
+<polyline points="1066,343 1064.44,343" fill="none" stroke="#475569" stroke-width="1.6" stroke-linejoin="round"/>
+<polygon points="1074.00,343.00 1064.44,347.44 1064.44,338.56" fill="#475569"/>
+<rect x="16" y="486" width="1268" height="104" rx="18" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
+<rect x="31.764705882352942" y="502.6470588235294" width="26.470588235294116" height="18.52941176470588" rx="5.294117647058823" fill="#475569"/>
+<polygon points="37.06,520.29 44.12,520.29 36.18,527.35" fill="#475569"/>
+<ellipse cx="38.82352941176471" cy="511.9117647058824" rx="1.9411764705882355" ry="1.9411764705882355" fill="#FFFFFF"/>
+<ellipse cx="45.0" cy="511.9117647058824" rx="1.9411764705882355" ry="1.9411764705882355" fill="#FFFFFF"/>
+<ellipse cx="51.17647058823529" cy="511.9117647058824" rx="1.9411764705882355" ry="1.9411764705882355" fill="#FFFFFF"/>
+<text x="70.0" y="515.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="20" font-weight="700" fill="#1E293B">Inference</text>
+<rect x="200" y="520" width="150" height="48" rx="10" fill="#FFFFFF" stroke="#475569" stroke-width="1.5"/>
+<polygon points="219.76,532.47 231.29,532.47 236.24,537.41 236.24,555.53 219.76,555.53" fill="#FFFFFF" stroke="#475569" stroke-width="1.65"/>
+<polyline points="231.29,532.47 231.29,537.41 236.24,537.41" fill="none" stroke="#475569" stroke-width="1.32"/>
+<polyline points="223.06,542.35 232.94,542.35" fill="none" stroke="#475569" stroke-width="1.32"/>
+<polyline points="223.06,546.47 232.94,546.47" fill="none" stroke="#475569" stroke-width="1.32"/>
+<polyline points="223.06,550.59 232.94,550.59" fill="none" stroke="#475569" stroke-width="1.32"/>
+<text x="252.0" y="544.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="18" font-weight="400" fill="#1E293B">(q, D)</text>
+<rect x="410" y="514" width="190" height="60" rx="16" fill="#E3ECFD" stroke="#1D4ED8" stroke-width="1.8"/>
+<polyline points="429.29,536.94 439.00,534.29" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="429.29,536.94 439.00,544.00" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="429.29,536.94 439.00,553.71" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="429.29,551.06 439.00,534.29" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="429.29,551.06 439.00,544.00" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="429.29,551.06 439.00,553.71" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="439.00,534.29 448.71,544.00" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="439.00,544.00 448.71,544.00" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<polyline points="439.00,553.71 448.71,544.00" fill="none" stroke="#1D4ED8" stroke-width="1.15"/>
+<ellipse cx="429.29411764705884" cy="536.9411764705883" rx="3.0" ry="3.0" fill="#1D4ED8"/>
+<ellipse cx="429.29411764705884" cy="551.0588235294117" rx="3.0" ry="3.0" fill="#1D4ED8"/>
+<ellipse cx="439.0" cy="534.2941176470588" rx="3.0" ry="3.0" fill="#1D4ED8"/>
+<ellipse cx="439.0" cy="544.0" rx="3.0" ry="3.0" fill="#1D4ED8"/>
+<ellipse cx="439.0" cy="553.7058823529412" rx="3.0" ry="3.0" fill="#1D4ED8"/>
+<ellipse cx="448.70588235294116" cy="544.0" rx="3.0" ry="3.0" fill="#1D4ED8"/>
+<text x="464.0" y="535.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="20" font-weight="700" fill="#1D4ED8">π</text>
+<text x="480.0" y="540.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="13" font-weight="400" fill="#1D4ED8">DPO</text>
+<text x="464.0" y="559.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#1E293B">Llama-3-8B</text>
+<rect x="660" y="514" width="608" height="60" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
+<rect x="676" y="529" width="111" height="30" rx="15.0" fill="#DDF2EE" stroke="#0F766E" stroke-width="1.3"/>
+<text x="688.0" y="544.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#0F766E">Asserted [i]</text>
+<rect x="799" y="529" width="172" height="30" rx="15.0" fill="#FCEFD6" stroke="#B45309" stroke-width="1.3"/>
+<text x="811.0" y="544.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#B45309">Hedged (uncertain)</text>
+<rect x="983" y="529" width="138" height="30" rx="15.0" fill="#EEE9FB" stroke="#6D28D9" stroke-width="1.3"/>
+<text x="995.0" y="544.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#6D28D9">Gap statement</text>
+<rect x="1133" y="529" width="79" height="30" rx="15.0" fill="#FFFFFF" stroke="#64748B" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="1145.0" y="544.0" dominant-baseline="central" text-anchor="start" font-family="DejaVu Sans,Arial,sans-serif" font-size="15" font-weight="400" fill="#64748B">Refusal</text>
+<polyline points="350,544 397.8,544" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="408.00,544.00 397.80,548.80 397.80,539.20" fill="#475569"/>
+<polyline points="600,544 647.8,544" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="658.00,544.00 647.80,548.80 647.80,539.20" fill="#475569"/>
+<polyline points="1172,454 1172,478 505,478 505,502.44" fill="none" stroke="#1D4ED8" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="8 6"/>
+<polygon points="505.00,512.00 500.56,502.44 509.44,502.44" fill="#1D4ED8"/>
+<polyline points="288,266 289.16,266" fill="none" stroke="#475569" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon points="300.00,266.00 289.16,271.16 289.16,260.84" fill="#475569"/>
+<polyline points="674,266 675.16,266" fill="none" stroke="#475569" stroke-width="2.4" stroke-linejoin="round"/>
+<polygon points="686.00,266.00 675.16,271.16 675.16,260.84" fill="#475569"/>
+</svg>

@@ -44,11 +44,13 @@ def width(text, size, weight=400):
 # ---------------------------------------------------------------- the description
 
 class Fig:
-    """Shapes in drawing order: dicts with a "kind" of rect, ellipse, text, path or icon."""
+    """Shapes in drawing order: dicts with a "kind" of rect, ellipse, text, path or icon, on a
+    canvas of w x h."""
 
-    def __init__(self):
+    def __init__(self, w=W, h=H):
         self.items = []
         self.n = 0
+        self.w, self.h = w, h
 
     def _id(self):
         self.n += 1
@@ -82,8 +84,9 @@ class Fig:
         self.items.append(dict(kind="path", id=self._id(), pts=pts, stroke=stroke, sw=sw, arrow=arrow,
                                dash=dash, src=src, dst=dst))
 
-    def icon(self, name, x, y, s=34):
-        self.items.append(dict(kind="icon", id=self._id(), name=name, x=x, y=y, s=s))
+    def icon(self, name, x, y, s=34, color=MID, light="#F3ECE5"):
+        """color: the strokes and solid parts; light: the fills of the pencil and the cap."""
+        self.items.append(dict(kind="icon", id=self._id(), name=name, x=x, y=y, s=s, color=color, light=light))
 
     def find(self, id):
         return next(item for item in self.items if item["id"] == id)
@@ -109,22 +112,23 @@ def overlaps(fig):
     boxes = text_boxes(fig)
     found = [(a[0], b[0]) for i, a in enumerate(boxes) for b in boxes[i + 1:]
              if a[1] < b[3] and b[1] < a[3] and a[2] < b[4] and b[2] < a[4]]
-    found += [(box[0], "画布边缘") for box in boxes if box[1] < 0 or box[2] < 0 or box[3] > W or box[4] > H]
+    found += [(box[0], "画布边缘") for box in boxes
+              if box[1] < 0 or box[2] < 0 or box[3] > fig.w or box[4] > fig.h]
     return found
 
 
 # ---------------------------------------------------------------- icons (34 x 34, local coordinates)
 
-def icon_shapes(name):
+def icon_shapes(name, color=MID, light="#F3ECE5"):
     """[(tag, attributes)] in a 34-unit box."""
-    stroke = lambda w, **extra: {"fill": "none", "stroke": MID, "stroke-width": w, **extra}   # noqa: E731
+    stroke = lambda w, **extra: {"fill": "none", "stroke": color, "stroke-width": w, **extra}   # noqa: E731
     if name == "split":                 # step 1: one text into several claims
         return ([("polyline", dict(points=points, **stroke(2.6)))
                  for points in ("3,17 14,17", "14,17 26,7", "14,17 26,17", "14,17 26,27")]
-                + [("ellipse", dict(cx=28.5, cy=cy, rx=3.5, ry=3.5, fill=MID)) for cy in (6, 17, 28)])
+                + [("ellipse", dict(cx=28.5, cy=cy, rx=3.5, ry=3.5, fill=color)) for cy in (6, 17, 28)])
     if name == "magnifier":             # step 2: checking
         return [("polyline", dict(points="21,21 30.5,30.5", **stroke(5, **{"stroke-linecap": "round"}))),
-                ("ellipse", dict(cx=14, cy=14, rx=10, ry=10, fill="#FFFFFF", stroke=MID, **{"stroke-width": 3.2})),
+                ("ellipse", dict(cx=14, cy=14, rx=10, ry=10, fill="#FFFFFF", stroke=color, **{"stroke-width": 3.2})),
                 ("polyline", dict(points="9,14 12.5,17.5 19,10.5", **stroke(2.4, **{"stroke-linecap": "round"})))]
     if name == "pencil":                # step 3: writing the target
         u, n = (1 / math.sqrt(2), -1 / math.sqrt(2)), (1 / math.sqrt(2), 1 / math.sqrt(2))
@@ -132,20 +136,66 @@ def icon_shapes(name):
         def at(t, k):
             return f"{4 + t * u[0] + k * n[0]:.2f},{30 + t * u[1] + k * n[1]:.2f}"
         return [("polygon", dict(points=" ".join(at(t, k) for t, k in ((0, 0), (8, 4.5), (36, 4.5), (36, -4.5), (8, -4.5))),
-                                 fill="#F3ECE5", stroke=MID, **{"stroke-width": 2.2})),
-                ("polygon", dict(points=" ".join(at(t, k) for t, k in ((0, 0), (3.2, 1.8), (3.2, -1.8))), fill=MID)),
+                                 fill=light, stroke=color, **{"stroke-width": 2.2})),
+                ("polygon", dict(points=" ".join(at(t, k) for t, k in ((0, 0), (3.2, 1.8), (3.2, -1.8))), fill=color)),
                 ("polyline", dict(points=f"{at(30, 4.5)} {at(30, -4.5)}", **stroke(2.2))),
                 ("polyline", dict(points=f"{at(8, 4.5)} {at(8, -4.5)}", **stroke(1.6)))]
     if name == "cap":                   # step 4: learning
-        return [("polygon", dict(points="8,15 26,15 26,24 17,28 8,24", fill="#F3ECE5", stroke=MID,
+        return [("polygon", dict(points="8,15 26,15 26,24 17,28 8,24", fill=light, stroke=color,
                                  **{"stroke-width": 2})),
-                ("polygon", dict(points="17,5 33,12 17,19 1,12", fill=MID)),
+                ("polygon", dict(points="17,5 33,12 17,19 1,12", fill=color)),
                 ("polyline", dict(points="29.5,13.5 29.5,24", **stroke(1.8))),
-                ("ellipse", dict(cx=29.5, cy=25.5, rx=2.2, ry=2.2, fill=MID))]
+                ("ellipse", dict(cx=29.5, cy=25.5, rx=2.2, ry=2.2, fill=color))]
     if name == "chat":                  # inference: the answer
-        return ([("rect", dict(x=2, y=3, width=30, height=21, rx=6, fill=MID)),
-                 ("polygon", dict(points="8,23 16,23 7,31", fill=MID))]
+        return ([("rect", dict(x=2, y=3, width=30, height=21, rx=6, fill=color)),
+                 ("polygon", dict(points="8,23 16,23 7,31", fill=color))]
                 + [("ellipse", dict(cx=cx, cy=13.5, rx=2.2, ry=2.2, fill="#FFFFFF")) for cx in (10, 17, 24)])
+    if name == "scale":                 # the judge
+        pans = [("polygon", dict(points=f"{x - 6},20 {x + 6},20 {x + 4},24 {x - 4},24", fill=color))
+                for x in (7, 27)]
+        strings = [("polyline", dict(points=f"{x - 5},20 {x},9 {x + 5},20", **stroke(1.4))) for x in (7, 27)]
+        return ([("polyline", dict(points="17,6 17,29", **stroke(2.6))),
+                 ("polyline", dict(points="9,30.5 25,30.5", **stroke(3, **{"stroke-linecap": "round"}))),
+                 ("polyline", dict(points="4,9 30,9", **stroke(2.4, **{"stroke-linecap": "round"}))),
+                 ("ellipse", dict(cx=17, cy=5, rx=2.6, ry=2.6, fill=color))] + strings + pans)
+    if name == "doc":                   # a document
+        return ([("polygon", dict(points="7,3 21,3 27,9 27,31 7,31", fill="#FFFFFF", stroke=color,
+                                  **{"stroke-width": 2})),
+                 ("polyline", dict(points="21,3 21,9 27,9", **stroke(1.6)))]
+                + [("polyline", dict(points=f"11,{y} 23,{y}", **stroke(1.6))) for y in (15, 20, 25)])
+    if name == "robot":                 # an LLM
+        return [("polyline", dict(points="17,3 17,8", **stroke(2))),
+                ("ellipse", dict(cx=17, cy=3, rx=2.2, ry=2.2, fill=color)),
+                ("rect", dict(x=6, y=8, width=22, height=18, rx=5, fill="#FFFFFF", stroke=color, **{"stroke-width": 2.2})),
+                ("ellipse", dict(cx=12.5, cy=16, rx=2.4, ry=2.4, fill=color)),
+                ("ellipse", dict(cx=21.5, cy=16, rx=2.4, ry=2.4, fill=color)),
+                ("polyline", dict(points="13,21.5 21,21.5", **stroke(1.8))),
+                ("rect", dict(x=2, y=13, width=3, height=8, rx=1, fill=color)),
+                ("rect", dict(x=29, y=13, width=3, height=8, rx=1, fill=color)),
+                ("rect", dict(x=11, y=27, width=12, height=5, rx=2, fill=color))]
+    if name == "dice":                  # sampling
+        return ([("rect", dict(x=4, y=4, width=26, height=26, rx=6, fill="#FFFFFF", stroke=color,
+                               **{"stroke-width": 2.2}))]
+                + [("ellipse", dict(cx=cx, cy=cy, rx=2.4, ry=2.4, fill=color))
+                   for cx, cy in ((11, 11), (23, 11), (17, 17), (11, 23), (23, 23))])
+    if name == "shuffle":               # reordering
+        return [("polyline", dict(points="3,10 11,10 21,24 26,24", **stroke(2.4))),
+                ("polyline", dict(points="3,24 11,24 21,10 26,10", **stroke(2.4))),
+                ("polygon", dict(points="25,5.5 32,10 25,14.5", fill=color)),
+                ("polygon", dict(points="25,19.5 32,24 25,28.5", fill=color))]
+    if name == "net":                   # a trained model
+        layers = (((6, 9), (6, 25)), ((17, 6), (17, 17), (17, 28)), ((28, 17),))
+        lines = [("polyline", dict(points=f"{a[0]},{a[1]} {b[0]},{b[1]}", **stroke(1.3)))
+                 for left, right in zip(layers, layers[1:]) for a in left for b in right]
+        return lines + [("ellipse", dict(cx=x, cy=y, rx=3.4, ry=3.4, fill=color)) for layer in layers for x, y in layer]
+    if name == "target":                # the target answer
+        return [("ellipse", dict(cx=17, cy=17, rx=14, ry=14, fill="#FFFFFF", stroke=color, **{"stroke-width": 2.2})),
+                ("ellipse", dict(cx=17, cy=17, rx=8.5, ry=8.5, fill="#FFFFFF", stroke=color, **{"stroke-width": 2.2})),
+                ("ellipse", dict(cx=17, cy=17, rx=3.5, ry=3.5, fill=color))]
+    if name == "chart":                 # evaluation
+        return ([("rect", dict(x=x, y=y, width=6, height=30 - y, rx=1, fill=color))
+                 for x, y in ((6, 18), (14, 11), (22, 5))]
+                + [("polyline", dict(points="3,31 31,31", **stroke(2)))])
     raise KeyError(name)
 
 
@@ -187,8 +237,9 @@ def svg_runs(left, y, runs, color):
 
 
 def to_svg(fig):
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">',
-           f'<rect width="{W}" height="{H}" fill="white"/>']
+    w, h = fig.w, fig.h
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">',
+           f'<rect width="{w}" height="{h}" fill="white"/>']
     for item in fig.items:
         kind = item["kind"]
         dash = f' stroke-dasharray="{item["dash"]}"' if item.get("dash") else ""
@@ -219,7 +270,8 @@ def to_svg(fig):
                 out.append(f'<polygon points="{" ".join(f"{x:.2f},{y:.2f}" for x, y in head)}" fill="{item["stroke"]}"/>')
         elif kind == "icon":
             scale = item["s"] / 34
-            out += [shape_svg(tag, attrs, item["x"], item["y"], scale) for tag, attrs in icon_shapes(item["name"])]
+            out += [shape_svg(tag, attrs, item["x"], item["y"], scale)
+                    for tag, attrs in icon_shapes(item["name"], item["color"], item["light"])]
     out.append("</svg>")
     return "\n".join(out) + "\n"
 
@@ -240,7 +292,9 @@ def vertex(id, value, st, x, y, w, h):
             f'<mxGeometry x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" as="geometry"/></mxCell>')
 
 
-def to_drawio(fig):
+def to_drawio(fig, name=None):
+    """name: the diagram's name in draw.io, "architecture <VERSION>" by default."""
+    name = name or f"architecture {VERSION}"
     cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>']
     for item in fig.items:
         kind, id = item["kind"], item["id"]
@@ -291,15 +345,17 @@ def to_drawio(fig):
                          + '</mxGeometry></mxCell>')
         elif kind == "icon":
             svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 34 34">'
-                   + "".join(shape_svg(tag, attrs) for tag, attrs in icon_shapes(item["name"])) + "</svg>")
+                   + "".join(shape_svg(tag, attrs)
+                             for tag, attrs in icon_shapes(item["name"], item["color"], item["light"]))
+                   + "</svg>")
             data = base64.b64encode(svg.encode()).decode()
             st = style(shape="image", html=1, imageAspect=0, aspect="fixed", image=f"data:image/svg+xml,{data}")
             cells.append(vertex(id, "", st, item["x"], item["y"], item["s"], item["s"]))
-    model = (f'<mxGraphModel dx="{W}" dy="{H}" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" '
-             f'arrows="1" fold="1" page="1" pageScale="1" pageWidth="{W}" pageHeight="{H}" math="0" shadow="0" '
+    model = (f'<mxGraphModel dx="{fig.w}" dy="{fig.h}" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" '
+             f'arrows="1" fold="1" page="1" pageScale="1" pageWidth="{fig.w}" pageHeight="{fig.h}" math="0" shadow="0" '
              f'background="#FFFFFF"><root>' + "".join(cells) + "</root></mxGraphModel>")
     return ('<mxfile host="app.diagrams.net" type="device">'
-            f'<diagram id="architecture-{VERSION}" name="architecture {VERSION}">{model}</diagram></mxfile>\n')
+            f'<diagram id="{name.replace(" ", "-")}" name="{name}">{model}</diagram></mxfile>\n')
 
 
 # ---------------------------------------------------------------- the figure

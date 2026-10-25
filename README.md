@@ -1087,6 +1087,8 @@ python scripts/inventory/dataset_stats.py eli5 --outputs outputs/eli5   # 另外
 
 ```bash
 python docs/figures/architecture.py --png /tmp/arch.png    # 写 docs/atomic_claims_架构图_<版本>.svg 和 .drawio，另画一张 PNG 预览
+python docs/figures/architecture_v4.py --png-dir /tmp      # v4 的三个备选方案 A / B / C，各写 .svg 和 .drawio；--only A 只写一个
+python docs/figures/architecture_v5.py --png-dir /tmp      # v5：选定的主图（v4 的方案 A 减字、加图标、英文按论文的写法）
 python docs/figures/svg_render.py docs/atomic_claims_架构图_v3.svg /tmp/v3.png   # 只把一张 SVG 画成 PNG
 ```
 
@@ -1104,3 +1106,14 @@ python docs/figures/svg_render.py docs/atomic_claims_架构图_v3.svg /tmp/v3.pn
   - 四个模块编号 1–4，各配一个图标；
   - 评测不进主图，放到实验部分；
   - DPO 阶段做完后补进第 4 步，再出新版本。
+- 10-25：v4 出三个备选方案，不沿用 v3 的风格，由 `architecture_v4.py` 生成（画图的部分仍用 `architecture.py` 的）：
+  - A：四个模块的流水线，第 4 步含 DPO，下面一行是推理；
+  - B：上面一行是训练流程，下面是共享的判定器，从三处调用（造目标、挑负例、评测）；
+  - C：一条真实的训练记录（`align/train/13741`，取自 `outputs_label_full`）从输入走到目标回答和偏好对。
+  - 三版都把每条陈述的写法画成 assert / hedge / omit 三段（对应阶段总结 1.5.2 的三支决策），颜色一致；画布约 1300 像素宽、文字不小于 15 像素，按 7 英寸宽印出时约 6 磅。
+  - 文件名 `atomic_claims_架构图_v4A.svg` 等；同样不覆盖已有文件，改了就把 `VERSION` 加一。
+- 10-25：主图选方案 A，出 v5（`architecture_v5.py`，用 v4 的画法和配色）：
+  - 说明性的字换成图标：LLM 写、骰子采样、网络表示训练出的模型、天平表示三关、靶心表示目标回答；
+  - 证据的三种符号加了图例；
+  - 英文改成论文的写法，标题用名词短语（Decomposition、Three-gate judgment、Target construction、Training、Inference）。
+  - 去掉的说明（两个 NLI 加 LLM 裁决、换问法打乱文档两次、采样温度等）写进图注。

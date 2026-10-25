@@ -38,6 +38,8 @@ FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "figures"))
 import architecture  # noqa: E402  (docs/figures is not a package)
+import architecture_v4  # noqa: E402
+import architecture_v5  # noqa: E402
 import svg_render  # noqa: E402
 
 
@@ -4824,6 +4826,63 @@ class ArchitectureFigureTest(unittest.TestCase):
         fig.text(110, 104, "Stability", 20)
         fig.text(5, 100, "edge", 20, anchor="end")
         self.assertEqual(architecture.overlaps(fig), [("Alignment", "Stability"), ("edge", "画布边缘")])
+
+
+@unittest.skipUnless(_has_pango(), "needs the system's cairo and pango")
+class ArchitectureV4FigureTest(unittest.TestCase):
+    def test_each_option_writes_both_files_and_they_are_not_overwritten(self):
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(architecture_v4.main(["--out-dir", root]), 0)
+            for option in architecture_v4.OPTIONS:
+                stem = os.path.join(root, f"atomic_claims_架构图_{architecture_v4.VERSION}{option}")
+                svg = ET.parse(stem + ".svg").getroot()
+                fig = architecture_v4.BUILDERS[option]()
+                self.assertEqual((svg.get("width"), svg.get("height")), (str(fig.w), str(fig.h)))
+                cells = ET.parse(stem + ".drawio").getroot().findall(".//mxCell")
+                ids = [c.get("id") for c in cells]
+                self.assertEqual(len(ids), len(set(ids)))
+                for edge in (c for c in cells if c.get("edge")):
+                    for end in ("source", "target"):
+                        self.assertIn(edge.get(end) or "1", ids)
+                texts = [t.text for t in svg.iter("{http://www.w3.org/2000/svg}text")]
+                for word in ("hedge", "assert") if option != "C" else ("c1 ① → assert", "c2 ④ → hedge"):
+                    self.assertIn(word, texts)
+            before = os.path.getmtime(stem + ".svg")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(architecture_v4.main(["--out-dir", root, "--only", "A"]), 1)
+            self.assertIn("已经存在", err.getvalue())
+            self.assertEqual(os.path.getmtime(stem + ".svg"), before)
+            self.assertEqual(architecture_v4.main(["--out-dir", root, "--only", "A", "--force"]), 0)
+
+    def test_no_text_overlaps_another_or_leaves_the_canvas(self):
+        for option, build in architecture_v4.BUILDERS.items():
+            with self.subTest(option=option):
+                self.assertEqual(architecture.overlaps(build()), [])
+
+    def test_the_main_figure_v5_writes_both_files_without_overlaps(self):
+        import xml.etree.ElementTree as ET
+        self.assertEqual(architecture.overlaps(architecture_v5.build()), [])
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(architecture_v5.main(["--out-dir", root]), 0)
+            stem = os.path.join(root, "atomic_claims_架构图_v5")
+            cells = ET.parse(stem + ".drawio").getroot().findall(".//mxCell")
+            ids = [c.get("id") for c in cells]
+            for edge in (c for c in cells if c.get("edge")):
+                self.assertIn(edge.get("source") or "1", ids)
+                self.assertIn(edge.get("target") or "1", ids)
+            texts = [t.text for t in ET.parse(stem + ".svg").getroot().iter("{http://www.w3.org/2000/svg}text")]
+            for word in ("Three-gate judgment", "Evidence support", "Alignment", "Stability", "hedge"):
+                self.assertIn(word, texts)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(architecture_v5.main(["--out-dir", root]), 1)
+
+    def test_option_c_shows_the_record_as_labelled(self):
+        """The example's claims, marks and labels are those of align/train/13741 (outputs_label_full)."""
+        labels = [(aspect, label, sorted(marks.items())) for _, marks, aspect, label in architecture_v4.EXAMPLE_CLAIMS]
+        self.assertEqual(labels, [("a1", "1", [(3, "+")]), ("a1", "4", [(1, "?"), (4, "?")]),
+                                  ("a2", "NE", []), ("a2", "NE", [])])
+        self.assertTrue(architecture_v4.EXAMPLE_TARGET[2][0].startswith("No answer was found in the search results for:"))
 
 if __name__ == "__main__":
     unittest.main()
