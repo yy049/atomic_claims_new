@@ -96,7 +96,7 @@ def _quote(n, text):
 
 
 class Pipeline:
-    def __init__(self, cfg, llm, nli, stats):
+    def __init__(self, cfg, llm, nli, stats, raise_errors=False):
         self.cfg = cfg["pipeline"]
         self.dataset_cfg = cfg.get("datasets", {})
         self.policy = cfg["nli"].get("policy", "arbitrate")
@@ -106,6 +106,10 @@ class Pipeline:
         self._judge_cache = {}
         self._errors_in_a_row = 0
         self.aborted = None      # set to a message once the run should stop
+        # Stage 1 keeps a unit that hit an error (status "error") and retries it on resume.
+        # Stage 2 saves whole records and never splits them again, so there the error is
+        # raised: the record fails, goes to the errors file, and a rerun redoes it.
+        self.raise_errors = raise_errors
 
     def _count(self, name, n=1):
         self.stats[name] = self.stats.get(name, 0) + n
@@ -414,10 +418,7 @@ class Pipeline:
                           "idx": unit.idx, "text": unit.text, "status": "failed", "claims": [],
                           "rounds": 0, "issues": [{"code": err.code, "message": str(err)}]}
                 self._count(f"issue.{err.code}")
-            except Exception as err:  # keep the run alive; errored units are retried on resume
-                record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
-                          "idx": unit.idx, "text": unit.text, "status": "error", "claims": [],
-                          "rounds": 0, "issues": [{"code": "error", "message": repr(err)}]}
+            except Exception as err:
                 # A dead model server fails every unit: stop instead of marking the whole
                 # dataset as errors.
                 self._errors_in_a_row += 1
@@ -425,6 +426,13 @@ class Pipeline:
                 if limit and self._errors_in_a_row >= limit and not self.aborted:
                     self.aborted = f"{limit} units failed in a row, last error: {err!r}"
                     self.llm.aborted = True
+                if self.raise_errors:
+                    self._count("unit.error")
+                    raise
+                # keep the run alive; errored units are retried on resume
+                record = {"key": unit.key, "sample_id": unit.sample_id, "dataset": unit.dataset,
+                          "idx": unit.idx, "text": unit.text, "status": "error", "claims": [],
+                          "rounds": 0, "issues": [{"code": "error", "message": repr(err)}]}
         self._count(f"unit.{record['status']}")
         return record
 

@@ -509,7 +509,7 @@ class Writer:
         self.cfg, self.labeling = cfg["targets"], cfg["labeling"]
         self.llm, self.stats = llm, stats
         self.gates = Gates(cfg, llm, nli, stats)
-        self.pipeline = Pipeline(cfg, llm, nli, stats)
+        self.pipeline = Pipeline(cfg, llm, nli, stats, raise_errors=True)
 
     def _count(self, name, n=1):
         self.stats[name] = self.stats.get(name, 0) + n

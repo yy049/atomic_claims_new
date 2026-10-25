@@ -297,6 +297,10 @@ bash scripts/cluster/run_job.sh label --responses --output-dir outputs_pilot_v3 
 每条陈述的 `citations` 是所在句子引用的文档，`cited_support` 表示被引用的文档里有没有支持它的）
 和 `responses_stats.json`（正例与负例的标签分布、引用是否对得上、矛盾类型）。
 
+拆句时哪一句出了错（请求失败、显存不够等，不是模型的输出不合格），整题算出错：不写进 `responses.jsonl`，
+原因记在 `responses_errors.jsonl`，重跑同一条命令只做这些题。目标回答的核对（`targets_errors.jsonl`）和
+模型回答的标注（第 16 步，`errors.jsonl`）也是这样。第一阶段不同：出错的句子记成 `error`，续跑时重做。
+
 ### 三档目标回答
 
 两侧都标完以后，由带标签的陈述写出每条记录的目标回答（微调用）：

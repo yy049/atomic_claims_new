@@ -213,7 +213,7 @@ async def run(cfg, output_dir):
     nli = NLIService(cfg["nli"], stats)
     llm = LLMClient(cfg["llm"], stats)
     gates = Gates(cfg, llm, nli, stats)
-    pipeline = Pipeline(cfg, llm, nli, stats)
+    pipeline = Pipeline(cfg, llm, nli, stats, raise_errors=True)
     slots = asyncio.Semaphore(cfg["labeling"]["item_concurrency"])
     started = time.time()
     finished = failed = 0

@@ -364,12 +364,12 @@ class PipelineTest(unittest.TestCase):
     QUESTION = "Who wrote Hallelujah?"
     SENTENCE = "Leonard Cohen wrote Hallelujah in 1984 and John Cale covered Hallelujah in 1991."
 
-    def make(self, llm, **overrides):
+    def make(self, llm, raise_errors=False, **overrides):
         cfg = load_config()
         cfg["nli"]["backend"] = "mock"
         cfg["pipeline"].update(overrides)
         stats = {}
-        return Pipeline(cfg, llm, NLIService(cfg["nli"], stats), stats), stats
+        return Pipeline(cfg, llm, NLIService(cfg["nli"], stats), stats, raise_errors=raise_errors), stats
 
     def unit(self, must_keep=(), dataset="asqa"):
         return Unit("s::0", "s", dataset, 0, self.SENTENCE, self.QUESTION,
@@ -602,6 +602,17 @@ class PipelineTest(unittest.TestCase):
     def test_llm_error_is_recorded(self):
         record, _ = self.run_unit(ScriptedLLM([]))
         self.assertEqual(record["status"], "error")
+
+    def test_stage_two_raises_the_error_of_a_unit(self):
+        async def go():
+            pipeline, stats = self.make(ScriptedLLM([]), raise_errors=True, max_consecutive_errors=2)
+            for _ in range(2):
+                with self.assertRaises(LLMError):
+                    await pipeline.process_unit(self.unit())
+            return pipeline.aborted, stats
+        aborted, stats = asyncio.run(go())
+        self.assertEqual(stats["unit.error"], 2)
+        self.assertIn("2 units failed in a row", aborted)        # a dead server still stops the run
 
     def test_unprocessable_unit_fails_without_counting_as_server_error(self):
         class TooLong(ScriptedLLM):
@@ -2055,6 +2066,62 @@ class LabelCliTest(unittest.TestCase):
             self.assertEqual((stats["question_kinds"], stats["questions_with_readings"]), ({"none": 1}, 0))
             self.assertEqual(stats["answer_gate_flip_rate_same_ask_point_count"], 0.0)
 
+
+    def test_a_unit_error_fails_the_record_in_every_stage_two_step(self):
+        """Stage 2 keeps no file of units: a unit that hits an error (say CUDA out of memory
+        while it is checked) must fail its whole record, which then goes to the errors file
+        and is labelled by the next run, instead of being saved without that sentence."""
+        original = Pipeline._run_unit
+
+        def first_unit_fails():
+            calls = []
+
+            async def run_unit(pipeline, unit):
+                calls.append(unit.key)
+                if len(calls) == 1:
+                    raise RuntimeError("CUDA out of memory")
+                return await original(pipeline, unit)
+            return mock.patch.object(Pipeline, "_run_unit", run_unit)
+
+        def read(path):
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as f:
+                return [json.loads(line) for line in f]
+
+        def errored(record):
+            return any(s.get("status") == "error" for side in [record, *record.values()] if isinstance(side, dict)
+                       for s in side.get("sentences") or [])
+
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            train, models = os.path.join(root, "train"), os.path.join(root, "models")
+            self.assertEqual(self.run_cli(root, "--output-dir", train)[0], 0)
+            docs = self.write_eval(root)        # after the training side, which leaves out evaluation questions
+            self.write_generations(root, "ev", {"asqa": ["The Mayflower anchored at Provincetown Harbor on "
+                                                         "November 11, 1620 [1]."],
+                                                "qampari": ["Provincetown Harbor [1], Patuxet [2]."]}, docs)
+            steps = [(train, "responses.jsonl", "responses_errors.jsonl", ("--responses",), 1),
+                     (train, "targets.jsonl", "targets_errors.jsonl", ("--targets",), 1),
+                     (os.path.join(models, "ev", "t0.5-s42"), "outputs.jsonl", "errors.jsonl",
+                      ("--outputs", os.path.join(root, "trust"), "--from", os.path.join(root, "out"),
+                       "--rows", "ev"), 2)]
+            for folder, name, errors, extra, total in steps:
+                output_dir = train if folder == train else models
+                with first_unit_fails():
+                    code, text = self.run_cli(root, "--output-dir", output_dir, *extra)
+                self.assertEqual(code, 1, name)
+                saved, failed = read(os.path.join(folder, name)), read(os.path.join(folder, errors))
+                self.assertEqual((len(saved), len(failed)), (total - 1, 1), name)
+                self.assertIn("CUDA out of memory", failed[0]["error"])
+                self.assertNotIn(failed[0]["id"], {r["id"] for r in saved})
+                code, text = self.run_cli(root, "--output-dir", output_dir, *extra)    # the rerun
+                self.assertEqual(code, 0, name)
+                saved = read(os.path.join(folder, name))
+                self.assertEqual(len(saved), total, name)
+                self.assertIn(failed[0]["id"], {r["id"] for r in saved})
+                self.assertFalse(any(errored(r) for r in saved), name)
+                self.assertEqual(read(os.path.join(folder, errors)), [], name)
 
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
     PLACE = "Which place is named in the documents?"
