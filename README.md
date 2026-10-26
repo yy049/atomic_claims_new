@@ -493,7 +493,7 @@ bash scripts/train/train_sft.sh evidence        # 不经过 PBS，在当前终�
 - 用 conda 环境 `CONDA_ENV`（默认 `trust_align`，装法见下）跑，与提交时激活的是哪个环境无关；
   也可以用 `ENV_BIN=/path/to/env/bin` 指定。作业到了 GPU 节点上才找这个环境（`scripts/common/find_env.sh`：
   `conda env list`，再 `~/.conda/envs/`），找不到就停下：提交作业的 gatk1 上看不到 C3-H200 上的环境，
-  提交时找不到只提示一句。
+  提交时找不到只提示一句。在终端里 `source` 它时，换了 `CONDA_ENV` 会重新找；手动设的 `ENV_BIN` 不动。
 - 环境变量：`TRUST_ALIGN`（默认 `/data/t_2014041/25_yy/projects/trust-align`）、`MODEL`（默认
   `/data/t_2014041/models/Meta-Llama-3-8B-Instruct`；路径里必须有 `llama-3`，Trust-Align 的脚本按它选对话模板）、
   `GPU_COUNT`（默认 2）、`PER_DEVICE`（默认 2）、`BATCH`（默认 72）、`TRAIN_GPUS`（手动指定 GPU，必须是 nvidia-smi

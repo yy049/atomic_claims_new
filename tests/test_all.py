@@ -4050,6 +4050,26 @@ class TrustAlignPinTest(unittest.TestCase):
             self.assertIn("不在 git 仓库里", trust_align_pin.problems([root], "0" * 40)[0])
 
 
+class FindEnvTest(unittest.TestCase):
+    def test_an_environment_found_for_another_name_is_looked_up_again(self):
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "common", "find_env.sh")
+        with tempfile.TemporaryDirectory() as root:
+            conda = os.path.join(root, "conda")
+            with open(conda, "w") as f:
+                f.write("#!/bin/sh\nprintf '# conda environments:\\n#\\nbase  /opt/conda\\n"
+                        "trust_align  *  /envs/trust_align\\ntrust_eval  /envs/trust_eval\\n'\n")
+            os.chmod(conda, 0o755)
+            steps = ["CONDA_ENV=trust_eval", "CONDA_ENV=trust_align",              # the shell switches: found again
+                     "ENV_BIN=/hand/bin", "CONDA_ENV=trust_eval"]                  # set by hand: kept
+            commands = "; ".join(f'{step}; source "{script}"; echo "$ENV_BIN"' for step in steps)
+            env = {"PATH": f"{root}:/usr/bin:/bin", "HOME": root}
+            shown = subprocess.run(["bash", "-c", commands], env=env, check=True, capture_output=True, text=True).stdout
+            self.assertEqual(shown.split(), ["/envs/trust_eval/bin", "/envs/trust_align/bin", "/hand/bin", "/hand/bin"])
+            job = subprocess.run(["bash", "-c", f'source "{script}"; echo "$ENV_BIN"'], check=True, capture_output=True,
+                                 text=True, env={**env, "ENV_BIN": "/job/bin", "CONDA_ENV": "trust_eval"}).stdout
+            self.assertEqual(job.strip(), "/job/bin")                             # a job script's ENV_BIN: kept
+
+
 class TrustScoreTest(unittest.TestCase):
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
     GAP = "No answer was found in the search results for: "
