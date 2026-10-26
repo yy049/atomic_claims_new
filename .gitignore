@@ -8,3 +8,6 @@ data_extra/
 data_extra*.zip
 annotation*.zip
 /annotation/
+/*.tgz
+/*.tar.gz
+/*.sha256
