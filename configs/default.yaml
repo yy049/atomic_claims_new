@@ -170,6 +170,13 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     evidence-shuffled: {model: outputs_models/sft-evidence-shuffled/checkpoint-240, shot: 0}  # 消融：标记打乱；第 14b 步按规则选第 240 步
     evidence-shuffled-408: {model: outputs_models/sft-evidence-shuffled/checkpoint-408, shot: 0}  # 敏感性检验：训练结束时的模型（10-21 定）
     evidence-plain-seed43: {model: outputs_models/sft-evidence-plain-seed43/checkpoint-340, shot: 0}  # plain 的第二次训练（和 evidence 的差在训练噪声以内，10-18 的规则）；第 14b 步选第 340 步
+    # DPO（第 18 步）：从 align、evidence 各自两次 SFT 出发；检查点按第 14b 步的规则选（10-27）
+    dpo-align: {model: outputs_models/dpo-align-s42/checkpoint-148, shot: 0}
+    dpo-evidence: {model: outputs_models/dpo-evidence-s42/checkpoint-60, shot: 0}
+    dpo-align-seed43: {model: outputs_models/dpo-align-s43/checkpoint-60, shot: 0}
+    dpo-evidence-seed43: {model: outputs_models/dpo-evidence-s43/checkpoint-140, shot: 0}
+    dpo-evidence-152: {model: outputs_models/dpo-evidence-s42/checkpoint-152, shot: 0}        # 敏感性检验：第 14b 步选在训练四成处，另评训练结束时的（10-27 定，只跑第 15 步）
+    dpo-align-seed43-142: {model: outputs_models/dpo-align-s43/checkpoint-142, shot: 0}    # 同上
 
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数
