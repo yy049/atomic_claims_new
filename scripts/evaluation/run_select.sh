@@ -15,6 +15,8 @@
 # with the most free memory, each with at least MIN_FREE_MIB free (default 80000: vLLM takes
 # select.gpu_memory_utilization = 0.5 of an H200), are picked here at once (scripts/common/pick_gpus.sh).
 # A run stopped half-way goes on where it left off: generated checkpoints are skipped.
+# SELECT_ARGS: more options for select_checkpoint.py generate, e.g. the DPO checkpoints (step 18):
+#   SELECT_ARGS="--prefix dpo --out-dir outputs_select_dpo" bash scripts/evaluation/run_select.sh evidence-s42 align-s42
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid>
 
 set -euo pipefail
@@ -49,9 +51,9 @@ for VERSION in "$@"; do
     GPU=$(cut -d, -f"$i" <<< "$GPUS")
     OUT="logs/select-$VERSION-$STAMP.out"
     echo "run on $(hostname) at $(date), GPU $GPU, environment $ENV_BIN," \
-         "atomic_claims $(git rev-parse --short HEAD 2> /dev/null || echo '?')" > "$OUT"
+         "atomic_claims $(git rev-parse --short HEAD 2> /dev/null || echo '?')${SELECT_ARGS:+, options $SELECT_ARGS}" > "$OUT"
     # setsid: a session of its own, so logging out does not stop it and kill -- -<pid> stops all of it
-    CUDA_VISIBLE_DEVICES=$GPU setsid python scripts/evaluation/select_checkpoint.py generate "$VERSION" >> "$OUT" 2>&1 < /dev/null &
+    CUDA_VISIBLE_DEVICES=$GPU setsid python scripts/evaluation/select_checkpoint.py generate "$VERSION" ${SELECT_ARGS:-} >> "$OUT" 2>&1 < /dev/null &
     echo "$VERSION: pid $!, GPU $GPU, output $OUT"
 done
 echo "follow: tail -f logs/select-*-$STAMP.out"

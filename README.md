@@ -553,6 +553,15 @@ conda activate trust_eval
 python scripts/evaluation/select_checkpoint.py score evidence align    # 生成完以后挑；没跑完时先算已有的检查点
 ```
 
+DPO 的检查点（第 18 步）用同一条规则挑。`--prefix dpo` 读 `outputs_models/dpo-<起点>/checkpoint-*`，
+版本名写起点名（`dpo.starts`），各用自己那一组（`evidence` / `align`）的验证集：
+
+```bash
+SELECT_ARGS="--prefix dpo --out-dir outputs_select_dpo" bash scripts/evaluation/run_select.sh evidence-s42 align-s42
+python scripts/evaluation/select_checkpoint.py score evidence-s42 align-s42 --prefix dpo --out-dir outputs_select_dpo \
+    --set select.earliest_step=60                                      # DPO 选到第 40 步或更早的，先讨论
+```
+
 - **生成**（`select_checkpoint.py generate`，由 `run_select.sh` 在后台调用）：
   - 读 `outputs_train/<版本>/sft/test.jsonl` 和 `outputs_models/sft-<版本>/checkpoint-*`；
   - 每个检查点单独开一个进程跑 vLLM（vLLM 不归还显存）；

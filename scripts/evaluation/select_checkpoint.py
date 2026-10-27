@@ -14,7 +14,10 @@ with the settings. The prompt is the record's user message in the checkpoint's o
 decoding of Trust-Score's evaluation (select.*), the way trust_eval's batch_generate does it: the
 checkpoint picked here sees the same kind of input as in the evaluation. A checkpoint whose .json
 exists is skipped; delete it to redo that checkpoint. scripts/evaluation/run_select.sh runs this in the
-background on the GPU node, one GPU per version. `one --samples N` draws N answers per record
+background on the GPU node, one GPU per version. With --prefix dpo the training runs are
+<models-root>/dpo-<starting point>/ (scripts/train/train_dpo.sh) and the versions are the starting points of
+configs/default.yaml dpo.starts (evidence-s42, align-s43, ...), each generating on its arm's validation split:
+the DPO checkpoints are picked by the same rule as the SFT ones. `one --samples N` draws N answers per record
 (vLLM's n; with --set select.temperature=1.0 for step 18's DPO samples, scripts/dpo/dpo_pairs.py):
 each line keeps the first as `output` and all N under `samples`.
 
@@ -51,7 +54,8 @@ CLASSES = ("refuse", "marked", "answer")
 CLASS_NAMES = {"refuse": "拒答", "marked": "带标记作答", "answer": "作答"}
 _CHECKPOINT = re.compile(r"^checkpoint-(\d+)$")
 _DOCUMENT = re.compile(r"^Document \[(\d+)\]", re.M)
-_SEED_RUN = re.compile(r"-seed\d+$")       # sft-<version>-seed<N>: another training run of <version>
+# sft-<version>-seed<N>: another training run of <version>; dpo-<arm>-s<N>: a DPO starting point of <arm>
+_SEED_RUN = re.compile(r"-(?:seed|s)\d+$")
 
 
 def behaviour(text, cfg):
@@ -161,7 +165,7 @@ def generate_one(checkpoint, data_path, out_base, cfg, samples=1):
 def generate(args, cfg):
     """Every checkpoint of every version not generated yet, each in a fresh process."""
     for version in args.versions:
-        model_dir = os.path.join(args.models_root, f"sft-{version}")
+        model_dir = os.path.join(args.models_root, f"{args.prefix}-{version}")
         data = os.path.join(args.data_root, _SEED_RUN.sub("", version), "sft", "test.jsonl")
         for path, what in ((model_dir, "训练输出"), (data, "验证集")):
             if not os.path.exists(path):
@@ -303,7 +307,7 @@ def print_selection(result, expected=None):
 def score(args, cfg):
     shown = False
     for version in args.versions:
-        model_dir = os.path.join(args.models_root, f"sft-{version}")
+        model_dir = os.path.join(args.models_root, f"{args.prefix}-{version}")
         result = score_version(version, args.out_dir, model_dir, cfg)
         if result is None:
             print(f"{version}：{os.path.join(args.out_dir, version)} 下还没有生成结果。", file=sys.stderr)
@@ -321,7 +325,9 @@ def main(argv=None):
                         help="generate: run the checkpoints (GPU); score: pick from the generations; "
                              "one: a single checkpoint (what generate runs in a process of its own)")
     parser.add_argument("names", nargs="+", help="versions (evidence, align, ...); for one: CHECKPOINT DATA OUT_BASE")
-    parser.add_argument("--models-root", default="outputs_models", help="where sft-<version>/ are")
+    parser.add_argument("--models-root", default="outputs_models", help="where <prefix>-<version>/ are")
+    parser.add_argument("--prefix", choices=("sft", "dpo"), default="sft",
+                        help="the training runs: sft-<version>/ (train_sft.sh) or dpo-<starting point>/ (train_dpo.sh)")
     parser.add_argument("--data-root", default="outputs_train", help="where <version>/sft/test.jsonl are")
     parser.add_argument("--out-dir", default="outputs_select")
     parser.add_argument("--config")

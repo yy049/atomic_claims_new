@@ -3931,6 +3931,32 @@ class SelectCheckpointTest(unittest.TestCase):
             self.assertEqual(code, 0, text)
             self.assertEqual(call.call_args.args[0][4:6], [os.path.join(data, "evidence", "sft", "test.jsonl"),
                                                            os.path.join(out, "evidence-seed43", "checkpoint-20")])
+            # a DPO starting point (train_dpo.sh: dpo-<arm>-s<N>) generates on its arm's split, picked by the same rule
+            for step in (20, 152):
+                os.makedirs(os.path.join(models, "dpo-evidence-s43", f"checkpoint-{step}"))
+            dpo_out = os.path.join(root, "select_dpo")
+            with mock.patch.object(select_checkpoint.subprocess, "call", return_value=0) as call:
+                code, text = self.run_script("generate", "evidence-s43", "--prefix", "dpo", "--models-root", models,
+                                             "--data-root", data, "--out-dir", dpo_out)
+            self.assertEqual(code, 0, text)
+            self.assertEqual([c.args[0][3:6] for c in call.call_args_list],
+                             [[os.path.join(models, "dpo-evidence-s43", f"checkpoint-{s}"),
+                               os.path.join(data, "evidence", "sft", "test.jsonl"),
+                               os.path.join(dpo_out, "evidence-s43", f"checkpoint-{s}")] for s in (20, 152)])
+            code, text = self.run_script("generate", "evidence-s43", "--models-root", models, "--data-root", data,
+                                         "--out-dir", dpo_out)          # without --prefix dpo: sft-evidence-s43
+            self.assertEqual(code, 1)
+            self.assertIn("sft-evidence-s43", text)
+            # scoring reads the DPO run beside the generations: no perplexity there, one checkpoint still missing
+            self.write_generations(os.path.join(dpo_out, "evidence-s43"), 20, [self.REFUSAL], [self.REFUSAL])
+            with open(os.path.join(models, "dpo-evidence-s43", "trainer_state.json"), "w") as f:
+                json.dump({"global_step": 152, "log_history": [{"step": 20, "eval_loss": 0.6}]}, f)
+            code, text = self.run_script("score", "evidence-s43", "--prefix", "dpo", "--models-root", models,
+                                         "--out-dir", dpo_out)
+            self.assertEqual(code, 0, text)
+            self.assertIn("还差 1 个", text)
+            with open(os.path.join(dpo_out, "evidence-s43", "selection.json"), encoding="utf-8") as f:
+                self.assertIsNone(json.load(f)["checkpoints"][0]["perplexity"])
 
     def test_one_checkpoint_is_generated_as_trust_eval_does_it(self):
         class Tokenizer:
