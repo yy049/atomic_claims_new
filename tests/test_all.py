@@ -30,9 +30,9 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import download_model, main_table, select_checkpoint, trust_score
+from scripts.evaluation import download_model, main_table, pick_ta_checkpoint, select_checkpoint, trust_score
 from scripts.inventory import dataset_stats, inspect_prompts
-from scripts.train import check_dpo_data, export_training
+from scripts.train import check_dpo_data, export_ta_repro, export_training
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -4715,6 +4715,116 @@ class CheckDpoDataTest(unittest.TestCase):
                 f.write('    elif "llama-3" in model_args.model_name_or_path.lower():\n'
                         '        tokenizer.chat_template = "{{ \'<|eot_id|>\' }}\\n"\n')
             self.assertEqual(check_dpo_data.sft_template(root), "{{ '<|eot_id|>' }}\n")
+
+    def test_tas_own_pairs_are_counted_as_dpo_py_sees_them_not_held_against_them(self):
+        templated = {"prompt": "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nP<|eot_id|>",
+                     "chosen": "A", "rejected": "A"}
+        twice = {"chosen_input_ids": [1, 5, 1, 6], "rejected_input_ids": [1, 5, 1, 6]}      # 1 = BOS
+        notes = lambda row, dpo, lengths: check_dpo_data.as_is_notes(row, dpo, 1, lengths, 10, 6)   # noqa: E731
+        self.assertEqual(notes(templated, twice, {"prompt": 7, "chosen": 11, "rejected": 9}),
+                         ["templated", "bos", "same_sides", "too_long", "prompt_cut"])
+        once = {"chosen_input_ids": [1, 5, 6], "rejected_input_ids": [1, 5, 7]}
+        self.assertEqual(notes({"prompt": "P", "chosen": "A", "rejected": "B"}, once,
+                               {"prompt": 6, "chosen": 10, "rejected": 8}), [])
+
+
+class ExportTaReproTest(unittest.TestCase):
+    DOCS = [("Plymouth Colony", "The Mayflower anchored at Provincetown Harbor on November 11, 1620.")]
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+    CHAT = "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|>"
+
+    def write_data(self, root):
+        sft = {"train": [("Where did they land?", "Provincetown [1]."), ("An evaluation question?", "x [1]."),
+                         ("Who sailed?", self.REFUSAL)],
+               "test": [("An evaluation question?", "x [1]."), ("When?", "1620 [1].")]}
+        for split, records in sft.items():
+            os.makedirs(os.path.join(root, "sft", split))
+            with open(os.path.join(root, "sft", split, "data.jsonl"), "w") as f:
+                for question, chosen in records:
+                    f.write(json.dumps({"prompt_id": question[:5],
+                                        "messages": [{"role": "user", "content": alce_prompt(question, self.DOCS)},
+                                                     {"role": "assistant", "content": chosen}]}) + "\n")
+                f.write(json.dumps({"messages": [{"role": "user", "content": "no layout"},
+                                                 {"role": "assistant", "content": "y"}]}) + "\n")
+        align = {"train": [("Where did they land?", "Provincetown [1].", self.REFUSAL),
+                           ("Who sailed?", self.REFUSAL, self.REFUSAL),                 # the same text on both sides
+                           ("an EVALUATION question ?", "x [1].", self.REFUSAL)],
+                 "test": [("When?", "1620 [1].", self.REFUSAL)]}
+        for split, records in align.items():
+            os.makedirs(os.path.join(root, "align", split))
+            with open(os.path.join(root, "align", split, "data.jsonl"), "w") as f:
+                for question, chosen, rejected in records:
+                    f.write(json.dumps({"prompt": self.CHAT.format(alce_prompt(question, self.DOCS)),
+                                        "chosen": chosen, "rejected": rejected}) + "\n")
+        os.makedirs(os.path.join(root, "eval"))
+        with open(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"), "w") as f:
+            json.dump([{"question": "An evaluation question?", "answers": [["a"]], "docs": []}], f)
+
+    def run_main(self, root, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = export_ta_repro.main([
+                "--sft-out", os.path.join(root, "out", "ta-repro"), "--dpo-out", os.path.join(root, "dpo", "ta-repro"),
+                "--jsonl-only", "--set", f"paths.evidence.sft={root}/sft", "--set", f"paths.evidence.align={root}/align",
+                "--set", f"paths.evidence.trust_score={root}/eval", *extra])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_tas_sets_are_copied_as_they_are_without_the_evaluation_questions(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_data(root)
+            code, text = self.run_main(root)
+            self.assertEqual(code, 0, text)
+            def read(*path):
+                with open(os.path.join(root, *path), encoding="utf-8") as f:
+                    return [json.loads(line) for line in f] if path[-1].endswith(".jsonl") else json.load(f)
+            sft = read("sft", "train", "data.jsonl")
+            self.assertEqual(read("out", "ta-repro", "sft", "train.jsonl"), [sft[0], sft[2], sft[3]])   # order, columns kept
+            self.assertEqual(read("out", "ta-repro", "sft", "test.jsonl"), read("sft", "test", "data.jsonl")[1:])  # both splits
+            self.assertEqual(read("dpo", "ta-repro", "train.jsonl"), read("align", "train", "data.jsonl")[:2])  # normalised
+            train = read("out", "ta-repro", "export_stats.json")["splits"]["train"]
+            self.assertEqual((train["records"], train["kept"], train["left_out"]),
+                             (4, 3, [{"id": "sft/train/1", "question": "An evaluation question?"}]))
+            self.assertEqual((train["unparsed"], train["positive_refuses"]), (["sft/train/3"], 1))
+            manifest = read("dpo", "ta-repro", "manifest.json")
+            self.assertEqual((manifest["splits"]["train"]["same_sides"], manifest["splits"]["train"]["templated_prompts"]),
+                             (1, 2))
+            self.assertEqual(len(manifest["inputs"]), 2)
+            self.assertIn("去掉评测题 1 题、1 条，剩 3 条", text)
+            self.assertIn("照原样留着", text)
+            code, text = self.run_main(root)                    # an export once trained on is not replaced
+            self.assertEqual(code, 1)
+            self.assertIn("--force", text)
+            self.assertEqual(self.run_main(root, "--force")[0], 0)
+
+    def test_without_the_evaluation_sets_nothing_is_written(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_data(root)
+            os.remove(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"))
+            code, text = self.run_main(root)
+            self.assertEqual(code, 1)
+            self.assertIn("找不到评测集的题", text)
+            self.assertFalse(os.path.exists(os.path.join(root, "out")))
+
+
+class PickTaCheckpointTest(unittest.TestCase):
+    def test_the_lowest_validation_loss_from_half_the_training_on(self):
+        evals = {20: 0.30, 40: 0.35, 60: 0.33, 80: 0.34, 100: 0.33}
+        self.assertEqual(pick_ta_checkpoint.pick(evals, 100, [20, 40, 60, 80, 100]), 60)    # 20 is too early
+        self.assertEqual(pick_ta_checkpoint.pick(evals, 100, [20, 40, 80, 100]), 100)       # 60 not saved
+        self.assertEqual(pick_ta_checkpoint.pick({**evals, 100: 0.33}, 100, [60, 100]), 60)   # a tie: the earlier
+        self.assertIsNone(pick_ta_checkpoint.pick(evals, 100, [20, 40]))
+
+    def test_main_reads_the_run_and_names_the_row(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = [{"step": s, "eval_loss": loss, "eval_rewards/accuracies": 0.8} for s, loss in ((20, 0.5), (40, 0.45), (60, 0.4))]
+            with open(os.path.join(root, "trainer_state.json"), "w") as f:
+                json.dump({"global_step": 66, "max_steps": 66, "log_history": log + [{"step": 60, "loss": 0.3}]}, f)
+            for step in (20, 40, 60, 66):
+                os.makedirs(os.path.join(root, f"checkpoint-{step}"))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(pick_ta_checkpoint.main([root]), 0)
+            self.assertIn("选中第 60 步", out.getvalue())
+            self.assertIn("没有验证损失、不参与挑的检查点：[66]", out.getvalue())
+            self.assertIn(f"ta-repro: {{model: {root}/checkpoint-60, shot: 0}}", out.getvalue())
 
 
 class DpoSourcesTest(unittest.TestCase):

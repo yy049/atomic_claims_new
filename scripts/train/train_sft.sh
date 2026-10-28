@@ -7,6 +7,8 @@
 #   bash scripts/train/train_sft.sh align         # the control group: the dataset's own positives
 #   bash scripts/train/train_sft.sh evidence-plain     # ablations: evidence without the marks and gap
 #   bash scripts/train/train_sft.sh evidence-shuffled  # sentences / with the marks moved at random
+#   bash scripts/train/train_sft.sh ta-repro           # the Trust-Align reproduction: SFT_Cited_Text as it is
+#                                                      # (scripts/train/export_ta_repro.py; DPO starts at its step 120)
 #
 # Long runs go through PBS (bash scripts/train/submit_train.sh evidence), or run in the background on the
 # GPU node without PBS (bash scripts/train/run_train.sh evidence).
@@ -34,7 +36,7 @@
 #                                     of the same version, for the training noise
 
 set -euo pipefail
-VERSION=${1:?usage: train_sft.sh <evidence|certain|follow|align|evidence-plain|evidence-shuffled>}
+VERSION=${1:?usage: train_sft.sh <evidence|certain|follow|align|evidence-plain|evidence-shuffled|ta-repro>}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 TRUST_ALIGN=${TRUST_ALIGN:-/data/t_2014041/25_yy/projects/trust-align}
 MODEL=${MODEL:-/data/t_2014041/models/Meta-Llama-3-8B-Instruct}
@@ -66,10 +68,11 @@ if [ ! -d "$DATA/train" ] || [ ! -d "$DATA/test" ]; then
     exit 1
 fi
 # our versions must come from an export that leaves the mark off "4"s with clear support
+# (align and ta-repro train on TA's own answers, which have no marks)
 python - "$DATA_ROOT/$VERSION/export_stats.json" "$VERSION" <<'PY'
 import json, sys
 stats = json.load(open(sys.argv[1], encoding="utf-8"))
-if sys.argv[2] != "align" and stats["targets"].get("mark_answer_flips") is not False:
+if sys.argv[2] not in ("align", "ta-repro") and stats["targets"].get("mark_answer_flips") is not False:
     sys.exit(f"ERROR: {sys.argv[1]} was exported before targets.mark_answer_flips: false - run "
              "'python -m atomic.label --targets --render' and export again with --force")
 PY

@@ -24,6 +24,12 @@ template in sft_only_out.py), its eos is dpo.answer_tail, it has a pad token; an
 it reads the template from are those of the pinned commit (configs/default.yaml trust_align.commit). The result goes to
 <data-root>/<row>/token_check.json (with the sha256 of train.jsonl / test.jsonl and the model path):
 scripts/train/train_dpo.sh trains only on data with a passed check. Exit status 1 when a row fails.
+
+A starting point with `as_is: true` (ta-repro: TA's own pairs, scripts/train/export_ta_repro.py) is the
+reproduction of TA's DPO, whose pairs are not ours to fix: TA's prompts carry the chat template already,
+so dpo.py wraps them a second time, and its answers are not wrapped in the head and tail. Its pairs are
+encoded the same way and what dpo.py makes of them is counted (`AS_IS_NOTES`), not held against them;
+the tokenizer, the files and the pinned commit are checked as for the others.
 """
 import argparse
 import ast
@@ -47,6 +53,9 @@ REASONS = {"not_wrapped": "chosen / rejected 不是头 + 回答 + 尾", "blanks"
            "too_long": "超过 max_length，trl 会截断", "chosen_differs": "prompt + chosen 和 SFT 的 token 不同",
            "rejected_differs": "prompt + rejected 和 SFT 时同样一问一答的 token 不同",
            "labels": "labels 没有正好遮住提示词", "bos": "BOS 不是正好 1 个"}
+AS_IS_NOTES = {"templated": "提示词本来就套着对话模板，dpo.py 又套一次", "bos": "BOS 不是正好 1 个",
+               "same_sides": "chosen 和 rejected 一字不差", "too_long": "超过 max_length，trl 会截断",
+               "prompt_cut": "提示词超过 max_prompt_length，trl 会截掉开头"}
 
 
 def unwrap(text, formats):
@@ -78,6 +87,23 @@ def pair_problems(row, formats, sft, prompt_length, dpo, bos_id, max_length):
         if ids.count(bos_id) != 1:
             found.append("bos")
     return sorted(set(found), key=list(REASONS).index)
+
+
+def as_is_notes(row, dpo, bos_id, lengths, max_length, max_prompt_length):
+    """What dpo.py makes of one pair of TA's own data (a starting point with as_is), keys of AS_IS_NOTES.
+    `lengths`: tokens of the prompt as dpo.py formats it, and of it with each answer, before trl cuts."""
+    found = []
+    if "<|start_header_id|>" in row["prompt"]:
+        found.append("templated")
+    if any(dpo[f"{side}_input_ids"].count(bos_id) != 1 for side in ("chosen", "rejected")):
+        found.append("bos")
+    if row["chosen"] == row["rejected"]:
+        found.append("same_sides")
+    if max(lengths["chosen"], lengths["rejected"]) > max_length:
+        found.append("too_long")
+    if lengths["prompt"] > max_prompt_length:
+        found.append("prompt_cut")
+    return found
 
 
 def sft_template(trust_align):
@@ -138,11 +164,12 @@ def check_row(row, cfg, args, template, settings):
             del sets[split]
 
     tokenizer = dpo_tokenizer(model, args.trust_align)
+    as_is = bool(start.get("as_is"))
     if template is None:
         problems.append(f"{args.trust_align}/trust_align/sft_only_out.py 里找不到 SFT 用的 Llama-3 模板")
     elif tokenizer.chat_template != template:
         problems.append("起点分词器的对话模板不是 SFT 用的那个：用一个路径含 llama-3 的软链接当起点，dpo.py 才会换上它")
-    if tokenizer.eos_token != formats["answer_tail"]:
+    if tokenizer.eos_token != formats["answer_tail"] and not as_is:
         problems.append(f"起点分词器的 eos 是 {tokenizer.eos_token!r}，不是 {formats['answer_tail']!r}：trl 会在回答后再加一个")
     if tokenizer.pad_token_id is None:
         problems.append("起点分词器没有 pad，dpo.py 也补不上")
@@ -153,6 +180,16 @@ def check_row(row, cfg, args, template, settings):
             encoded = _tokenize({"prompt": [prompt], "chosen": [pair["chosen"]], "rejected": [pair["rejected"]]},
                                 tokenizer, settings)
             dpo = {key: value[0] for key, value in encoded.items()}
+            if as_is:
+                count = lambda text: len(tokenizer(text, add_special_tokens=False)["input_ids"])   # noqa: E731
+                lengths = {"prompt": count(prompt)}
+                lengths.update((side, lengths["prompt"] + count(pair[side])) for side in ("chosen", "rejected"))
+                counts.update(as_is_notes(pair, dpo, tokenizer.bos_token_id, lengths,
+                                          settings.max_length, settings.max_prompt_length))
+                counts["pairs"] += 1
+                if example is None:
+                    example = tokenizer.decode(dpo["chosen_input_ids"][:24])
+                continue
             sft = {side: tokenizer.apply_chat_template(
                 user + [{"role": "assistant", "content": unwrap(pair[side], formats) or ""}],
                 tokenize=True, add_generation_prompt=False) for side in ("chosen", "rejected")}
@@ -163,10 +200,10 @@ def check_row(row, cfg, args, template, settings):
             if example is None and not found:
                 ids = dpo["chosen_input_ids"]
                 example = tokenizer.decode(ids[max(0, prompt_length - 12):])
-    for reason in REASONS:
+    for reason in () if as_is else REASONS:
         if counts[reason] and reason != "too_long":
             problems.append(f"{counts[reason]} 对{REASONS[reason]}")
-    return {"row": row, "model": os.path.realpath(model), "ok": not problems, "problems": problems,
+    return {"row": row, "model": os.path.realpath(model), "ok": not problems, "problems": problems, "as_is": as_is,
             "pairs": counts.pop("pairs", 0), "counts": dict(counts), "example": example,
             "settings": vars(settings), "checked": time.strftime("%Y-%m-%d %H:%M:%S"),
             "data": {name: _sha256(os.path.join(data, name)) for name in ("train.jsonl", "test.jsonl")},
@@ -226,11 +263,17 @@ def main(argv=None):
         with open(out, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2, ensure_ascii=False)
         print(f"\n===== {row}：{result['pairs']} 对，起点 {result['model']} =====")
-        if result["counts"].get("too_long"):
+        if result["as_is"]:
+            print("  照原样（TA 的复现），只记下 dpo.py 怎么处理这些对：" + "，".join(
+                f"{note} {result['counts'].get(key, 0)} 对" for key, note in AS_IS_NOTES.items()))
+            print(f"  编码后的开头：{result['example']!r}")
+        elif result["counts"].get("too_long"):
             print(f"  超过 max_length {settings.max_length}、trl 会截断的：{result['counts']['too_long']} 对（不算错，记下）")
         for problem in result["problems"]:
             print(f"  PROBLEM: {problem}")
-        if result["ok"]:
+        if result["ok"] and result["as_is"]:
+            print("  ok：分词器、数据文件和 TA 的提交都对")
+        elif result["ok"]:
             print(f"  ok：每一对都和 SFT 的 token 一致；提示词结尾和正例开头：{result['example']!r}")
         print(f"  -> {out}")
         failed |= not result["ok"]

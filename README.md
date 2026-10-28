@@ -914,6 +914,28 @@ TASK=dpo bash scripts/train/run_train.sh evidence-s42 align-s42     # 不经过 
   `SMOKE=1` 跑 4 步到 `smoke-dpo-<起点>/`。GPU、端口等设置同 `train_sft.sh`（`BATCH` 默认 64）。
 - `submit_train.sh`、`run_train.sh` 加 `TASK=dpo` 就改跑 `train_dpo.sh`，作业名和日志名是 `dpo-<起点>`。
 
+### Trust-Align 的复现（第 18 步）
+
+在我们的环境里照 TA 的配方训一遍：`SFT_Cited_Text` 做 SFT，第 120 步接着用 `Align_Cited_Text_B` 做 DPO，两份数据都原样，
+只去掉评测集里的题（计划第 32 节，10-28）。
+
+```bash
+# trust_align 环境
+python scripts/train/export_ta_repro.py                     # -> outputs_train/ta-repro/sft、outputs_dpo/data/ta-repro
+bash scripts/train/run_train.sh ta-repro                    # SFT（train_sft.sh ta-repro）
+python scripts/train/check_dpo_data.py ta-repro             # as_is：只记下 dpo.py 怎么处理 TA 的对
+PER_DEVICE=1 TASK=dpo bash scripts/train/run_train.sh ta-repro   # DPO，起点 dpo.starts.ta-repro（SFT 第 120 步）
+python scripts/evaluation/pick_ta_checkpoint.py outputs_models/dpo-ta-repro   # 照 TA 的规则挑检查点
+```
+
+- **`export_ta_repro.py`**：按第二阶段的规范化，问题出现在评测集里的记录去掉（两个划分都查），其余按原顺序、
+  全部列原样复制，包括正负例相同的对和带对话模板的提示词。`export_stats.json` / `manifest.json` 记下来源文件的 sha256、
+  去掉的记录、正例拒答、正负例相同、带模板的提示词各多少；已有导出不加 `--force` 不替换。
+- **`check_dpo_data.py`**：起点带 `as_is: true` 时，照样按 `dpo.py` 的做法编码每一对，只计数（提示词套两次模板、
+  BOS 不是 1 个、正负例相同、超过 `max_length`、提示词超过 `max_prompt_length`），不当错；分词器、数据文件、TA 的提交照样核对。
+- **`pick_ta_checkpoint.py`**：TA README 的挑法写成固定规则：训练过半的检查点里，验证损失最低的，一样低取早的。
+  打印验证曲线和主表要加的 `trust.rows` 那一行。
+
 ### 人工盲标与评分
 
 各项标注任务的规则（每一列怎么填、边界情况、例子）在 `annotation/标注说明.md`。
