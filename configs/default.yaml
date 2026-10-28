@@ -181,9 +181,10 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     dpo-evidence-seed43: {model: outputs_models/dpo-evidence-s43/checkpoint-140, shot: 0}
     dpo-evidence-152: {model: outputs_models/dpo-evidence-s42/checkpoint-152, shot: 0}        # 敏感性检验：第 14b 步选在训练四成处，另评训练结束时的（10-27 定，只跑第 15 步）
     dpo-align-seed43-142: {model: outputs_models/dpo-align-s43/checkpoint-142, shot: 0}    # 同上
-    # Trust-Align 的复现（10-28 定）：SFT 第 120 步（DPO 的起点）；DPO 的那一行照 TA 的规则挑出检查点后再加
-    # （scripts/evaluation/pick_ta_checkpoint.py）
+    # Trust-Align 的复现（10-28 定）：SFT 第 120 步（DPO 的起点），和 DPO 照 TA 的规则挑出的检查点
+    # （scripts/evaluation/pick_ta_checkpoint.py：第 243 步起验证损失最低的是第 460 步）
     ta-repro-sft: {model: outputs_models/sft-ta-repro/checkpoint-120, shot: 0}
+    ta-repro: {model: outputs_models/dpo-ta-repro/checkpoint-460, shot: 0}
 
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数
