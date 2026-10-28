@@ -976,9 +976,9 @@ python scripts/evaluation/pick_ta_checkpoint.py outputs_models/dpo-ta-repro   # 
 ```
 
 - **`export_ta_repro.py`**：按第二阶段的规范化，问题出现在评测集里的记录去掉（两个划分都查），其余按原顺序、
-  全部列原样复制，包括正负例相同的对和带对话模板的提示词。`export_stats.json` / `manifest.json` 记下来源文件的 sha256、
+  全部列原样复制，包括正负例相同的对（带对话模板的提示词也会原样留下，不过 Align 的提示词都是纯文本，没有这种）。`export_stats.json` / `manifest.json` 记下来源文件的 sha256、
   去掉的记录、正例拒答、正负例相同、带模板的提示词各多少；已有导出不加 `--force` 不替换。
-- **`check_dpo_data.py`**：起点带 `as_is: true` 时，照样按 `dpo.py` 的做法编码每一对，只计数（提示词套两次模板、
+- **`check_dpo_data.py`**：起点带 `as_is: true` 时，照样按 `dpo.py` 的做法编码每一对，只计数（提示词本来就带模板、被套两次的，Align 是 0 条；
   BOS 不是 1 个、正负例相同、超过 `max_length`、提示词超过 `max_prompt_length`），不当错；分词器、数据文件、TA 的提交照样核对。
 - **`pick_ta_checkpoint.py`**：TA README 的挑法写成固定规则：训练过半的检查点里，验证损失最低的，一样低取早的。
   打印验证曲线和主表要加的 `trust.rows` 那一行。

@@ -14,7 +14,7 @@ A record is left out only when the question of its prompt, normalised as stage 2
 question of an evaluation set (paths.evidence.trust_score). That holds in both splits: the test split
 gives the validation loss TA picks its checkpoints by. Every other record is copied in its order with
 every column, as TA trained on it: the pairs whose chosen and rejected are the same text stay, and so
-do the prompts saved with the chat template, which TA's dpo.py wraps in it a second time. A prompt
+would a prompt saved with the chat template (counted; Align's prompts are plain text). A prompt
 that does not parse cannot be checked and is kept (counted).
 
 Each directory gets train.jsonl / test.jsonl with the same rows (the DPO token check hashes them) and

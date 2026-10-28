@@ -26,8 +26,9 @@ it reads the template from are those of the pinned commit (configs/default.yaml 
 scripts/train/train_dpo.sh trains only on data with a passed check. Exit status 1 when a row fails.
 
 A starting point with `as_is: true` (ta-repro: TA's own pairs, scripts/train/export_ta_repro.py) is the
-reproduction of TA's DPO, whose pairs are not ours to fix: TA's prompts carry the chat template already,
-so dpo.py wraps them a second time, and its answers are not wrapped in the head and tail. Its pairs are
+reproduction of TA's DPO, whose pairs are not ours to fix: dpo.py wraps TA's plain-text prompts in the
+chat template once, without the assistant head, and its answers are not wrapped in the head and tail (a
+prompt that carried the template already would be wrapped twice; Align has none, checked 10-28). Its pairs are
 encoded the same way and what dpo.py makes of them is counted (`AS_IS_NOTES`), not held against them;
 the tokenizer, the files and the pinned commit are checked as for the others.
 """

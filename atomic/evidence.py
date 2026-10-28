@@ -127,8 +127,9 @@ def _split_title(body):
 
 
 def plain_prompt(prompt):
-    """The prompt text without the chat template it may have been saved with (Align keeps
-    its prompts as "<|begin_of_text|><|start_header_id|>user<|end_header_id|>...<|eot_id|>")."""
+    """The prompt text without the chat template it may have been saved with, as
+    "<|begin_of_text|><|start_header_id|>user<|end_header_id|>...<|eot_id|>". The Trust-Align sets
+    keep plain text (Align_Cited_Text_B checked 10-28), so there it changes nothing."""
     text = _CHAT_MARKUP.sub("", prompt).strip()
     return re.sub(r"^user\s*\n+", "", text)       # role header left by a chat template
 
