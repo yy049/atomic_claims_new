@@ -799,6 +799,8 @@ python scripts/evaluation/eval_overlap.py report --out-dir outputs_overlap
   结果追加到 `judgments.jsonl`，只问还没有结果的对，中断了重跑同一条命令。
 - **汇总：** 各评测集的候选和各判法的对数；"原文相同"和"同一问题"的对写进 `to_read.jsonl`，逐条读过、留下的评测题
   写成 `main_table.py --drop` 读的清单。
+- **清单：** `configs/eval_overlap.jsonl`（10-28，149 道评测题；每行 `eval_id`、评测题、对上的训练题和来源、Qwen 的判法、
+  人工读后的判法）。干净版主表：`main_table.py ... --drop configs/eval_overlap.jsonl --out-dir outputs_table_clean`。
 
 ### DPO 的偏好对（第 18 步）
 
