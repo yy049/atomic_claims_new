@@ -30,7 +30,7 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import download_model, main_table, pick_ta_checkpoint, select_checkpoint, trust_score
+from scripts.evaluation import download_model, eval_overlap, main_table, pick_ta_checkpoint, select_checkpoint, trust_score
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training
 
@@ -4497,6 +4497,41 @@ class MainTableTest(unittest.TestCase):
         self.assertEqual(report["marks"]["evidence"]["step16"]["asqa"], [0.0, 0.0])
         self.assertIn("任务七还没标完", table)
 
+    def test_drop_and_only_take_the_listed_questions_out_of_every_figure_and_of_the_resampling(self):
+        paris, lyon = "Paris is the capital [1].", "Lyon is the capital [2]."
+        outputs = {"align": [lyon, paris, self.REFUSAL, lyon], "align-seed43": [lyon, paris, self.REFUSAL, lyon],
+                   "evidence": [paris, lyon, paris, self.REFUSAL], "evidence-seed43": [paris, paris, lyon, self.REFUSAL]}
+        with tempfile.TemporaryDirectory() as root:
+            trust, models = self.write(root, outputs)
+            listed = os.path.join(root, "overlap.jsonl")
+            with open(listed, "w") as f:
+                for eval_id in ("trust_score/asqa/1", "trust_score/qampari/0", "trust_score/qampari/3"):
+                    f.write(json.dumps({"eval_id": eval_id, "question": "Which city?"}) + "\n")
+            data = main_table.Data(load_config(), [trust], models, os.path.join(root, "items"), self.split)
+            for flag, keep in (("--drop", False), ("--only", True)):
+                out = os.path.join(root, flag.strip("-"))
+                code, text = self.run_script("--trust", trust, "--models", models, "--annotation", root,
+                                             "--out-dir", out, "--resamples", "20", flag, listed, split=self.split)
+                self.assertEqual(code, 0, text)
+                with open(os.path.join(out, "main_table.json")) as f:
+                    report = json.load(f)
+                weights = main_table.question_weights(data, listed, keep)
+                expected = main_table.values(data, weights)
+                for key in ("trust_generated|align|asqa", "gr|evidence|qampari", "unsupported|evidence|eli5"):
+                    measure, training, dataset = key.split("|")
+                    self.assertAlmostEqual(report["levels"][key], expected[measure, training, dataset])
+                self.assertEqual(report["settings"]["questions"]["qampari"], 2)
+                self.assertEqual(report["settings"]["questions"]["asqa"], 1 if keep else 3)
+                self.assertIn("表 3 和人工标注的数仍是全部题的", text)
+            self.assertNotEqual(main_table.values(data, main_table.question_weights(data, listed, False))[
+                "trust_generated", "align", "asqa"], main_table.values(data)["trust_generated", "align", "asqa"])
+            with open(listed, "a") as f:
+                f.write(json.dumps({"eval_id": "trust_score/asqa/99"}) + "\n")
+            code, text = self.run_script("--trust", trust, "--models", models, "--annotation", root,
+                                         "--out-dir", os.path.join(root, "bad"), "--drop", listed, split=self.split)
+            self.assertEqual(code, 1)
+            self.assertIn("trust_score/asqa/99", text)
+
 
 class DpoPairsTest(unittest.TestCase):
     @staticmethod
@@ -4803,6 +4838,95 @@ class ExportTaReproTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("找不到评测集的题", text)
             self.assertFalse(os.path.exists(os.path.join(root, "out")))
+
+
+class EvalOverlapTest(unittest.TestCase):
+    DOCS = [("Paper Lanterns", "Paper Lanterns is a song.")]
+
+    def write_data(self, root):
+        sets = {"align": {"train": ["Where did the Mayflower land?", "who sang the song paper lanterns"],
+                          "test": ["When was the Mayflower built?"]},
+                "sft": {"train": ["Which films did Ana Ruiz direct with music by Tom Hale?",
+                                  "Why do volcanoes erupt?", "Where did the Mayflower land?"],
+                        "test": ["An evaluation question?"]}}
+        for source, splits in sets.items():
+            for split, questions in splits.items():
+                os.makedirs(os.path.join(root, source, split))
+                with open(os.path.join(root, source, split, "data.jsonl"), "w") as f:
+                    for question in questions:
+                        prompt = alce_prompt(question, self.DOCS)
+                        f.write(json.dumps({"prompt": prompt, "chosen": "x", "rejected": "y"} if source == "align" else
+                                           {"messages": [{"role": "user", "content": prompt},
+                                                         {"role": "assistant", "content": "x"}]}) + "\n")
+        os.makedirs(os.path.join(root, "eval"))
+        evals = {"asqa": [("An evaluation question?", [["a"]]), ("Where did the Mayflower land first?", [["Plymouth"]]),
+                          ("Who sang Paper Lanterns, the song?", [["Jo Amber"], ["Kit Vale"]])],
+                 "qampari": [("What are the Northwind productions?", [["Film A"], ["Film B"], ["Film C"]])]}
+        for name, items in evals.items():
+            with open(os.path.join(root, "eval", f"{name}_eval_top100_calibrated.json"), "w") as f:
+                json.dump([{"question": q, "answers": a, "docs": []} for q, a in items], f)
+        stage1 = os.path.join(root, "stage1")
+        for dataset, samples in (("asqa", [{"question": "who sang the song paper lanterns",
+                                             "answer": "It was sung by Jo Amber, and later by Kit Vale."}]),
+                                 ("qampari", [{"question": "Which films did Ana Ruiz direct with music by Tom Hale?",
+                                               "answers": ["Film A", "Film B", "Film X"]}])):
+            os.makedirs(os.path.join(stage1, dataset))
+            with open(os.path.join(stage1, dataset, "claims.jsonl"), "w") as f:
+                f.write("".join(json.dumps(sample) + "\n" for sample in samples) + '{"cut off')
+        return stage1
+
+    def run_main(self, root, *argv):
+        paths = ("--set", f"paths.evidence.align={root}/align", "--set", f"paths.evidence.sft={root}/sft",
+                 "--set", f"paths.evidence.trust_score={root}/eval")
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = eval_overlap.main([argv[0], "--out-dir", os.path.join(root, "out"), *paths, *argv[1:]])
+        return code, out.getvalue() + err.getvalue()
+
+    def read(self, root, name):
+        with open(os.path.join(root, "out", name), encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def test_candidates_by_words_answers_and_exact_then_judged_once_and_reported(self):
+        with tempfile.TemporaryDirectory() as root:
+            stage1 = self.write_data(root)
+            self.assertEqual(self.run_main(root, "judge", "--mock")[0], 1)          # no candidates yet
+            code, text = self.run_main(root, "candidates", "--match", stage1, "--top", "1")
+            self.assertEqual(code, 0, text)
+            pairs = {(p["eval_id"], p["train_question"]): p for p in self.read(root, "candidates.jsonl")}
+            exact = pairs["trust_score/asqa/0", "An evaluation question?"]
+            self.assertEqual((exact["why"], exact["train_sources"]), (["exact", "words"], {"sft/test": 1}))
+            mayflower = pairs["trust_score/asqa/1", "Where did the Mayflower land?"]
+            self.assertEqual(mayflower["train_sources"], {"align/train": 1, "sft/train": 1})   # one question, two sets
+            self.assertNotIn(("trust_score/asqa/1", "When was the Mayflower built?"), pairs)    # --top 1
+            sung = pairs["trust_score/asqa/2", "who sang the song paper lanterns"]
+            self.assertEqual(sung["why"], ["answers", "words"])                    # both short answers in the long answer
+            film = pairs["trust_score/qampari/0", "Which films did Ana Ruiz direct with music by Tom Hale?"]
+            self.assertEqual(film["why"], ["answers"])                             # two answer items in common, no word
+            self.assertFalse(any("volcanoes" in q for _, q in pairs))
+            self.assertIn("原文相同 1", text)
+
+            code, text = self.run_main(root, "judge", "--mock")
+            self.assertEqual(code, 0, text)
+            judged = {j["pair"]: j["verdict"] for j in self.read(root, "judgments.jsonl")}
+            self.assertNotIn(exact["pair"], judged)                                # exact pairs are not asked about
+            self.assertEqual(judged[sung["pair"]], "same")                         # the same content words
+            self.assertEqual(judged[mayflower["pair"]], "overlap")                 # one set of words inside the other
+            code, text = self.run_main(root, "judge", "--mock")
+            self.assertIn("这次问 0 对", text)                                     # only what has no verdict yet
+            code, text = self.run_main(root, "report")
+            self.assertEqual(code, 0, text)
+            to_read = self.read(root, "to_read.jsonl")
+            self.assertEqual([(r["eval_id"], r["verdict"]) for r in to_read],
+                             [("trust_score/asqa/0", "exact"), ("trust_score/asqa/2", "same")])
+            self.assertIn("要读的 2 对（2 道评测题）", text)
+
+    def test_a_missing_split_is_an_error(self):
+        with tempfile.TemporaryDirectory() as root:
+            stage1 = self.write_data(root)
+            __import__("shutil").rmtree(os.path.join(root, "sft", "test"))
+            code, text = self.run_main(root, "candidates", "--match", stage1)
+            self.assertEqual(code, 1)
+            self.assertIn("没有 test 的数据文件", text)
 
 
 class PickTaCheckpointTest(unittest.TestCase):

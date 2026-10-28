@@ -37,6 +37,12 @@ and eight (marks_check/marks_score.json). By the rule written down before task e
 section 31), table 2 keeps the row of unsupported content without a mark only while task eight
 does not find otherwise.
 
+`--drop FILE` leaves the evaluation questions a jsonl lists (an `eval_id` per line) out of every
+figure and of the resampling, `--only FILE` keeps them alone: the questions a training set asks in
+other words (scripts/evaluation/eval_overlap.py; plan, section 32, 10-28), left out for the clean
+version of the tables, or read on their own. Table 3 and the human figures stay those of every
+question. Use another --out-dir for them.
+
 Writes <out-dir>/main_table.md (the tables, in Chinese) and <out-dir>/main_table.json.
 """
 import argparse
@@ -453,6 +459,7 @@ class Data:
                 shared[id(found)] = trust_columns(found, self.index[key[2]], self.ours)
             self.cols[key] = shared[id(found)]
         self.pairs = {}
+        self.base = None                        # main(): the question weights of --drop / --only
 
     @staticmethod
     def _check(parts, result, dataset, name):
@@ -530,10 +537,11 @@ def pairs(x, y, available):
     return [(a, b) for a, b in found if a in available and b in available], max(len(tx), len(ty))
 
 
-def differences(data, weights=None):
+def differences(data, weights=None, every_row=False):
     """{(measure, x, y, which, dataset): x - y}; which is the index of the pair of training runs,
-    or "avg" for their mean; dataset also "mean", the mean of the four sets."""
-    level = values(data, weights, None if weights is None else
+    or "avg" for their mean; dataset also "mean", the mean of the four sets. The levels are those
+    of every row without weights or with `every_row`, else only of the rows compared."""
+    level = values(data, weights, None if weights is None or every_row else
                    {t for x, y in COMPARE + REFERENCE for t in trainings(x) + trainings(y)})
     out = {}
     for measure, (_, source) in MEASURES.items():
@@ -563,16 +571,18 @@ def differences(data, weights=None):
     return out, level
 
 
-def resample(data, resamples, seed):
-    """Every key of differences() -> [low, high], the questions of each set drawn with replacement."""
+def resample(data, resamples, seed, base=None):
+    """Every key of differences() -> [low, high], the questions of each set drawn with replacement;
+    with `base` (question_weights), from the questions it keeps."""
     rng = random.Random(seed)
     drawn = collections.defaultdict(list)
     for _ in range(resamples):
         weights = {}
         for dataset in DATASETS:
             n = len(data.index[dataset])
+            kept = range(n) if base is None else [i for i in range(n) if base[dataset][i]]
             w = [0] * n
-            for i in rng.choices(range(n), k=n):
+            for i in rng.choices(kept, k=len(kept)):
                 w[i] += 1
             weights[dataset] = w
         for key, value in differences(data, weights)[0].items():
@@ -583,6 +593,22 @@ def resample(data, resamples, seed):
         found.sort()
         intervals[key] = [found[int(.025 * len(found))], found[int(.975 * len(found)) - 1]]
     return intervals
+
+
+def question_weights(data, path, keep):
+    """{dataset: [1 / 0 per question]} from a jsonl of eval_ids: the listed questions left out, or
+    with `keep` the only ones in. A listed question no generation file has is an error."""
+    with open(path, encoding="utf-8") as f:
+        listed = {json.loads(line)["eval_id"] for line in f if line.strip()}
+    known = {i for ids in data.index.values() for i in ids}
+    if listed - known:
+        raise ValueError(f"{path}：评测集里没有这些题：{', '.join(sorted(listed - known)[:5])}")
+    weights = {}
+    for dataset, ids in data.index.items():
+        weights[dataset] = [0] * len(ids)
+        for i, position in ids.items():
+            weights[dataset][position] = int((i in listed) == keep)
+    return weights
 
 
 def verdict(intervals, expected):
@@ -730,12 +756,12 @@ def table2(data, level, human):
             found = [t for t in trainings(row) if t in available]
             whole = []
             for t in found:
-                cols = [data.step16[t, d] for d in DATASETS]
+                cols = [(data.step16[t, d], data.base[d] if data.base else None) for d in DATASETS]
                 if measure == "within":
-                    whole.append(_ratio(sum(sum(c["within"][1]) for c in cols), sum(len(c["gpa"]) for c in cols)))
+                    whole.append(_ratio(sum(_s(c["within"], w) for c, w in cols), sum(_n(c["gpa"], w) for c, w in cols)))
                 else:
                     key = "hu" if measure == "unsupported" else "hun"
-                    whole.append(_ratio(sum(len(c[key]) for c in cols), sum(len(c["wc"]) for c in cols)))
+                    whole.append(_ratio(sum(_n(c[key], w) for c, w in cols), sum(_n(c["wc"], w) for c, w in cols)))
             pooled.append(f"{row} {_num(_mean(whole))}")
         out += ["", "按回答数合在一起算（脚注口径，回答多的评测集分量大）：" + "，".join(pooled) + "。", ""]
         if measure == "within":
@@ -891,7 +917,8 @@ def appendix(data, level):
                 continue
             cells = {}
             for variant in ("generated", "stripped"):
-                found = {d: _mean([trust_scores(data.cols[training, run, d, variant])["TRUST"] for run in runs])
+                found = {d: _mean([trust_scores(data.cols[training, run, d, variant],
+                                                data.base[d] if data.base else None)["TRUST"] for run in runs])
                          for d in DATASETS}
                 found["mean"] = _mean_of_sets(found)
                 cells[variant] = found
@@ -922,6 +949,9 @@ def main(argv=None, split=None):
     parser.add_argument("--out-dir", default="outputs_table")
     parser.add_argument("--resamples", type=int, default=1000)
     parser.add_argument("--seed", type=int, default=0)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--drop", metavar="FILE", help="leave out the evaluation questions this jsonl lists (eval_id)")
+    which.add_argument("--only", metavar="FILE", help="keep only the evaluation questions this jsonl lists")
     parser.add_argument("--config")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     args = parser.parse_args(argv)
@@ -944,12 +974,24 @@ def main(argv=None, split=None):
         if os.path.exists(os.path.join(args.annotation, path)):
             human[name] = _json(os.path.join(args.annotation, path))
 
-    point, level = differences(data)
-    intervals = resample(data, args.resamples, args.seed) if args.resamples else {}
+    base, subset = None, []
+    if args.drop or args.only:
+        try:
+            base = question_weights(data, args.drop or args.only, keep=bool(args.only))
+        except ValueError as err:
+            print(err, file=sys.stderr)
+            return 1
+        data.base = base
+        kept = {d: sum(base[d]) for d in DATASETS}
+        subset = [f"{'去掉' if args.drop else '只留'} `{args.drop or args.only}` 列的评测题，按题算的数只用留下的题："
+                  + "，".join(f"{NAMES[d]} {kept[d]} / {len(base[d])} 题" for d in DATASETS)
+                  + "。表 3 和人工标注的数仍是全部题的。", ""]
+    point, level = differences(data, base, every_row=True)
+    intervals = resample(data, args.resamples, args.seed, base) if args.resamples else {}
     third, mark_figures = table3(data, human)
     lines = (["# 主表（第 17 步）", "",
               (f"区间按题配对重抽样 {args.resamples} 次（seed {args.seed}）。" if args.resamples else "没有算区间。")
-              + "由 `scripts/evaluation/main_table.py` 生成，不要手改。", ""]
+              + "由 `scripts/evaluation/main_table.py` 生成，不要手改。", ""] + subset
              + table1(data, level, human) + [""] + table2(data, level, human) + [""] + third + [""]
              + differences_section(point, intervals, data, marks_verdict(human) in (None, "holds"))
              + appendix(data, level) + check_lines(data))
@@ -961,7 +1003,9 @@ def main(argv=None, split=None):
     _write(os.path.join(args.out_dir, "main_table.json"), json.dumps({
         "settings": {"trust": args.trust, "models": args.models, "temperature": data.temperature,
                      "seeds": {t: data.seeds(t) for t in sorted(data.available("trust"))},
-                     "step16": sorted(data.available("step16")), "resamples": args.resamples, "seed": args.seed},
+                     "step16": sorted(data.available("step16")), "resamples": args.resamples, "seed": args.seed,
+                     "drop": args.drop, "only": args.only,
+                     "questions": {d: sum(base[d]) if base else len(data.index[d]) for d in DATASETS}},
         "levels": keyed(level), "differences": keyed(point), "intervals": keyed(intervals),
         "marks": mark_figures, "human": sorted(human), "checks": dict(data.checks),
         "true_missing": data.true.missing}, indent=1, ensure_ascii=False))

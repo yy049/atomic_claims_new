@@ -900,3 +900,100 @@ _WRITE_FEWSHOT = (
 def write_messages(question, facts):
     return ([{"role": "system", "content": WRITE_SYSTEM}] + _WRITE_FEWSHOT
             + [{"role": "user", "content": write_user(question, facts)}])
+
+
+# Step 17: whether an evaluation question is a training question in other words (plan doc,
+# section 32, 10-28; scripts/evaluation/eval_overlap.py). It sees the two questions only. "same"
+# is what is left out of the evaluation sets for the clean version of the tables. Every example
+# is invented (no name or question of the evaluation sets).
+SAME_QUESTION_VERDICTS = ["same", "overlap", "different"]
+
+SAME_QUESTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "reason": {"type": "string"},
+        "verdict": {"type": "string", "enum": SAME_QUESTION_VERDICTS},
+    },
+    "required": ["reason", "verdict"],
+    "additionalProperties": False,
+}
+
+SAME_QUESTION_SYSTEM = """You compare two questions from question-answering datasets and decide whether they ask for the same thing.
+
+- "same": they ask for the same information, so that a complete, correct answer to one is a complete, correct answer to the other. Spelling, grammar, word order, abbreviations, synonyms, and the way a person, work or thing is referred to (a full name or part of it, a nickname, a character's first or last name) do not matter.
+- "overlap": they are about the same subject and their answers share a large part, but they ask for different things: one asks for a part of what the other asks (a narrower or a wider question: one condition or two, one season or all of them), or the same subject from another side (who wrote a song and who sang it), or one fixes a year, season or edition that the other leaves open or calls "the current" or "the last".
+- "different": they ask for different information. Two questions built on the same pattern with a different person, title, place, year or relation are "different", however many words they share.
+
+Examples
+Question 1: who plays marta on harbour lights
+Question 2: Harbour Lights: which actress plays Marta?
+-> {"reason": "The same role in the same show.", "verdict": "same"}
+
+Question 1: whats the population of veltria city
+Question 2: What is the population of Veltria City?
+-> {"reason": "Only spelling differs.", "verdict": "same"}
+
+Question 1: when did the first ferry cross lake tarn
+Question 2: when did ferries start crossing lake tarn
+-> {"reason": "Both ask when the first crossing was.", "verdict": "same"}
+
+Question 1: Which films did Ana Ruiz direct that had music by Tom Hale?
+Question 2: Which movies directed by Ana Ruiz were scored by Tom Hale?
+-> {"reason": "The same two conditions.", "verdict": "same"}
+
+Question 1: who has scored the most goals for riverside rovers
+Question 2: who scored the most goals for riverside rovers in one season
+-> {"reason": "One season is a narrower question than all time.", "verdict": "overlap"}
+
+Question 1: who wrote the song paper lanterns
+Question 2: who sings paper lanterns
+-> {"reason": "The same song, but writer and singer are asked.", "verdict": "overlap"}
+
+Question 1: how many times has northland won the harbour cup
+Question 2: when did northland last win the harbour cup
+-> {"reason": "The same wins, asked as a count and as the last one.", "verdict": "overlap"}
+
+Question 1: who is the current mayor of port alden
+Question 2: who was the mayor of port alden in 2015
+-> {"reason": "One fixes a year the other leaves to the present.", "verdict": "overlap"}
+
+Question 1: Which films did Ana Ruiz direct that had music by Tom Hale?
+Question 2: Which films had music composed by Tom Hale?
+-> {"reason": "The second drops one of the two conditions.", "verdict": "overlap"}
+
+Question 1: Why does bread go stale?
+Question 2: How do you make stale bread soft again?
+-> {"reason": "The same subject, cause against remedy.", "verdict": "overlap"}
+
+Question 1: Why do cats knead blankets?
+Question 2: what makes cats knead soft things with their paws
+-> {"reason": "Both ask for the reason cats knead.", "verdict": "same"}
+
+Question 1: who played the mayor in grey harbour
+Question 2: who played the doctor in grey harbour
+-> {"reason": "Different roles.", "verdict": "different"}
+
+Question 1: who has the most assists in the veltria league
+Question 2: who has the most goals in the veltria league
+-> {"reason": "Different records.", "verdict": "different"}
+
+Question 1: Which films did Ana Ruiz direct?
+Question 2: Which films did Ben Ortiz direct?
+-> {"reason": "The same pattern with a different director.", "verdict": "different"}
+
+Question 1: Who directed the films that Ana Ruiz wrote?
+Question 2: Who are the cast members of the films that Ana Ruiz wrote?
+-> {"reason": "The same films, but directors against cast.", "verdict": "different"}
+
+Question 1: Why do cats knead blankets?
+Question 2: Why do owls hoot at night?
+-> {"reason": "Different animals and behaviours.", "verdict": "different"}
+
+Return only JSON: {"reason": "<one short sentence>", "verdict": "<same | overlap | different>"}"""
+
+
+def same_question_messages(first, second):
+    return [
+        {"role": "system", "content": SAME_QUESTION_SYSTEM},
+        {"role": "user", "content": f"Question 1: {first}\nQuestion 2: {second}"},
+    ]

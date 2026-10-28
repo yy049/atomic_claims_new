@@ -774,6 +774,31 @@ python scripts/evaluation/main_table.py --trust outputs_stage3/outputs_trust out
   文件的 TRUST、F1_GR、F1_AC、F1_GC 都要和 trust_eval 自己的一致，不一致就不出表。按题重算要用 nltk 分句；
   算好的放在 `outputs_table/items/`，生成文件没变就直接用，所以在有 nltk 的环境里跑过一次以后，哪里都能出表。
 - **输出：** `outputs_table/main_table.md`（中文的表，不要手改）、`main_table.json`（各行各评测集的数、差值和区间）。
+- **只算一部分题：** `--drop FILE` 把 FILE（每行一个 `eval_id` 的 jsonl）列的评测题从所有按题算的数和重抽样里去掉，
+  `--only FILE` 只留这些题；表 3 和人工标注的数仍是全部题的。去掉和训练数据重合的题出干净的那版表（下一节），
+  换一个 `--out-dir`。
+
+### 评测题和训练数据的重合（第 17 步）
+
+找训练数据里换了说法的评测题（计划第 32 节，10-28）。训练题是各行训练用过的两份数据（`paths.evidence.align`、
+`paths.evidence.sft`）训练、测试两部分的全部问题，评测题是 Trust-Score 的四个评测集。
+
+```bash
+# 1. 候选（有数据的地方，CPU，几分钟）
+python scripts/evaluation/eval_overlap.py candidates --match outputs_full outputs_extra --out-dir outputs_overlap
+# 2. Qwen 判（GPU 节点，data-labeling 环境；run_job.sh 起 vLLM，不用 NLI 卡）
+bash scripts/cluster/run_job.sh overlap --out-dir outputs_overlap
+# 3. 汇总，写出要读的对（哪里都能跑）
+python scripts/evaluation/eval_overlap.py report --out-dir outputs_overlap
+```
+
+- **候选：** 每道评测题配上字面最近的 `--top`（默认 20）道训练题（共有内容词的 idf 之和最大），ASQA、QAMPARI
+  再加标准答案对得上的（ASQA 评测题的短答案全在训练题第一阶段的长答案里，至少两个；QAMPARI 至少两个答案项相同）。
+  规范化后相同的是"原文相同"，不用问。
+- **判：** Qwen 只看两道题，判"同一问题 / 部分重合 / 不同"（`prompts.SAME_QUESTION_SYSTEM`，示例都是编的）。
+  结果追加到 `judgments.jsonl`，只问还没有结果的对，中断了重跑同一条命令。
+- **汇总：** 各评测集的候选和各判法的对数；"原文相同"和"同一问题"的对写进 `to_read.jsonl`，逐条读过、留下的评测题
+  写成 `main_table.py --drop` 读的清单。
 
 ### DPO 的偏好对（第 18 步）
 
