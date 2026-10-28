@@ -802,6 +802,26 @@ python scripts/evaluation/eval_overlap.py report --out-dir outputs_overlap
 - **清单：** `configs/eval_overlap.jsonl`（10-28，149 道评测题；每行 `eval_id`、评测题、对上的训练题和来源、Qwen 的判法、
   人工读后的判法）。干净版主表：`main_table.py ... --drop configs/eval_overlap.jsonl --out-dir outputs_table_clean`。
 
+### 拒答概率的 AUROC（第 15 步的补充）
+
+把"分得清该拒的题和能答的题"和"拒得多不多"分开量（计划第 32 节，10-28）。
+
+```bash
+# GPU 节点，trust_eval 环境：每行一张卡，在后台跑
+bash scripts/evaluation/run_trust_score.sh auroc align evidence dpo-align dpo-evidence trustalign
+# 汇总（哪里都能跑）：AUROC、各组的作答比例、差值和区间
+python scripts/evaluation/refusal_auroc.py report --trust outputs_trust --models outputs_label_models
+```
+
+- **打分（`score`）：** 提示词和第 15 步生成时一样（`trust_score.build_items`、聊天模板、vLLM 对文本的分词），
+  后面接上拒答句（`targets.refusal`，按聊天模板渲染成助手的回答，带结束符），vLLM 只做前向，算这些 token 的对数概率
+  之和。写到 `outputs_auroc/<行>/<评测集>.json`：每题的 eval_id、对数概率、token 数和 Trust-Score 的可答性。
+- **汇总（`report`）：** 每个评测集按可答性分组（两种口径都判能答 / 都判不能答；只按 Trust-Score；只按我们的），
+  算 AUROC（不能答的题比能答的题更想拒答的概率，并列算一半），旁边是第 15 步里各组的作答比例（门槛）。
+  先核对分数：第 15 步各生成 seed 都拒答的题对都作答的题，AUROC 应接近 1。差值是各次训练配对的
+  DPO − SFT、evidence − align 等，区间是各组内按题重抽样（`--resamples`，默认 1000 次）。
+- **输出：** `outputs_auroc/report.md`、`report.json`。
+
 ### DPO 的偏好对（第 18 步）
 
 两组（evidence、align）的 SFT 模型在自己的训练记录上采样，用第 16 步的流水线把正例（各组自己的目标回答）和

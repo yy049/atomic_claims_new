@@ -30,7 +30,8 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import download_model, eval_overlap, main_table, pick_ta_checkpoint, select_checkpoint, trust_score
+from scripts.evaluation import (download_model, eval_overlap, main_table, pick_ta_checkpoint, refusal_auroc,
+                                 select_checkpoint, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training
 
@@ -4927,6 +4928,84 @@ class EvalOverlapTest(unittest.TestCase):
             code, text = self.run_main(root, "candidates", "--match", stage1)
             self.assertEqual(code, 1)
             self.assertIn("没有 test 的数据文件", text)
+
+
+class RefusalAurocTest(unittest.TestCase):
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
+
+    def test_auroc_counts_ties_half_and_takes_weights(self):
+        order = refusal_auroc.tie_groups([(-3, False), (-1, True), (-1, False), (0, True)])
+        self.assertEqual([len(g) for g in order], [1, 2, 1])
+        self.assertAlmostEqual(refusal_auroc.auroc(order, [1, 1, 1, 1]), 3.5 / 4)
+        flat = [label for g in order for _, label in g]
+        weights = [0 if (label and n == len(flat) - 1) else 1 for n, label in enumerate(flat)]   # drop the top one
+        self.assertAlmostEqual(refusal_auroc.auroc(order, weights), 0.75)
+        self.assertIsNone(refusal_auroc.auroc(refusal_auroc.tie_groups([(-1, True)]), [1]))
+
+    def test_the_refusal_is_cut_from_the_chat_template_after_the_generation_prompt(self):
+        class Tokenizer:
+            def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=False):
+                text = "<s>U:" + messages[0]["content"] + "\nA:"
+                return text if add_generation_prompt else text + messages[1]["content"] + "</e>"
+
+            def __call__(self, text, add_special_tokens=True):
+                return {"input_ids": ([1] if add_special_tokens else []) + [ord(c) for c in text]}
+        head, tail = refusal_auroc.refusal_ids(Tokenizer(), "Q?", "No.")
+        self.assertEqual(head, [1] + [ord(c) for c in "<s>U:Q?\nA:"])        # as vLLM tokenises the prompt text
+        self.assertEqual(tail, [ord(c) for c in "No.</e>"])                   # the answer with its end of turn
+
+        class Other(Tokenizer):
+            def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=False):
+                return "x" if add_generation_prompt else "y"
+        with self.assertRaises(ValueError):
+            refusal_auroc.refusal_ids(Other(), "Q?", "No.")
+
+    def write(self, root, logprobs):
+        """Score files, step 15's generations and step 16's records for rows of {row: [logprob per question]}:
+        questions 0-2 answerable by both answerabilities, 3 by ours only, 4-5 by neither."""
+        for row, values in logprobs.items():
+            for dataset in refusal_auroc.SETS:
+                ids = [f"trust_score/{dataset}/{n}" for n in range(len(values))]
+                folder = os.path.join(root, "scores", row)
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, f"{dataset}.json"), "w") as f:
+                    json.dump({"items": [{"eval_id": i, "ts_answerable": n < 3, "tokens": 20, "logprob": v}
+                                         for n, (i, v) in enumerate(zip(ids, values))], "config": {}}, f)
+                run = os.path.join(root, "trust", row, "t0.5-s42")
+                os.makedirs(run, exist_ok=True)
+                with open(os.path.join(run, f"{dataset}.json"), "w") as f:
+                    json.dump({"data": [{"eval_id": i, "output": self.REFUSAL if n >= 4 else "Paris [1]."}
+                                        for n, i in enumerate(ids)]}, f)
+                models = os.path.join(root, "models", row, "t0.5-s42")
+                os.makedirs(models, exist_ok=True)
+                with open(os.path.join(models, "outputs.jsonl"), "a") as f:
+                    for n, i in enumerate(ids):
+                        f.write(json.dumps({"id": i, "eval": {"behaviour": "answer" if n < 4 else "refuse"}}) + "\n")
+
+    def test_report_separates_by_answerability_and_compares_the_training_runs(self):
+        sharp = [-10, -10, -10, -5, -1, -1]           # the unanswerable ones want to refuse most
+        blurred = [-1, -10, -10, -5, -1, -10]
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, {"evidence": sharp, "evidence-seed43": sharp, "dpo-evidence": blurred,
+                              "dpo-evidence-seed43": blurred})
+            argv = ["report", "--scores", os.path.join(root, "scores"), "--trust", os.path.join(root, "trust"),
+                    "--models", os.path.join(root, "models"), "--resamples", "30"]
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = refusal_auroc.main(argv)
+            self.assertEqual(code, 0, out.getvalue())
+            with open(os.path.join(root, "scores", "report.json")) as f:
+                report = json.load(f)
+            self.assertEqual(report["groups"]["qampari"], {"both": [3, 2], "ts": [3, 3], "ours": [4, 2]})
+            self.assertAlmostEqual(report["auroc"]["both|evidence|qampari"], 1.0)
+            self.assertAlmostEqual(report["auroc"]["both|dpo-evidence|qampari"], 3.5 / 6)
+            self.assertAlmostEqual(report["differences"]["dpo-evidence − evidence|0|qampari"], 3.5 / 6 - 1)
+            self.assertIn("dpo-evidence − evidence|1|mean", report["intervals"])
+            self.assertAlmostEqual(report["answered"]["both|evidence|qampari|answerable"], 100.0)
+            self.assertAlmostEqual(report["answered"]["both|evidence|qampari|unanswerable"], 0.0)
+            self.assertAlmostEqual(report["check"]["evidence|asqa"], 1.0)        # refused at step 15: 4-5, the highest
+            text = out.getvalue()
+            self.assertIn("- dpo-align − align：缺数，判不了。", text)
+            self.assertIn("- dpo-evidence − evidence：", text)
 
 
 class PickTaCheckpointTest(unittest.TestCase):

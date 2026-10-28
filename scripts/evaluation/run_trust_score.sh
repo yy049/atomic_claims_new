@@ -1,11 +1,13 @@
 #!/bin/bash
 # Step 15 on the GPU node (C3-H200) without PBS: scripts/evaluation/trust_score.py generate or score for every
 # row in the background, detached from the terminal (it goes on after you log out), one GPU per
-# row, with its output in logs/trust-<generate|score>-<row>-<timestamp>.out.
+# row, with its output in logs/trust-<generate|score|auroc>-<row>-<timestamp>.out. auroc runs
+# scripts/evaluation/refusal_auroc.py score (the refusal's log probability, for the AUROC; as generate for the GPUs).
 #
 #   bash scripts/evaluation/run_trust_score.sh generate base align evidence trustalign align-seed43 evidence-seed43
 #   TEMPERATURE=0.1 SEEDS=42 bash scripts/evaluation/run_trust_score.sh generate trustalign evidence align
 #   bash scripts/evaluation/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
+#   bash scripts/evaluation/run_trust_score.sh auroc align evidence trustalign
 #   python scripts/evaluation/trust_score.py report             # afterwards, anywhere (the results are small)
 #
 # generate runs every seed of the row (trust.seeds, or SEEDS="42 43") at trust.temperature (or
@@ -20,10 +22,10 @@
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid>
 
 set -euo pipefail
-[ $# -ge 2 ] || { echo "usage: run_trust_score.sh <generate|score> <row> [more rows]"; exit 1; }
+[ $# -ge 2 ] || { echo "usage: run_trust_score.sh <generate|score|auroc> <row> [more rows]"; exit 1; }
 MODE=$1
 shift
-case "$MODE" in generate|score) ;; *) echo "ERROR: the first argument is generate or score, not $MODE"; exit 1;; esac
+case "$MODE" in generate|score|auroc) ;; *) echo "ERROR: the first argument is generate, score or auroc, not $MODE"; exit 1;; esac
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO"
 CONDA_ENV=${CONDA_ENV:-trust_eval}
@@ -33,7 +35,7 @@ source scripts/common/find_env.sh
 export PATH="$ENV_BIN:$PATH"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export CUDA_DEVICE_ORDER=PCI_BUS_ID              # make CUDA indices match nvidia-smi
-if [ "$MODE" = generate ]; then MIN_FREE_MIB=${MIN_FREE_MIB:-80000}; else MIN_FREE_MIB=${MIN_FREE_MIB:-40000}; fi
+if [ "$MODE" = score ]; then MIN_FREE_MIB=${MIN_FREE_MIB:-40000}; else MIN_FREE_MIB=${MIN_FREE_MIB:-80000}; fi
 source scripts/common/pick_gpus.sh
 if [ -n "${TRUST_GPUS:-}" ]; then
     GPUS=$(tr -d ' ' <<< "$TRUST_GPUS")
@@ -62,7 +64,12 @@ for ROW in "$@"; do
     echo "run on $(hostname) at $(date), GPU $GPU, environment $ENV_BIN," \
          "atomic_claims $(git rev-parse --short HEAD 2> /dev/null || echo '?')" > "$OUT"
     # setsid: a session of its own, so logging out does not stop it and kill -- -<pid> stops all of it
-    CUDA_VISIBLE_DEVICES=$GPU setsid python scripts/evaluation/trust_score.py "$MODE" "$ROW" ${EXTRA[@]+"${EXTRA[@]}"} >> "$OUT" 2>&1 < /dev/null &
+    if [ "$MODE" = auroc ]; then
+        COMMAND=(scripts/evaluation/refusal_auroc.py score "$ROW")
+    else
+        COMMAND=(scripts/evaluation/trust_score.py "$MODE" "$ROW" ${EXTRA[@]+"${EXTRA[@]}"})
+    fi
+    CUDA_VISIBLE_DEVICES=$GPU setsid python "${COMMAND[@]}" >> "$OUT" 2>&1 < /dev/null &
     echo "$ROW: pid $!, GPU $GPU, output $OUT"
 done
 echo "follow: tail -f logs/trust-$MODE-*-$STAMP.out"

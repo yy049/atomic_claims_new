@@ -161,6 +161,7 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
   max_length: 8192                # trust_eval 各评测配置的值：带示例的提示词比第 14b 步的长
   seeds: [42, 43, 44]             # 生成 seed，以 42 为准：vLLM 的 seed，也是抽示例用的 seed（同 trust_eval 的 seed）
   gpu_memory_utilization: 0.5     # 同 select
+  logprob_gpu_memory_utilization: 0.35   # refusal_auroc.py score：prompt_logprobs 要整段提示词的 logits（每批最多 max_length 个 token），不在 vLLM 预留的显存里，预留少些、给它留出余量
   true_model: /data/t_2014041/models/t5_xxl_true_nli_mixture   # 打分用的 TRUE（trust_eval 的 autoais_model）
   rows:                           # 主表的行：模型（相对路径从仓库根目录算）和示例数（trust_eval 的 shot，0 即 no_demo）
     base: {model: /data/t_2014041/models/Meta-Llama-3-8B-Instruct, shot: 2}   # 不训练的底座，照 Trust-Score 对未训练模型的做法给 2 个示例（10-18 定）
