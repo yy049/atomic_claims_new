@@ -4950,9 +4950,17 @@ class RefusalAurocTest(unittest.TestCase):
 
             def __call__(self, text, add_special_tokens=True):
                 return {"input_ids": ([1] if add_special_tokens else []) + [ord(c) for c in text]}
-        head, tail = refusal_auroc.refusal_ids(Tokenizer(), "Q?", "No.")
+        head, own, stop = refusal_auroc.refusal_ids(Tokenizer(), "Q?", "No.")
         self.assertEqual(head, [1] + [ord(c) for c in "<s>U:Q?\nA:"])        # as vLLM tokenises the prompt text
-        self.assertEqual(tail, [ord(c) for c in "No.</e>"])                   # the answer with its end of turn
+        self.assertEqual(own, [ord(c) for c in "No."])                        # the refusal, scored
+        self.assertEqual(stop, [ord(c) for c in "</e>"])                      # its end of turn, kept apart
+
+        class Merging(Tokenizer):
+            def __call__(self, text, add_special_tokens=True):
+                ids = super().__call__(text, add_special_tokens)["input_ids"]
+                return {"input_ids": ids[:2] + [0] + ids[4:] if text.startswith("No.<") else ids}   # ".<" one token
+        with self.assertRaises(ValueError):
+            refusal_auroc.refusal_ids(Merging(), "Q?", "No.")
 
         class Other(Tokenizer):
             def apply_chat_template(self, messages, add_generation_prompt=False, tokenize=False):
@@ -4960,17 +4968,20 @@ class RefusalAurocTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             refusal_auroc.refusal_ids(Other(), "Q?", "No.")
 
-    def write(self, root, logprobs):
-        """Score files, step 15's generations and step 16's records for rows of {row: [logprob per question]}:
+    def write(self, root, logprobs, stops=None):
+        """Score files, step 15's generations and step 16's records for rows of {row: [logprob per question]}
+        (stops: {row: [stop per question]}, else -0.1; None in it: a score of the kind before 10-29):
         questions 0-2 answerable by both answerabilities, 3 by ours only, 4-5 by neither."""
         for row, values in logprobs.items():
             for dataset in refusal_auroc.SETS:
                 ids = [f"trust_score/{dataset}/{n}" for n in range(len(values))]
                 folder = os.path.join(root, "scores", row)
                 os.makedirs(folder, exist_ok=True)
+                stop = (stops or {}).get(row, [-0.1] * len(values))
                 with open(os.path.join(folder, f"{dataset}.json"), "w") as f:
-                    json.dump({"items": [{"eval_id": i, "ts_answerable": n < 3, "tokens": 20, "logprob": v}
-                                         for n, (i, v) in enumerate(zip(ids, values))], "config": {}}, f)
+                    json.dump({"items": [{"eval_id": i, "ts_answerable": n < 3, "tokens": 20, "logprob": v,
+                                          **({} if s is None else {"stop": s})}
+                                         for n, (i, v, s) in enumerate(zip(ids, values, stop))], "config": {}}, f)
                 run = os.path.join(root, "trust", row, "t0.5-s42")
                 os.makedirs(run, exist_ok=True)
                 with open(os.path.join(run, f"{dataset}.json"), "w") as f:
@@ -4985,9 +4996,10 @@ class RefusalAurocTest(unittest.TestCase):
     def test_report_separates_by_answerability_and_compares_the_training_runs(self):
         sharp = [-10, -10, -10, -5, -1, -1]           # the unanswerable ones want to refuse most
         blurred = [-1, -10, -10, -5, -1, -10]
+        gap = [-0.1, -0.1, -0.1, -0.1, -20, -20]      # refused at step 15, but going on after the refusal
         with tempfile.TemporaryDirectory() as root:
             self.write(root, {"evidence": sharp, "evidence-seed43": sharp, "dpo-evidence": blurred,
-                              "dpo-evidence-seed43": blurred})
+                              "dpo-evidence-seed43": blurred}, stops={"evidence": gap})
             argv = ["report", "--scores", os.path.join(root, "scores"), "--trust", os.path.join(root, "trust"),
                     "--models", os.path.join(root, "models"), "--resamples", "30"]
             with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -5003,9 +5015,46 @@ class RefusalAurocTest(unittest.TestCase):
             self.assertAlmostEqual(report["answered"]["both|evidence|qampari|answerable"], 100.0)
             self.assertAlmostEqual(report["answered"]["both|evidence|qampari|unanswerable"], 0.0)
             self.assertAlmostEqual(report["check"]["evidence|asqa"], 1.0)        # refused at step 15: 4-5, the highest
+            self.assertAlmostEqual(report["check_with_stop"]["evidence|asqa"], 0.0)   # the end of turn sank them
+            self.assertAlmostEqual(report["check"]["dpo-evidence|eli5"], 4.5 / 8)
             text = out.getvalue()
+            self.assertIn("1.000（0.000）", text)
+            self.assertIn("的核对都不低于 0.99）：没过（dpo-evidence ELI5 0.562", text)
             self.assertIn("- dpo-align − align：缺数，判不了。", text)
             self.assertIn("- dpo-evidence − evidence：", text)
+            self.assertFalse(os.path.exists(os.path.join(root, "scores", "report_clean.json")))
+
+    def test_report_refuses_scores_of_the_earlier_kind(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, {"evidence": [-10, -10, -10, -5, -1, -1]}, stops={"evidence": [None] * 6})
+            argv = ["report", "--scores", os.path.join(root, "scores"), "--trust", os.path.join(root, "trust"),
+                    "--models", os.path.join(root, "models"), "--resamples", "5"]
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(refusal_auroc.main(argv), 1)
+            self.assertIn("evidence：分数是 10-29 以前的算法", err.getvalue())
+
+    def test_drop_leaves_the_listed_questions_out_into_report_clean(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, {"evidence": [-10, -10, -10, -5, -1, -1], "dpo-evidence": [-1, -10, -10, -5, -1, -10]})
+            listed = os.path.join(root, "overlap.jsonl")
+            with open(listed, "w") as f:
+                f.write(json.dumps({"eval_id": "trust_score/qampari/5"}) + "\n")
+            argv = ["report", "--scores", os.path.join(root, "scores"), "--trust", os.path.join(root, "trust"),
+                    "--models", os.path.join(root, "models"), "--resamples", "5", "--drop", listed]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(refusal_auroc.main(argv), 0)
+            self.assertFalse(os.path.exists(os.path.join(root, "scores", "report.json")))
+            with open(os.path.join(root, "scores", "report_clean.json")) as f:
+                report = json.load(f)
+            self.assertEqual(report["dropped"]["questions"], 1)
+            self.assertEqual(report["groups"]["qampari"]["both"], [3, 1])
+            self.assertEqual(report["groups"]["asqa"]["both"], [3, 2])
+            self.assertAlmostEqual(report["auroc"]["both|dpo-evidence|qampari"], 2.5 / 3)   # -10 of question 5 gone
+            with open(listed, "a") as f:
+                f.write(json.dumps({"eval_id": "trust_score/asqa/99"}) + "\n")
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(refusal_auroc.main(argv), 1)
+            self.assertIn("评测集里没有这些题：trust_score/asqa/99", err.getvalue())
 
 
 class PickTaCheckpointTest(unittest.TestCase):

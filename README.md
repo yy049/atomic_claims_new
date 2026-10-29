@@ -811,16 +811,23 @@ python scripts/evaluation/eval_overlap.py report --out-dir outputs_overlap
 bash scripts/evaluation/run_trust_score.sh auroc align evidence dpo-align dpo-evidence trustalign
 # 汇总（哪里都能跑）：AUROC、各组的作答比例、差值和区间
 python scripts/evaluation/refusal_auroc.py report --trust outputs_trust --models outputs_label_models
+# 干净版：去掉和训练题换说法重合的评测题，写成 report_clean.md / .json
+python scripts/evaluation/refusal_auroc.py report --trust outputs_trust --models outputs_label_models --drop configs/eval_overlap.jsonl
 ```
 
 - **打分（`score`）：** 提示词和第 15 步生成时一样（`trust_score.build_items`、聊天模板、vLLM 对文本的分词），
-  后面接上拒答句（`targets.refusal`，按聊天模板渲染成助手的回答，带结束符），vLLM 只做前向，算这些 token 的对数概率
-  之和。写到 `outputs_auroc/<行>/<评测集>.json`：每题的 eval_id、对数概率、token 数和 Trust-Score 的可答性。
+  后面接上拒答句（`targets.refusal`，按聊天模板渲染成助手的回答，带结束符），vLLM 只做前向。分数是拒答句本身那些
+  token 的对数概率之和，即"回答以拒答句开头"，不管后面接什么（Trust-Score 也把拒答句后面接了缺答句的回答算拒答；10-29）；
+  结束符的对数概率另存为 `stop`。写到 `outputs_auroc/<行>/<评测集>.json`：每题的 eval_id、`logprob`、`stop`、
+  拒答句的 token 数和 Trust-Score 的可答性。已有的文件跳过，所以 10-29 以前的打分（连结束符算、没有 `stop`）要先挪开
+  再重算，`report` 也不读它。
 - **汇总（`report`）：** 每个评测集按可答性分组（两种口径都判能答 / 都判不能答；只按 Trust-Score；只按我们的），
   算 AUROC（不能答的题比能答的题更想拒答的概率，并列算一半），旁边是第 15 步里各组的作答比例（门槛）。
-  先核对分数：第 15 步各生成 seed 都拒答的题对都作答的题，AUROC 应接近 1。差值是各次训练配对的
+  先核对分数：第 15 步各生成 seed 都拒答的题对都作答的题，AUROC 应接近 1（括号里是连结束符算的旧分数；
+  evidence 各行 ELI5、ExpertQA 的核对都不低于 0.99 才算过）。差值是各次训练配对的
   DPO − SFT、evidence − align 等，区间是各组内按题重抽样（`--resamples`，默认 1000 次）。
-- **输出：** `outputs_auroc/report.md`、`report.json`。
+- **干净版（`--drop`）：** 去掉清单里的评测题（每行一个 `eval_id`），所有的数和重抽样都不含它们。
+- **输出：** `outputs_auroc/report.md`、`report.json`；干净版是 `report_clean.md`、`report_clean.json`。
 
 ### DPO 的偏好对（第 18 步）
 
