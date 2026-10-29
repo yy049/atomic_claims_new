@@ -8,6 +8,8 @@
 #   bash scripts/train/run_train.sh evidence align       # both at once, each on its own GPUs
 #   SMOKE=1 bash scripts/train/run_train.sh evidence     # a few steps first (see train_sft.sh)
 #   TASK=dpo bash scripts/train/run_train.sh evidence-s42 align-s42   # DPO from starting points of dpo.starts
+#   TASK=dpo EVAL_ONLY="sft-120=outputs_models/sft-ta-repro/checkpoint-120" bash scripts/train/run_train.sh ta-repro
+#                                                      # no training: models scored on the row's test pairs (see train_dpo.sh)
 #
 # The environment is CONDA_ENV (default trust_align) or ENV_BIN=/path/to/env/bin, found as the PBS
 # job finds it (scripts/common/find_env.sh): nothing needs to be activated.
@@ -62,7 +64,7 @@ for VERSION in "$@"; do
     GPUS=$(cut -d, -f"$((i * GPU_COUNT + 1))-$(((i + 1) * GPU_COUNT))" <<< "$ALL")
     i=$((i + 1))
     NAME=$VERSION
-    if [ "$TASK" = dpo ]; then NAME="dpo-$VERSION"; fi
+    if [ "$TASK" = dpo ]; then NAME="dpo-${EVAL_ONLY:+eval-}$VERSION"; fi
     if [ "$TASK" = sft ] && [ -n "${SEED:-}" ] && [ "$SEED" != 42 ]; then NAME="$VERSION-seed$SEED"; fi
     if [ -n "${SMOKE:-}" ]; then NAME="smoke-$NAME"; fi
     OUT="logs/train-$NAME-$STAMP.out"

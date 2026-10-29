@@ -29,7 +29,7 @@
 | `cluster/` | 在超算上跑第一、二阶段（`run_job.sh`、PBS 提交 `submit_pbs.sh`、`stop_vllm.sh`）和提交前的环境诊断（`check_env.py`） |
 | `inventory/` | 看数据集和数据目录里有什么（`inspect_dataset.py`、`inspect_path.py`、`inspect_prompts.py`、`dataset_stats.py`） |
 | `annotation/` | 人工盲标表和评分（`export_annotation.py`）、人工检查用的 CSV（`export_csv.py`） |
-| `train/` | 导出微调数据（`export_training.py`）、训练前核对（`check_train_env.sh`、`check_dpo_data.py`）、SFT 和 DPO 训练（`train_sft.sh`、`train_dpo.sh`、`submit_train.sh`、`run_train.sh`） |
+| `train/` | 导出微调数据（`export_training.py`）、训练前核对（`check_train_env.sh`、`check_dpo_data.py`）、SFT 和 DPO 训练（`train_sft.sh`、`train_dpo.sh`、`submit_train.sh`、`run_train.sh`）、TA 公开模型来历的核对（`ta_lineage.py`） |
 | `evaluation/` | 挑检查点（第 14b 步）、Trust-Score 评测（第 15 步）、下载 Trust-Align 公开模型、主表（第 17 步） |
 | `dpo/` | DPO 的偏好对（第 18 步：`dpo_sources.py`、`dpo_pairs.py`） |
 
@@ -966,7 +966,11 @@ TASK=dpo bash scripts/train/run_train.sh evidence-s42 align-s42     # 不经过 
   `token_check.json` 要通过、查的是这个起点、`train.jsonl` / `test.jsonl` 之后没变过。写到 `outputs_models/dpo-<起点>/`，
   把偏好对的清单、核对结果、实际用的配置、两个仓库的 commit 一起存进去；训完打印验证集上各步的损失、奖励准确率和奖励差。
   `SMOKE=1` 跑 4 步到 `smoke-dpo-<起点>/`。GPU、端口等设置同 `train_sft.sh`（`BATCH` 默认 64）。
-- `submit_train.sh`、`run_train.sh` 加 `TASK=dpo` 就改跑 `train_dpo.sh`，作业名和日志名是 `dpo-<起点>`。
+  - `EVAL_ONLY="名字=路径 名字=路径 ..."` 不训练：对每个模型照样跑 `dpo.py`，但学习率 0、只走 1 步，最后那次验证给出它在
+    这个起点验证对上正例、负例的平均对数概率（策略和参考是同一个模型，奖励为 0）。结果在
+    `outputs_models/dpo-eval-<起点>/<名字>/eval_results.json`，存下的权重读完就删；已有结果的模型跳过，所以停了可以接着跑。
+    不要求逐 token 核对（不改模型；数对不对由 `ta_lineage.py fingerprint` 拿两边的 DPO 日志验算）。
+- `submit_train.sh`、`run_train.sh` 加 `TASK=dpo` 就改跑 `train_dpo.sh`，作业名和日志名是 `dpo-<起点>`（`EVAL_ONLY` 时是 `dpo-eval-<起点>`）。
 
 ### Trust-Align 的复现（第 18 步）
 
@@ -989,6 +993,30 @@ python scripts/evaluation/pick_ta_checkpoint.py outputs_models/dpo-ta-repro   # 
   BOS 不是 1 个、正负例相同、超过 `max_length`、提示词超过 `max_prompt_length`），不当错；分词器、数据文件、TA 的提交照样核对。
 - **`pick_ta_checkpoint.py`**：TA README 的挑法写成固定规则：训练过半的检查点里，验证损失最低的，一样低取早的。
   打印验证曲线和主表要加的 `trust.rows` 那一行。
+
+**TA 公开模型是怎么训出来的：两个核对（`scripts/train/ta_lineage.py`，计划第 32 节，10-29）**
+
+```bash
+# trust_align 环境
+python scripts/train/ta_lineage.py weights /data/t_2014041/models/Meta-Llama-3-8B-Instruct \
+    --check trustalign=/data/t_2014041/models/trustalign_llama3_8b \
+    --known sft-120=outputs_models/sft-ta-repro/checkpoint-120 dpo-460=outputs_models/dpo-ta-repro/checkpoint-460 ...
+TASK=dpo EVAL_ONLY="sft-120=outputs_models/sft-ta-repro/checkpoint-120 trustalign=/data/t_2014041/models/trustalign_llama3_8b ..." \
+    bash scripts/train/run_train.sh ta-repro
+python scripts/train/ta_lineage.py fingerprint outputs_models/dpo-eval-ta-repro \
+    --ta-state /data/t_2014041/models/trustalign_llama3_8b/trainer_state.json \
+    --repro-state outputs_models/dpo-ta-repro/trainer_state.json
+```
+
+- **`weights`**（只用 CPU）：逐个张量读，算每个模型和父模型（Instruct）的相对距离 |W − W父| / |W父|（全部参数、按模块分组）、
+  三个对话格式 token（`<|start_header_id|>`、`<|end_header_id|>`、`<|eot_id|>`）的词向量和父模型的余弦，以及几个矩阵的
+  差值里占 90% 能量的奇异值个数（全参数还是 LoRA，只报）。`--known` 是我们从 Instruct 训出来的模型，给出量级；
+  判法：`--check` 的模型距离不超过已知最大值的 3 倍、三个余弦都 ≥ 0.99，算从 Instruct 来；10 倍以上或有余弦 < 0.9，
+  算不是（再下载基础模型对它算一遍）；其余先讨论。写到 `outputs_lineage/weights.json`。
+- **`fingerprint`**（不用 GPU）：读 `EVAL_ONLY` 的结果，从 TA 公开模型和复现 DPO 的 `trainer_state.json` 反推各自起点的
+  数（对数概率减奖励 / β）。先验算：复现 SFT 第 120 步（`sft-120`）要和复现日志反推的数、TA 公开模型（`trustalign`）要和
+  它日志里最后一次验证的数，正负例都差不超过 0.2，且各模型的奖励都不超过 0.01；过了再找正负例都在 TA 起点 0.5 以内的
+  检查点，取最近的。写到 `outputs_lineage/fingerprint.json`。
 
 ### 人工盲标与评分
 

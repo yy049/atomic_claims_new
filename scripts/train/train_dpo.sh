@@ -15,6 +15,11 @@
 # and token check are copied there; peak GPU memory as nvidia-smi sees it goes to gpu_memory.csv.
 # SMOKE=1 runs 4 optimiser steps with an evaluation and a checkpoint every 2, into
 # <MODEL_ROOT>/smoke-dpo-<row>/ (replaced by the next smoke run).
+# EVAL_ONLY="name=path name=path ..." trains nothing: for each model in turn, dpo.py runs with learning rate 0
+# for one step and its final evaluation gives that model's mean log-probabilities of <row>'s test pairs
+# (policy and reference the same model), in <MODEL_ROOT>/dpo-eval-<row>/<name>/eval_results.json; the saved
+# weights are deleted. A model with results already is skipped. No token check: the run changes nothing,
+# and scripts/train/ta_lineage.py fingerprint checks the figures against the DPO logs (plan §32, 10-29).
 # Settings (environment variables):
 #   TRUST_ALIGN=/data/t_2014041/25_yy/projects/trust-align
 #   DATA_ROOT=<repo>/outputs_dpo/data  MODEL_ROOT=<repo>/outputs_models
@@ -60,8 +65,24 @@ if [ ! -d "$DATA/train" ] || [ ! -d "$DATA/test" ]; then
     echo "ERROR: $DATA/train and $DATA/test not found - run scripts/dpo/dpo_pairs.py export first (with the datasets package, without --jsonl-only)"
     exit 1
 fi
+EVAL_MODELS=()
+if [ -n "${EVAL_ONLY:-}" ]; then
+    [ -z "${SMOKE:-}" ] || { echo "ERROR: EVAL_ONLY and SMOKE together"; exit 1; }
+    for ITEM in $EVAL_ONLY; do
+        NAME=${ITEM%%=*}
+        WHERE=${ITEM#*=}
+        if [[ "$ITEM" != *=* ]] || ! [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "ERROR: EVAL_ONLY: '$ITEM' is not name=path (the name: letters, digits, . _ -)"
+            exit 1
+        fi
+        [[ "$WHERE" = /* ]] || WHERE="$REPO/$WHERE"
+        [ -f "$WHERE/config.json" ] || { echo "ERROR: EVAL_ONLY: model $WHERE not found"; exit 1; }
+        EVAL_MODELS+=("$NAME=$WHERE")
+    done
+    [ ${#EVAL_MODELS[@]} -gt 0 ] || { echo "ERROR: EVAL_ONLY names no model"; exit 1; }
+fi
 # the pairs must have passed the token check, for this checkpoint and these very files
-python - "$DATA" "$MODEL" <<'PY'
+[ -n "${EVAL_ONLY:-}" ] || python - "$DATA" "$MODEL" <<'PY'
 import hashlib, json, os, sys
 data, model = sys.argv[1:3]
 path = os.path.join(data, "token_check.json")
@@ -77,7 +98,7 @@ for name, digest in check["data"].items():
         sys.exit(f"ERROR: {data}/{name} changed since the token check - run scripts/train/check_dpo_data.py again")
 print(f"token check passed on {check['checked']}: {check['pairs']} pairs")
 PY
-if [ -e "$OUT" ] && [ -z "${SMOKE:-}" ]; then
+if [ -e "$OUT" ] && [ -z "${SMOKE:-}" ] && [ -z "${EVAL_ONLY:-}" ]; then
     if compgen -G "$OUT/checkpoint-*" > /dev/null || compgen -G "$OUT/*.safetensors" > /dev/null; then
         echo "ERROR: $OUT exists and holds a trained model or checkpoints - move it away or set MODEL_ROOT"
     else
@@ -131,45 +152,78 @@ sys.exit(n != int(sys.argv[1]))' "$GPU_COUNT" "$TRAIN_GPUS"; then
 fi
 PORT=${PORT:-$(python -c 'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')}
 
-if [ -n "${SMOKE:-}" ]; then rm -rf "$OUT"; fi       # only smoke runs write there
-mkdir -p "$OUT"
-sed -e "s|__MODEL__|$MODEL|" -e "s|__DATA__|$DATA|" -e "s|__OUTPUT__|$OUT|" \
-    -e "s|__PER_DEVICE__|$PER_DEVICE|" -e "s|__ACCUMULATION__|$ACCUMULATION|" \
-    -e "s|__SEED__|$SEED|" -e "s|__RUN_NAME__|llama3-8b-dpo-$ROW|" "$REPO/training/dpo.yaml" > "$OUT/train_config.yaml"
-sed -e "s|^num_processes: .*|num_processes: $GPU_COUNT|" \
-    "$TRUST_ALIGN/trust_align/training_configs/deepspeed_zero3.yaml" > "$OUT/accelerate.yaml"
-if [ -n "${SMOKE:-}" ]; then
-    sed -i -e "s|^max_steps: .*|max_steps: 4|" -e "s|^eval_steps: .*|eval_steps: 2|" \
-        -e "s|^save_steps: .*|save_steps: 2|" -e "s|^logging_steps: .*|logging_steps: 1|" "$OUT/train_config.yaml"
+# one run of dpo.py from $MODEL into $OUT (EVAL_ONLY: learning rate 0, one step, its final evaluation)
+run_dpo() {
+    mkdir -p "$OUT"
+    sed -e "s|__MODEL__|$MODEL|" -e "s|__DATA__|$DATA|" -e "s|__OUTPUT__|$OUT|" \
+        -e "s|__PER_DEVICE__|$PER_DEVICE|" -e "s|__ACCUMULATION__|$ACCUMULATION|" \
+        -e "s|__SEED__|$SEED|" -e "s|__RUN_NAME__|llama3-8b-dpo-$ROW|" "$REPO/training/dpo.yaml" > "$OUT/train_config.yaml"
+    sed -e "s|^num_processes: .*|num_processes: $GPU_COUNT|" \
+        "$TRUST_ALIGN/trust_align/training_configs/deepspeed_zero3.yaml" > "$OUT/accelerate.yaml"
+    if [ -n "${SMOKE:-}" ]; then
+        sed -i -e "s|^max_steps: .*|max_steps: 4|" -e "s|^eval_steps: .*|eval_steps: 2|" \
+            -e "s|^save_steps: .*|save_steps: 2|" -e "s|^logging_steps: .*|logging_steps: 1|" "$OUT/train_config.yaml"
+    fi
+    if [ -n "${EVAL_ONLY:-}" ]; then
+        sed -i -e "s|^learning_rate: .*|learning_rate: 0.0|" -e "s|^max_steps: .*|max_steps: 1|" \
+            -e "s|^eval_strategy: .*|eval_strategy: \"no\"|" -e "s|^save_strategy: .*|save_strategy: \"no\"|" "$OUT/train_config.yaml"
+    fi
+    cp "$DATA/manifest.json" "$OUT/pairs_manifest.json"
+    cp "$DATA/token_check.json" "$OUT/"
+    {
+        echo "version: $VERSION"
+        echo "data: $DATA"
+        echo "start: $MODEL"
+        echo "seed: $SEED"
+        echo "gpus: $TRAIN_GPUS on $(hostname); batch $GPU_COUNT x $PER_DEVICE x $ACCUMULATION = $BATCH"
+        echo "atomic_claims: $(git -C "$REPO" rev-parse HEAD 2> /dev/null || echo '?')"
+        echo "trust-align: $(git -C "$TRUST_ALIGN" rev-parse HEAD 2> /dev/null || echo '?')"
+        echo "started: $(date)"
+    } > "$OUT/run_info.txt"
+    cat "$OUT/run_info.txt"
+
+    nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -l 10 > "$OUT/gpu_memory.csv" 2> /dev/null &
+    MONITOR=$!
+    trap 'kill $MONITOR 2> /dev/null || true' EXIT
+
+    (cd "$TRUST_ALIGN/trust_align"
+     CUDA_VISIBLE_DEVICES=$TRAIN_GPUS ACCELERATE_LOG_LEVEL=info accelerate launch \
+         --main_process_port "$PORT" --config_file "$OUT/accelerate.yaml" \
+         dpo.py "$OUT/train_config.yaml")
+
+    echo "finished: $(date)" >> "$OUT/run_info.txt"
+    kill $MONITOR 2> /dev/null || true
+    awk -F', *' -v gpus=",$TRAIN_GPUS," 'index(gpus, "," $1 ",") && $2 + 0 >= peak[$1] + 0 {peak[$1] = $2}
+        END {for (g in peak) printf "peak memory used on GPU %s: %d MiB (nvidia-smi)\n", g, peak[g]}' \
+        "$OUT/gpu_memory.csv" | sort | tee -a "$OUT/run_info.txt"
+}
+
+if [ -n "${EVAL_ONLY:-}" ]; then
+    for ITEM in "${EVAL_MODELS[@]}"; do
+        NAME=${ITEM%%=*}
+        MODEL=${ITEM#*=}
+        OUT="$MODEL_ROOT/dpo-eval-$ROW/$NAME"
+        if [ -f "$OUT/eval_results.json" ]; then
+            echo "$NAME: done before ($OUT/eval_results.json), skipped"
+            continue
+        fi
+        rm -rf "$OUT"                                # an eval-only run of this model that stopped: nothing kept
+        VERSION="dpo-eval-$ROW/$NAME (eval only: learning rate 0, one step)"
+        run_dpo
+        rm -f "$OUT"/*.safetensors "$OUT"/model.safetensors.index.json
+        python - "$OUT" "$NAME" <<'PY'
+import json, os, sys
+e = json.load(open(os.path.join(sys.argv[1], "eval_results.json"), encoding="utf-8"))
+print(f"{sys.argv[2]}: validation pairs' mean log-probability chosen {e['eval_logps/chosen']:.3f}, "
+      f"rejected {e['eval_logps/rejected']:.3f} (rewards {e['eval_rewards/chosen']:.4f} / {e['eval_rewards/rejected']:.4f}, should be 0)")
+PY
+    done
+    exit 0
 fi
-cp "$DATA/manifest.json" "$OUT/pairs_manifest.json"
-cp "$DATA/token_check.json" "$OUT/"
-{
-    echo "version: dpo-$ROW${SMOKE:+ (smoke run: 4 steps)}"
-    echo "data: $DATA"
-    echo "start: $MODEL"
-    echo "seed: $SEED"
-    echo "gpus: $TRAIN_GPUS on $(hostname); batch $GPU_COUNT x $PER_DEVICE x $ACCUMULATION = $BATCH"
-    echo "atomic_claims: $(git -C "$REPO" rev-parse HEAD 2> /dev/null || echo '?')"
-    echo "trust-align: $(git -C "$TRUST_ALIGN" rev-parse HEAD 2> /dev/null || echo '?')"
-    echo "started: $(date)"
-} > "$OUT/run_info.txt"
-cat "$OUT/run_info.txt"
 
-nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -l 10 > "$OUT/gpu_memory.csv" 2> /dev/null &
-MONITOR=$!
-trap 'kill $MONITOR 2> /dev/null || true' EXIT
-
-cd "$TRUST_ALIGN/trust_align"
-CUDA_VISIBLE_DEVICES=$TRAIN_GPUS ACCELERATE_LOG_LEVEL=info accelerate launch \
-    --main_process_port "$PORT" --config_file "$OUT/accelerate.yaml" \
-    dpo.py "$OUT/train_config.yaml"
-
-echo "finished: $(date)" >> "$OUT/run_info.txt"
-kill $MONITOR 2> /dev/null || true
-awk -F', *' -v gpus=",$TRAIN_GPUS," 'index(gpus, "," $1 ",") && $2 + 0 >= peak[$1] + 0 {peak[$1] = $2}
-    END {for (g in peak) printf "peak memory used on GPU %s: %d MiB (nvidia-smi)\n", g, peak[g]}' \
-    "$OUT/gpu_memory.csv" | sort | tee -a "$OUT/run_info.txt"
+if [ -n "${SMOKE:-}" ]; then rm -rf "$OUT"; fi       # only smoke runs write there
+VERSION="dpo-$ROW${SMOKE:+ (smoke run: 4 steps)}"
+run_dpo
 python - "$OUT" <<'PY'
 import glob, json, os, sys
 state = json.load(open(os.path.join(sys.argv[1], "trainer_state.json"), encoding="utf-8"))

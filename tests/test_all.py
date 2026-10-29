@@ -33,7 +33,7 @@ from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (download_model, eval_overlap, main_table, pick_ta_checkpoint, refusal_auroc,
                                  select_checkpoint, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
-from scripts.train import check_dpo_data, export_ta_repro, export_training
+from scripts.train import check_dpo_data, export_ta_repro, export_training, ta_lineage
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -5055,6 +5055,92 @@ class RefusalAurocTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(refusal_auroc.main(argv), 1)
             self.assertIn("评测集里没有这些题：trust_score/asqa/99", err.getvalue())
+
+
+class TaLineageTest(unittest.TestCase):
+    def test_weights_pieces(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "model.safetensors.index.json"), "w") as f:
+                json.dump({"weight_map": {"model.embed_tokens.weight": "a.safetensors", "lm_head.weight": "b.safetensors"}}, f)
+            self.assertEqual(ta_lineage.tensor_files(root)["lm_head.weight"], os.path.join(root, "b.safetensors"))
+            added = [{"content": token, "id": 128006 + n} for n, token in enumerate(ta_lineage.CHAT_TOKENS)]
+            with open(os.path.join(root, "tokenizer.json"), "w") as f:
+                json.dump({"added_tokens": added[:2]}, f)
+            with self.assertRaises(ValueError):                    # <|eot_id|> missing
+                ta_lineage.chat_token_ids(root)
+        self.assertEqual([ta_lineage.group(t) for t in ("model.embed_tokens.weight", "lm_head.weight",
+                          "model.layers.3.self_attn.q_proj.weight", "model.layers.3.mlp.up_proj.weight", "model.norm.weight")],
+                         ["embedding", "lm_head", "attention", "mlp", "norm"])
+        d = ta_lineage.relative({"diff": {"mlp": 1.0, "norm": 3.0}, "parent": {"mlp": 100.0, "norm": 300.0}})
+        self.assertAlmostEqual(d["all"], 0.1)
+        self.assertAlmostEqual(d["mlp"], 0.1)
+        self.assertEqual(ta_lineage.energy_rank([1, 81, 9, 9], 0.9), 2)   # 81 + 9 of 100
+        self.assertTrue(ta_lineage.rank_tensor("model.layers.31.mlp.down_proj.weight"))
+        self.assertFalse(ta_lineage.rank_tensor("model.layers.30.mlp.down_proj.weight"))
+
+    def test_weights_verdict(self):
+        def model(distance, cosine):
+            return {"distance": {"all": distance}, "chat_rows": {t: {"cosine": cosine} for t in ta_lineage.CHAT_TOKENS}}
+        models = {"a": model(1e-3, 1.0), "b": model(2e-3, 0.999),
+                  "near": model(5e-3, 0.995), "far": model(3e-2, 0.995), "rows": model(1e-3, 0.5), "between": model(1e-2, 0.995)}
+        verdict = ta_lineage.weights_verdict(models, ["a", "b"], ["near", "far", "rows", "between"])
+        self.assertEqual({name: status for name, (status, _) in verdict.items()},
+                         {"near": "from", "far": "not", "rows": "not", "between": "discuss"})
+        self.assertIn("2.5 倍", verdict["near"][1])
+
+    def test_fingerprint(self):
+        def state(evals, step):
+            return {"global_step": step, "log_history": [{"loss": 0.69, "step": 2}] + evals}
+        ta = state([{"step": 5, "eval_logps/chosen": -29.0, "eval_logps/rejected": -38.2, "eval_rewards/chosen": 0.0,
+                     "eval_rewards/rejected": -0.005},
+                    {"step": 90, "eval_logps/chosen": -27.1, "eval_logps/rejected": -46.9, "eval_rewards/chosen": 0.95,
+                     "eval_rewards/rejected": -4.35}], 90)
+        repro = state([{"step": 20, "eval_logps/chosen": -29.9, "eval_logps/rejected": -35.66, "eval_rewards/chosen": 0.06,
+                        "eval_rewards/rejected": 0.005}], 486)
+        for got, want in zip(ta_lineage.reference_logps(ta, 0.5), (-29.0, -38.195)):   # logps - reward / beta
+            self.assertAlmostEqual(got, want)
+        with self.assertRaises(ValueError):                        # not one reference model: beta wrong
+            ta_lineage.reference_logps(ta, 1.0)
+        self.assertEqual(ta_lineage.final_logps(ta), (-27.1, -46.9))
+        with self.assertRaises(ValueError):                        # the last evaluation is not the saved step
+            ta_lineage.final_logps(repro)
+        with tempfile.TemporaryDirectory() as root:
+            for name, path in (("ta", "ta_state.json"), ("repro", "repro_state.json")):
+                with open(os.path.join(root, path), "w") as f:
+                    json.dump(ta if name == "ta" else repro, f)
+            runs = os.path.join(root, "dpo-eval-ta-repro")
+            figures = {"sft-120": (-30.0, -35.7), "trustalign": (-27.2, -46.8), "instruct": (-31.0, -33.0),
+                       "sft-200": (-29.3, -37.9), "sft-240": (-28.8, -38.5)}
+            for name, (chosen, rejected) in figures.items():
+                os.makedirs(os.path.join(runs, name))
+                with open(os.path.join(runs, name, "eval_results.json"), "w") as f:
+                    json.dump({"eval_logps/chosen": chosen, "eval_logps/rejected": rejected,
+                               "eval_rewards/chosen": 0.0, "eval_rewards/rejected": 0.0}, f)
+            os.makedirs(os.path.join(runs, "sft-20"))            # stopped before its results: not read
+            out = os.path.join(root, "fingerprint.json")
+            with contextlib.redirect_stdout(io.StringIO()):
+                ta_lineage.main(["fingerprint", runs, "--ta-state", os.path.join(root, "ta_state.json"),
+                                 "--repro-state", os.path.join(root, "repro_state.json"), "--out", out])
+            with open(out) as f:
+                result = json.load(f)
+            self.assertEqual(list(result["results"]), ["instruct", "sft-120", "sft-200", "sft-240", "trustalign"])
+            self.assertEqual(result["start"], "sft-240")            # both within 0.5; the closer of sft-200 and sft-240
+            self.assertIn("对上了（正负例都在 0.5 以内）：sft-200、sft-240", "\n".join(result["verdict"]))
+        expected = {"sft-120": (-30.02, -35.67), "trustalign": (-27.12, -46.89)}
+        results = {"sft-120": (-30.0, -35.7, 0.0), "trustalign": (-27.6, -46.9, 0.0), "sft-240": (-29.0, -38.2, 0.0)}
+        lines, best = ta_lineage.fingerprint_verdict(results, expected, (-29.02, -38.19))
+        self.assertIsNone(best)                                    # trustalign 0.48 off: the method is not comparable
+        self.assertIn("验算 trustalign：-27.60 / -46.90，日志 -27.12 / -46.89，差 0.480，没过", "\n".join(lines))
+        self.assertIn("先停下讨论", lines[-1])
+        results["trustalign"] = (-27.12, -46.89, 0.0)
+        results["sft-240"] = (-29.0, -37.5, 0.0)
+        lines, best = ta_lineage.fingerprint_verdict(results, expected, (-29.02, -38.19))
+        self.assertIsNone(best)
+        self.assertIn("哪一步都对不上", lines[-1])
+        results["sft-240"] = (-29.0, -38.2, 0.02)                  # the model moved in the one step
+        lines, best = ta_lineage.fingerprint_verdict(results, expected, (-29.02, -38.19))
+        self.assertIsNone(best)
+        self.assertIn("模型在这一步里变了", lines[0])
 
 
 class PickTaCheckpointTest(unittest.TestCase):
