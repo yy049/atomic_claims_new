@@ -3,8 +3,8 @@
     # the environment DPO trains in (trust_align: trl 0.11.1, transformers, datasets); no GPU needed
     python scripts/train/check_dpo_data.py evidence-s42 evidence-s43 align-s42 align-s43
 
-For each starting point (configs/default.yaml dpo.starts) it reads <data-root>/<row>/{train,test} as
-dpo.py loads them, sets up the starting checkpoint's tokenizer as dpo.py does (the pad token, the
+For each starting point (configs/default.yaml dpo.starts) it reads <data-root>/<data>/{train,test} (<data> is
+the starting point's `data`, else its name; ta-repro-b192 trains on ta-repro's pairs) as dpo.py loads them, sets up the starting checkpoint's tokenizer as dpo.py does (the pad token, the
 chat template it sets only when the model path contains "llama-3"), and encodes every pair with
 trl's own `_tokenize`, the function DPOTrainer maps the data with, after dpo.py's formatting (the
 prompt as a user message in the chat template, no assistant header). Each pair is put against the
@@ -22,7 +22,7 @@ TA's sft_only_out.py encodes a record):
 It also checks the tokenizer itself: its chat template is the one SFT trained with (TA's Llama-3
 template in sft_only_out.py), its eos is dpo.answer_tail, it has a pad token; and that the TA scripts
 it reads the template from are those of the pinned commit (configs/default.yaml trust_align.commit). The result goes to
-<data-root>/<row>/token_check.json (with the sha256 of train.jsonl / test.jsonl and the model path):
+<data-root>/<data>/token_check.json (with the sha256 of train.jsonl / test.jsonl and the model path):
 scripts/train/train_dpo.sh trains only on data with a passed check. Exit status 1 when a row fails.
 
 A starting point with `as_is: true` (ta-repro: TA's own pairs, scripts/train/export_ta_repro.py) is the
@@ -139,6 +139,11 @@ def _sha256(path):
     return digest.hexdigest()
 
 
+def data_dir(data_root, row, start):
+    """Where a starting point's pairs are: <data-root>/<its `data`, else its own name>."""
+    return os.path.join(data_root, start.get("data", row))
+
+
 def check_row(row, cfg, args, template, settings):
     from datasets import load_from_disk
     from trl.trainer.dpo_trainer import _tokenize       # trl 0.11.1: what DPOTrainer maps the data with
@@ -146,7 +151,7 @@ def check_row(row, cfg, args, template, settings):
     formats = cfg["dpo"]
     start = cfg["dpo"]["starts"][row]
     model = start["model"] if os.path.isabs(start["model"]) else os.path.join(REPO, start["model"])
-    data = os.path.join(args.data_root, row)
+    data = data_dir(args.data_root, row, start)
     problems, counts, example = [], collections.Counter(), None
     sets = {}
     for split in ("train", "test"):
@@ -260,7 +265,7 @@ def main(argv=None):
         if pinned:
             result["problems"] = [f"Trust-Align：{problem}" for problem in pinned] + result["problems"]
             result["ok"] = False
-        out = os.path.join(args.data_root, row, "token_check.json")
+        out = os.path.join(data_dir(args.data_root, row, cfg["dpo"]["starts"][row]), "token_check.json")
         with open(out, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2, ensure_ascii=False)
         print(f"\n===== {row}：{result['pairs']} 对，起点 {result['model']} =====")

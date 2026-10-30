@@ -10,7 +10,9 @@
 #                             evaluates); the one to evaluate is picked by generating on the validation split
 #                             (plan doc, step 14b), as for SFT
 #   gradient_accumulation_steps: set so that the batch is Trust-Align's 2 GPUs x 2 x 16 = 64 (its dpo.sh
-#                             trains on two GPUs; plan doc §32, 10-24)
+#                             trains on two GPUs; plan doc §32, 10-24), or the starting point's `batch`
+#                             (ta-repro-b192: 192, what Trust-Align's public model was trained with, 10-30)
+#   eval_steps, save_steps    20, or the starting point's `checkpoint_every`
 #   seed                      the starting point's (configs/default.yaml dpo.starts): 42 on the SFT run with
 #                             seed 42, 43 on the one with 43 (10-24)
 #   max_steps                 -1 written out (the default, Trust-Align's too), so that a smoke run can set it

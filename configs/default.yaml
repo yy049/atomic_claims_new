@@ -130,7 +130,8 @@ dpo:                              # 第 18 步：DPO 偏好对的导出（script
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）
   answer_tail: "<|eot_id|>"       # 结尾：起点检查点的分词器 eos 是它时，trl 不再另加 eos（训练前核对）
   starts:                         # 起点（scripts/train/train_dpo.sh <起点>）：第 14b 步给每次 SFT 选的检查点（相对仓库根目录）；
-                                  # DPO 的 seed 跟起点走，管数据顺序（10-24 定）
+                                  # DPO 的 seed 跟起点走，管数据顺序（10-24 定）。可选：data 偏好对的目录名（outputs_dpo/data/ 下，
+                                  # 默认同起点名），batch 批大小（默认 TA 的 64），checkpoint_every 每几步验证、存一次（默认 dpo.yaml 的 20）
     evidence-s42: {model: outputs_models/sft-evidence/checkpoint-408, seed: 42}
     evidence-s43: {model: outputs_models/sft-evidence-seed43/checkpoint-400, seed: 43}
     align-s42: {model: outputs_models/sft-align/checkpoint-408, seed: 42}
@@ -138,6 +139,9 @@ dpo:                              # 第 18 步：DPO 偏好对的导出（script
     # Trust-Align 的复现（10-28 定）：TA 的 SFT 第 120 步接着训，Align_Cited_Text_B 原样（scripts/train/export_ta_repro.py）；
     # as_is：check_dpo_data.py 只记下 dpo.py 怎么处理 TA 的对（提示词套两次模板等），不当错
     ta-repro: {model: outputs_models/sft-ta-repro/checkpoint-120, seed: 42, as_is: true}
+    # 照 TA 公开模型实际的设置重训（10-30 定）：批大小 192（TA 是 6 卡 × 2 × 16，这里 GPU_COUNT=4 PER_DEVICE=1，累积 48），
+    # 2 个 epoch 共 162 步；每 10 步验证、存一次，才有第 90 步；起点、数据、seed 同 ta-repro
+    ta-repro-b192: {model: outputs_models/sft-ta-repro/checkpoint-120, seed: 42, as_is: true, data: ta-repro, batch: 192, checkpoint_every: 10}
 
 select:                           # 第 14b 步：在验证集上生成，按三档行为挑检查点（scripts/evaluation/select_checkpoint.py）
   temperature: 0.5                # 解码与 Trust-Score 评测相同（trust_eval 的默认值）
@@ -185,6 +189,8 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     # （scripts/evaluation/pick_ta_checkpoint.py：第 243 步起验证损失最低的是第 460 步）
     ta-repro-sft: {model: outputs_models/sft-ta-repro/checkpoint-120, shot: 0}
     ta-repro: {model: outputs_models/dpo-ta-repro/checkpoint-460, shot: 0}
+    # 按 TA 实际设置重训的复现（10-30 定）：取第 90 步，和 TA 公开模型取的一样，不挑
+    ta-repro-b192: {model: outputs_models/dpo-ta-repro-b192/checkpoint-90, shot: 0}
 
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数

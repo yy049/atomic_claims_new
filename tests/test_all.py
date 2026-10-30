@@ -3944,6 +3944,22 @@ class SelectCheckpointTest(unittest.TestCase):
                              [[os.path.join(models, "dpo-evidence-s43", f"checkpoint-{s}"),
                                os.path.join(data, "evidence", "sft", "test.jsonl"),
                                os.path.join(dpo_out, "evidence-s43", f"checkpoint-{s}")] for s in (20, 152)])
+            # --data: another split for every version (ta-repro-b192 on ta-repro's)
+            os.makedirs(os.path.join(models, "dpo-ta-repro-b192", "checkpoint-10"))
+            split = os.path.join(data, "ta-repro", "sft", "test.jsonl")
+            with mock.patch.object(select_checkpoint.subprocess, "call", return_value=0) as call:
+                code, text = self.run_script("generate", "ta-repro-b192", "--prefix", "dpo", "--models-root", models,
+                                             "--data", split, "--out-dir", dpo_out)
+            self.assertEqual(code, 1)                           # the file must be there
+            self.assertIn(split, text)
+            os.makedirs(os.path.dirname(split))
+            open(split, "w").close()
+            with mock.patch.object(select_checkpoint.subprocess, "call", return_value=0) as call:
+                code, text = self.run_script("generate", "ta-repro-b192", "--prefix", "dpo", "--models-root", models,
+                                             "--data", split, "--out-dir", dpo_out)
+            self.assertEqual(code, 0, text)
+            self.assertEqual(call.call_args.args[0][3:6], [os.path.join(models, "dpo-ta-repro-b192", "checkpoint-10"),
+                                                           split, os.path.join(dpo_out, "ta-repro-b192", "checkpoint-10")])
             code, text = self.run_script("generate", "evidence-s43", "--models-root", models, "--data-root", data,
                                          "--out-dir", dpo_out)          # without --prefix dpo: sft-evidence-s43
             self.assertEqual(code, 1)
@@ -4762,6 +4778,22 @@ class CheckDpoDataTest(unittest.TestCase):
         once = {"chosen_input_ids": [1, 5, 6], "rejected_input_ids": [1, 5, 7]}
         self.assertEqual(notes({"prompt": "P", "chosen": "A", "rejected": "B"}, once,
                                {"prompt": 6, "chosen": 10, "rejected": 8}), [])
+
+    def test_a_starting_point_can_train_on_another_ones_pairs_with_its_own_batch(self):
+        self.assertEqual(check_dpo_data.data_dir("d", "evidence-s42", {"model": "m", "seed": 42}),
+                         os.path.join("d", "evidence-s42"))
+        self.assertEqual(check_dpo_data.data_dir("d", "ta-repro-b192", {"data": "ta-repro"}), os.path.join("d", "ta-repro"))
+        # the rerun with Trust-Align's actual settings (10-30): ta-repro's start and pairs, batch 192 = 4 x 1 x 48,
+        # a checkpoint every 10 steps, and the main-table row its step 90, as Trust-Align's public model
+        cfg = load_config()
+        start, first = cfg["dpo"]["starts"]["ta-repro-b192"], cfg["dpo"]["starts"]["ta-repro"]
+        self.assertEqual((start["model"], start["seed"], start["data"], start["as_is"]),
+                         (first["model"], first["seed"], "ta-repro", True))
+        self.assertEqual(start["batch"], 192)
+        self.assertEqual(cfg["trust"]["rows"]["ta-repro-b192"]["model"],
+                         "outputs_models/dpo-ta-repro-b192/checkpoint-90")
+        self.assertEqual(90 % start["checkpoint_every"], 0)
+        self.assertNotIn("batch", first)                     # the first reproduction keeps Trust-Align's 64
 
 
 class ExportTaReproTest(unittest.TestCase):

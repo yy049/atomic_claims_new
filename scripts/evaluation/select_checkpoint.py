@@ -17,7 +17,8 @@ exists is skipped; delete it to redo that checkpoint. scripts/evaluation/run_sel
 background on the GPU node, one GPU per version. With --prefix dpo the training runs are
 <models-root>/dpo-<starting point>/ (scripts/train/train_dpo.sh) and the versions are the starting points of
 configs/default.yaml dpo.starts (evidence-s42, align-s43, ...), each generating on its arm's validation split:
-the DPO checkpoints are picked by the same rule as the SFT ones. `one --samples N` draws N answers per record
+the DPO checkpoints are picked by the same rule as the SFT ones. `--data FILE` generates every version
+on that file instead (ta-repro-b192 on ta-repro's split, for the behaviour of its checkpoints). `one --samples N` draws N answers per record
 (vLLM's n; with --set select.temperature=1.0 for step 18's DPO samples, scripts/dpo/dpo_pairs.py):
 each line keeps the first as `output` and all N under `samples`.
 
@@ -166,7 +167,7 @@ def generate(args, cfg):
     """Every checkpoint of every version not generated yet, each in a fresh process."""
     for version in args.versions:
         model_dir = os.path.join(args.models_root, f"{args.prefix}-{version}")
-        data = os.path.join(args.data_root, _SEED_RUN.sub("", version), "sft", "test.jsonl")
+        data = args.data or os.path.join(args.data_root, _SEED_RUN.sub("", version), "sft", "test.jsonl")
         for path, what in ((model_dir, "训练输出"), (data, "验证集")):
             if not os.path.exists(path):
                 print(f"{version}：{what} {path} 不存在。", file=sys.stderr)
@@ -329,6 +330,7 @@ def main(argv=None):
     parser.add_argument("--prefix", choices=("sft", "dpo"), default="sft",
                         help="the training runs: sft-<version>/ (train_sft.sh) or dpo-<starting point>/ (train_dpo.sh)")
     parser.add_argument("--data-root", default="outputs_train", help="where <version>/sft/test.jsonl are")
+    parser.add_argument("--data", help="generate: this validation file for every version, not <data-root>'s")
     parser.add_argument("--out-dir", default="outputs_select")
     parser.add_argument("--config")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")

@@ -554,7 +554,8 @@ python scripts/evaluation/select_checkpoint.py score evidence align    # 生成�
 ```
 
 DPO 的检查点（第 18 步）用同一条规则挑。`--prefix dpo` 读 `outputs_models/dpo-<起点>/checkpoint-*`，
-版本名写起点名（`dpo.starts`），各用自己那一组（`evidence` / `align`）的验证集：
+版本名写起点名（`dpo.starts`），各用自己那一组（`evidence` / `align`）的验证集；`--data 文件` 让每个版本都在这个文件上
+生成（`ta-repro-b192` 用 `ta-repro` 的验证集，看各检查点的行为）：
 
 ```bash
 SELECT_ARGS="--prefix dpo --out-dir outputs_select_dpo" bash scripts/evaluation/run_select.sh evidence-s42 align-s42
@@ -943,6 +944,8 @@ python scripts/dpo/dpo_sources.py --match outputs_full outputs_extra --any-split
 （`dpo_pairs.py export`）上训。配置在 `training/dpo.yaml`，与 Trust-Align 的 `dpo_full_align.yaml` 只差：不连 wandb，
 不覆盖已有输出目录，检查点全部保留（每 20 步一个），梯度累积按 GPU 数换算、使批大小保持 Trust-Align 的 64
 （它的 `dpo.sh` 用 2 张卡 × 每卡 2 × 累积 16），seed 跟起点走（42 / 43）。评测用哪个检查点照第 14b 步挑。
+起点还可以带三项（都可省）：`data` 偏好对的目录名（默认同起点名）、`batch` 批大小（默认 64）、`checkpoint_every`
+每几步验证、存一次（默认 20）。
 
 ```bash
 # trust_align 环境：导出（save_to_disk 的格式随 datasets 版本变，在训练的环境里导出），再逐 token 核对
@@ -961,11 +964,12 @@ TASK=dpo bash scripts/train/run_train.sh evidence-s42 align-s42     # 不经过 
   - labels 正好遮住提示词，回答的 token 全留着；
   - 分词器的对话模板是 SFT 用的那个，eos 是 `dpo.answer_tail`，有 pad。
   - 超过 `max_length` 的对另报（trl 会截断，不算错）。结果写到 `<data-root>/<起点>/token_check.json`，带数据文件的
-    sha256 和起点路径；有问题时退出码为 1。
+    sha256 和起点路径；有问题时退出码为 1。起点带 `data` 时读、写的是 `<data-root>/<data>/`。
 - **`train_dpo.sh <起点>`**：照 `train_sft.sh`，在 Trust-Align 仓库下原样跑 `dpo.py`。只训核对过的数据：
   `token_check.json` 要通过、查的是这个起点、`train.jsonl` / `test.jsonl` 之后没变过。写到 `outputs_models/dpo-<起点>/`，
   把偏好对的清单、核对结果、实际用的配置、两个仓库的 commit 一起存进去；训完打印验证集上各步的损失、奖励准确率和奖励差。
-  `SMOKE=1` 跑 4 步到 `smoke-dpo-<起点>/`。GPU、端口等设置同 `train_sft.sh`（`BATCH` 默认 64）。
+  `SMOKE=1` 跑 4 步到 `smoke-dpo-<起点>/`。GPU、端口等设置同 `train_sft.sh`；批大小是起点的 `batch`（默认 64），
+  梯度累积 = 批大小 / (`GPU_COUNT` × `PER_DEVICE`)，环境变量 `BATCH` 设了就必须等于它。
   - `EVAL_ONLY="名字=路径 名字=路径 ..."` 不训练：对每个模型照样跑 `dpo.py`，但学习率 0、只走 1 步，最后那次验证给出它在
     这个起点验证对上正例、负例的平均对数概率（策略和参考是同一个模型，奖励为 0）。结果在
     `outputs_models/dpo-eval-<起点>/<名字>/eval_results.json`，存下的权重读完就删；已有结果的模型跳过，所以停了可以接着跑。
@@ -993,6 +997,14 @@ python scripts/evaluation/pick_ta_checkpoint.py outputs_models/dpo-ta-repro   # 
   BOS 不是 1 个、正负例相同、超过 `max_length`、提示词超过 `max_prompt_length`），不当错；分词器、数据文件、TA 的提交照样核对。
 - **`pick_ta_checkpoint.py`**：TA README 的挑法写成固定规则：训练过半的检查点里，验证损失最低的，一样低取早的。
   打印验证曲线和主表要加的 `trust.rows` 那一行。
+
+**照 TA 公开模型实际的设置重训 DPO（`ta-repro-b192`，计划第 32 节，10-30）：** TA 公开模型自带的训练记录显示它的 DPO
+是 6 卡、批大小 192、共 162 步、取第 90 步。起点、数据、超参同 `ta-repro`，只改批大小（4 卡 × 每卡 1 × 累积 48 = 192）
+和存检查点的间隔（每 10 步，才有第 90 步）；主表那一行固定取第 90 步，不挑。
+
+```bash
+GPU_COUNT=4 PER_DEVICE=1 TASK=dpo bash scripts/train/run_train.sh ta-repro-b192   # 用 ta-repro 的偏好对和核对结果
+```
 
 **TA 公开模型是怎么训出来的：两个核对（`scripts/train/ta_lineage.py`，计划第 32 节，10-29）**
 
