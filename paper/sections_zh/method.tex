@@ -1,0 +1,44 @@
+\section{方法}
+\label{sec:method}
+
+图~\ref{fig:method} 是方法总图。第 1--3 步用 Qwen2.5-32B-Instruct \citep{qwen2024} 和两个蕴含模型离线运行；推理时只运行微调后的模型。
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/architecture_v5.pdf}
+\caption{方法总图。(1) \emph{拆分}：问点只由问题 $q$ 得出，标准答案 $\refans$ 和数据集的正例 $\posResp$ 拆成原子陈述。(2) \emph{三关判定}：每条陈述对照每篇检索文档，判事实支持（两个 NLI 模型，分歧时由 LLM 裁决）、是否回答问点、在换问法和打乱文档顺序下是否稳定，得到五种标签之一。(3) \emph{构造目标}：回答了问点的陈述，按文档支持的明确程度照写、加标记或不写；没有任何被支持陈述的问点写一句缺答句；只有所有问点都没有支持时，目标才是拒答。写好的目标 $\targetResp$ 再由同样的三关核对。(4) \emph{训练}：模型先按 $\targetResp$ 微调（SFT），再用偏好对 $(\targetResp,\negResp)$ 做 DPO，其中 $\negResp$ 取自模型自己采样的 $k=4$ 个回答（温度 1.0），且同样的三关判它比 $\targetResp$ 差。推理时只用微调后的 8B 模型。}
+\label{fig:method}
+\end{figure*}
+
+\subsection{拆分}
+\label{sec:decomposition}
+问点只由 $q$ 写出（$m\le 6$），这样文档不能决定问题问了什么。
+$\refans$ 和 $\posResp$ 拆成原子陈述（$n\le 40$）。
+拆分必须忠实（原文蕴含每条陈述）、完整（陈述合起来蕴含原文），并保留所有数字；不合格的拆分要修复或丢弃。
+陈述级判定沿用 FActScore \citep{min2023factscore}；由于句子的拆法会改变判定结果 \citep{wanner2024decomposition}，拆分要经过检查。
+
+\subsection{三关判定}
+\label{sec:gates}
+\paragraph{事实关。}
+归因即蕴含 \citep{rashkin2023ais}：每对 $(c,d)$ 由 TRUE \citep{honovich2022true} 和 DeBERTa-v3-large \citep{he2023debertav3} 打分，两者不一致时由 LLM 裁决。两者都判蕴含且没有分数落在 $[0.3,0.7]$ 内时，支持是\emph{明确}的。每个矛盾判定都由 LLM 确认。
+\paragraph{回答关。} LLM 判定 $c$ 回答了哪些问点；部分回答也算，这是第~\ref{sec:problem}~节要求的。
+\paragraph{稳定关。} 在两种扰动输入上（换问法的 $q$、打乱顺序的 $D$）重复回答关。
+\paragraph{标签。} 有支持的陈述分为\emph{稳定}、\emph{不稳定}（回答关结果翻转，或支持不明确）和\emph{不切题}（没有命中问点）。没有支持的陈述分为\emph{矛盾}和\emph{证据不足}。
+
+\subsection{构造目标}
+\label{sec:targets}
+$\refans$ 和 $\posResp$ 中稳定和不稳定的陈述组成事实池，用相互蕴含去重。
+事实池覆盖的问点决定目标是回答、部分回答还是拒答；数据集正例拒答而事实池有事实时，我们跟证据走。
+LLM 只根据事实成文（QAMPARI 的列表不用模型，直接拼接），写出的文本再过一遍判定：含无支持陈述的句子换成它依据的事实原文，核对时存疑的事实降一档。
+陈述只有在支持不明确或核对时存疑时才加 \hedgeMark{}：回答关翻转本身不说明支持有问题，人工判这类陈述和稳定的一样准确（\tbd{}\% 对 \tbd{}\%，E9），这和命题~\ref{prop:policy} 一致。
+多问点问题中没有回答的问点，各写一句固定形式的缺答句。
+\todo{给出固定句式和目标的构成（E19）。}
+
+\subsection{训练}
+\label{sec:training}
+\todo{SFT、DPO、v2 哪一个承载主结论还没定（paper/README.md 的分支 B2）；在那之前这一节写短。}
+\paragraph{SFT。} 我们在 Llama-3-8B-Instruct \citep{llama2024} 上用 Trust-Align 的脚本和超参数，损失只算回答部分，并在留出的验证集上生成来挑选检查点。
+\paragraph{DPO。} 已有工作表明，模型自己采样的负例比离线负例效果更好 \citep{tajwar2024onpolicy}。每个起点检查点对每条记录采样 $k=4$ 个回答（温度 1.0），同一条流水线只保留比 $\targetResp$ 差的样本作为 $\negResp$：目标作答而它拒答、目标拒答而它作答，或者它回答的问点更少。
+翻转的偏好会损害 DPO \citep{raychowdhury2024robust}，所以用三个过滤器去掉可能翻转的偏好对：\todo{F2、F3、F4 各一句话，以及人工读过的偏好对里有多少确实更差（E19）。}
+QAMPARI 的偏好对大多来自 SFT 阶段模型没见过的问题，因为模型在训练过的问题上会照抄目标。
+对照组用自己的目标走同样的步骤。

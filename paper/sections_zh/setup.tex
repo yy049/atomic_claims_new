@@ -1,0 +1,23 @@
+\section{实验设置}
+\label{sec:setup}
+
+\paragraph{数据。}
+训练用 Trust-Align 公开的 Align 数据（ASQA \citep{stelmakh2022asqa}、QAMPARI \citep{amouyal2023qampari}、ELI5 \citep{fan2019eli5}）：对 3,225 题的 15,484 条记录打了标签，按问题划出验证集后，14,717 条记录用于 SFT 阶段。评测用 Trust-Score 的四个数据集（ASQA 948 题、QAMPARI 1,000 题、ELI5 1,000 题、ExpertQA \citep{malaviya2024expertqa} 2,169 题）的前五篇文档，和 Trust-Align 相同。
+所有训练数据（包括公开模型的）里都有评测题换了说法的版本；去掉我们找到的 149 道后，结论不变（附录~\ref{app:overlap}）。
+
+\paragraph{系统。}
+表~\ref{tab:systems} 列出各系统。\sysControl{} 是对照组：它和 \ours{} 的记录、划分、提示词、脚本和超参数都相同，只有目标不同。它不是公开 Trust-Align 模型的复现，公开模型的训练数据不一样。
+
+\input{tables_zh/systems}
+
+\paragraph{研究问题和指标。}
+RQ1：模型写的内容和引用正确吗？RQ2：标记能告诉读者该核对哪些内容吗？RQ3：模型会说缺了什么，并且只在什么都答不了时才拒答吗？
+其他系统不加标记，也不写缺答句，所以在这些写法上得分更高是设计决定的。因此我们比较每个系统都有的结果（表~\ref{tab:measures}）。外部指标是 Trust-Score：TRUST 是 \Fgr{}（答或拒的决定）、\Fac{}（正确性，只算文档里有的标准答案）和 \Fgc{}（引用质量）的平均。缺答句不带引用，Trust-Score 会把它算作无支持的句子，所以我们同时报告原样的结果和去掉固定写法后的结果。
+
+\input{tables_zh/measures}
+
+\paragraph{人工评测和流水线的准确率。}
+我们的流水线既用来训练模型，也用来评判模型，所以每个 RQ 都有一个人工盲评子集，判定规则在标注前写好。\todo{任务、规模、一致性，以及流水线相对人工的准确率：E4、E5、E9。Limitations 不能引入新结果，所以回答关的找回率必须先在这里出现。}
+
+\paragraph{统计。}
+生成用温度 0.5 和三个随机种子；\todo{温度 0.1 只用于和已发表的数字比较（E15）。} SFT 和 DPO 各用两个训练种子重复。差值给出按问题配对的 95\% 自助法区间，重采样 1,000 次。只有两次训练的区间都在零的同一侧不含零时，我们才说差值可靠。平均值取四个评测集的平均。判定规则都在结果出来之前定好。

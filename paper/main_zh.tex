@@ -1,0 +1,64 @@
+% 中文工作稿，和 main.tex 一节一节对应，用来改内容，不用来投稿。
+% 用 XeLaTeX 编译：latexmk -xelatex main_zh.tex（Overleaf：编译器选 XeLaTeX，主文件选 main_zh.tex）。
+% 和 main.tex 共用 acl.sty、macros.tex、refs.bib、figures/。两版不自动同步，差异用 check_paper.py --zh 看。
+\documentclass[11pt]{article}
+
+\usepackage[review]{acl}
+
+% scheme=plain：只加中文支持，不动 acl.sty 排好的标题和版式。
+\usepackage[UTF8,scheme=plain]{ctex}
+\IfFontExistsTF{TeX Gyre Termes}{\setmainfont{TeX Gyre Termes}}{}
+\linespread{1.2}
+
+\usepackage{latexsym}
+\usepackage{graphicx}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{booktabs}
+\usepackage{xcolor}
+
+\renewcommand{\abstractname}{摘要}
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\renewcommand{\refname}{参考文献}
+\newcommand{\propositionname}{命题}
+\newcommand{\corollaryname}{推论}
+
+\input{macros}
+
+% 工作标题。
+\title{照写、加标记，还是指明缺口：\\用陈述级的证据判定训练 RAG 模型}
+
+% review 模式下 acl.sty 印 "Anonymous ACL submission"。
+\author{Anonymous}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\input{sections_zh/abstract}
+\end{abstract}
+
+\input{sections_zh/introduction}
+\input{sections_zh/related}
+\input{sections_zh/problem}
+\input{sections_zh/method}
+\input{sections_zh/setup}
+\input{sections_zh/results}
+\input{sections_zh/conclusion}
+
+% 不计入 8 页。ARR 缺这一节会直接拒稿。
+\input{sections_zh/limitations}
+
+% 选写，ARR 鼓励，不计页：Ethical considerations。
+% \input{sections_zh/ethics}
+
+\bibliography{refs}
+
+% 在参考文献之后，双栏，不计页。审稿人可以不读，所以论证依赖的内容不能只放在这里。
+\appendix
+\input{sections_zh/appendix}
+
+\end{document}

@@ -1,16 +1,22 @@
-# 论文（目标 EMNLP 2027，ARR 长文格式）
+# 论文（暂按 ARR 长文格式写，投稿目标未定）
 
-论文正文是英文，这份说明是中文。结果和决定的来龙去脉在 `docs/第二阶段项目计划.md`。
+有两版：`main.tex` 是英文稿，`main_zh.tex` 是中文工作稿，一节一节对应。结果和决定的来龙去脉在 `docs/第二阶段项目计划.md`。
 
 ## 编译和检查
 
-**这份骨架还没有真正编译过：** 开发机没有 LaTeX。第一次编译报的错发给我。
+**英文稿 11-01 编译通过。中文稿还没编译过：** 开发机没有 LaTeX，第一次编译报的错发给我。
 
 ```bash
-cd paper && latexmk -pdf main.tex     # 或者把 paper/ 整个传到 Overleaf，主文件 main.tex
-python3 paper/check_paper.py          # 不用 LaTeX：标签、引用、环境、匿名、样式文件、Limitations 的位置、各节词数
-python3 paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不过
+cd paper && latexmk -pdf main.tex          # 英文稿
+cd paper && latexmk -xelatex main_zh.tex   # 中文稿。Overleaf：把 paper/ 整个传上去，编译器选 XeLaTeX，主文件选 main_zh.tex
+python3 paper/check_paper.py               # 英文稿，不用 LaTeX：标签、引用、环境、匿名、样式文件、Limitations 的位置、各节词数
+python3 paper/check_paper.py --zh          # 中文稿，同样的检查；再列出只有一版有的标签、引用、证据编号
+python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就不过
 ```
+
+**两版的关系：** 不自动同步。中文稿用来改内容，两版共用样式、`macros.tex`、`refs.bib` 和 `figures/`，总图是英文的。中文稿定下来后再按它改英文稿。
+
+**在中文稿里写命令：** XeLaTeX 把中文当字母，`\ours模型` 会被读成一个不存在的命令，要写 `\ours{}模型`。`--zh` 会查这一条。
 
 重新生成图：`python3 docs/figures/svg_render.py docs/atomic_claims_架构图_v5.svg paper/figures/architecture_v5.pdf`
 
@@ -23,6 +29,7 @@ python3 paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不�
 | `main.tex`、`macros.tex` | 主文件；系统名、记号和 `\todo`、`\tbd` 都在 `macros.tex`，改名只改这里 |
 | `sections/` | 摘要、六节正文、结论、Limitations、附录；`ethics.tex` 是选写的，默认注释掉 |
 | `tables/` | 表格外壳；数字将来由结果文件生成，不手填 |
+| `main_zh.tex`、`sections_zh/`、`tables_zh/` | 中文工作稿，文件名和标签都和英文稿一样 |
 | `figures/architecture_v5.pdf` | 方法总图（v5）的矢量版 |
 | `refs.bib` | 47 条，元数据从 ACL Anthology、arXiv、doi.org 取的（10-31 检索和 11-01 取回），投稿前再核一遍 |
 | `acl.sty`、`acl_natbib.bst` | 官方样式，不能改。来自 `acl-org/acl-style-files` 提交 `24272820`；`check_paper.py` 核 sha256 |
@@ -31,13 +38,13 @@ python3 paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不�
 
 ## ARR 的要求（2026-11-01 查官网）
 
+现在只是按这个格式写，投哪里还没定。
+
 - 长文正文最多 8 页。结论之后的 Limitations、Ethical considerations 和参考文献不计页。超页或缺 Limitations 直接拒稿。
 - **Limitations 不能有新方法、新分析、新结果。** 里面的数字要先在正文出现。
 - 附录放在参考文献后面，也是双栏，不计页。审稿人可以不读；关键内容只放附录，可能被当成绕过页数限制而拒稿。
 - 匿名：不写作者和单位；代码和数据链接也要匿名（如 Anonymous GitHub），不能用能追踪下载的网盘。
-- 生成式 AI 用于写作或写代码，要在 Responsible NLP Checklist 里披露范围，只改语法的除外。
 - 2026 年 10 月起所有作者要有完整的 OpenReview 资料。
-- EMNLP 2027 的日期还没公布，ARR 日期页也还没有 2027 年的轮次。EMNLP 2026 用的是 5 月 25 日那一轮。
 
 ## 页数预算（粗估）
 
@@ -59,6 +66,7 @@ python3 paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不�
 | B2 | 主结论落在哪一行：SFT、DPO 还是 v2 | v2 做完 | 现在 DPO 让 evidence 的 TRUST 下降（E11），主结论只能落在 SFT。这决定第 4.4 节的篇幅和主表的行 |
 | B3 | 对比的行：提示基线、事后加工、反事实集和新增的 | 用户定 | 第 6.3、6.4 节、系统表、RQ3 的人工子集 |
 | B4 | 系统名和题目 | 写正文时 | `\ours` 现在叫 Evidence，题目是工作标题 |
+| B5 | 投稿目标 | 用户定 | 现在按 ARR 长文格式写。换到非 ARR 的会议要换样式、页数限制，Limitations 也不一定要 |
 
 ## 证据表
 
@@ -102,5 +110,5 @@ python3 paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不�
 - [ ] 表 2 每一格对原文核过（现在有 `?`）；检索记录第 6 节补完，第 1 节重跑
 - [ ] `refs.bib` 再核一遍，只有 arXiv 的条目查有没有正式发表
 - [ ] 代码和数据放匿名仓库，正文的链接匿名
-- [ ] Responsible NLP Checklist 写明生成式 AI 的使用；所有作者的 OpenReview 资料填好
-- [ ] 按当时的 ARR 页面再核一次上面的要求
+- [ ] 所有作者的 OpenReview 资料填好
+- [ ] 按目标会议和当时的 ARR 页面再核一次上面的要求

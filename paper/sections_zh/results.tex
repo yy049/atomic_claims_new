@@ -1,0 +1,39 @@
+\section{结果}
+\label{sec:results}
+
+\input{tables_zh/trust}
+
+\subsection{RQ1：正确性}
+\label{sec:rq1}
+\todo{E1、E2：表~\ref{tab:trust}。说明提升在哪里（ELI5、ExpertQA），不在哪里（ASQA 持平，QAMPARI 更低）。}
+\todo{E3：提升来自写哪些事实和何时拒答，不是来自标记：\sysPlain{} 提升同样多，去掉固定写法后两者没有差别。}
+\todo{E4、E6：人工盲评的偏好，以及人工和流水线判的无据内容。QAMPARI 方向相反。}
+\todo{E6：代价：问点内覆盖和偏短的回答。}
+
+\subsection{RQ2：标记}
+\label{sec:rq2}
+
+\input{tables_zh/rq2}
+
+\todo{E5：带标记的句子不完全支持的比例约是不带标记的三倍；\sysShuffled{} 对照没有这个差别，所以标记只有跟着证据走才有信息量。}
+\todo{E6：选择性风险：含未带标记的无据内容的回答，覆盖每个系统；不会加标记的系统，全部内容都算未带标记。}
+\todo{E5 和命题~\ref{prop:policy}：带标记和不带标记的句子的支持比例，在 $\beta\le 0.46$ 和 $0.52<\alpha\le 0.81$ 时落在边界域和正域。要说明这是有信息量，不是校准：带标记的句子有 46\% 其实完全有依据。}
+
+\subsection{RQ3：缺答和拒答}
+\label{sec:rq3}
+
+\input{tables_zh/rq3}
+
+\todo{E7：按问点的可答性在四个数据集上都比 Trust-Score 的更接近人工。E8：审计训练数据里的拒答。}
+\todo{E12：在 QAMPARI 上，模型区分可答和不可答的能力和公开模型一样好，差别在门槛（AUROC 重算还没回来）。}
+\todo{E10：部分回答很少（约占输出的 1\%），只能描述：方向一致，样本小，区间含 0。}
+\todo{E16：受控反事实测试集，如果对比方案保留它。这是正式检验 RQ3 的唯一办法，因为只有 9\% 的评测题有多个问点。}
+
+\subsection{为什么要训练：事后加工和提示基线}
+\label{sec:posthoc}
+\todo{E16：等对比方案。要检验的论点：一个 8B 模型能达到事后流水线多大比例的结果，推理代价是它的几分之一？事后流水线可能在 RQ2、RQ3 上更好；结果是什么就报告什么。}
+
+\subsection{和 Trust-Align 的比较}
+\label{sec:ta}
+\todo{E13，分支 B1。过线：\taRepro{} 就是同等条件下的 Trust-Align 方法；第一次复现放附录~\ref{app:repro}，用来说明结果对批大小和更新次数敏感。没过线：分三层，每层都写明：方法（\ours{} 对 \sysControl{}）、同等条件下的配方（\taRepro{}）、作为参照的公开模型，并给出公开材料复现不了它的证据。}
+\todo{直接说公开模型领先的地方（E1、E13）。我们不说总体上超过它。}

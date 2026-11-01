@@ -1,0 +1,24 @@
+% 投稿前每一格都要对原文核过。"?" 表示还没核。
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & 依据文档 & 标记 & 缺答 & 拒答 & 训练 \\
+\midrule
+Trust-Align & \checkmark & -- & -- & \checkmark & \checkmark \\
+Ground-GRPO & \checkmark & -- & -- & \checkmark & \checkmark \\
+Divide-Then-Align & \checkmark & -- & -- & \checkmark & \checkmark \\
+Rubric rewards & \checkmark & -- & -- & ? & \checkmark \\
+LoGU & -- & \checkmark & -- & ? & \checkmark \\
+LoVeC & -- & \checkmark & -- & ? & \checkmark \\
+Conformal-RAG & \checkmark & -- & -- & ? & -- \\
+Claim-selective cert. & \checkmark & \checkmark & ? & ? & -- \\
+\midrule
+本文 & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark \\
+\bottomrule
+\end{tabular}
+\caption{最接近的工作。\emph{依据文档}：对照给定文档判定。\emph{标记}：回答里有陈述级或句子级的信号。\emph{缺答}：说明问题的哪一部分没有答案。\emph{拒答}：什么都答不了时拒答。\emph{训练}：由模型学会，推理时不需要检查器。\todo{逐格核对。}}
+\label{tab:related}
+\end{table}

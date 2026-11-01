@@ -23,5 +23,8 @@
 \newcommand{\Fac}{F1\textsubscript{AC}}
 \newcommand{\Fgc}{F1\textsubscript{GC}}
 
-\newtheorem{proposition}{Proposition}
-\newtheorem{corollary}[proposition]{Corollary}
+% main_zh.tex sets its own names before this file.
+\providecommand{\propositionname}{Proposition}
+\providecommand{\corollaryname}{Corollary}
+\newtheorem{proposition}{\propositionname}
+\newtheorem{corollary}[proposition]{\corollaryname}

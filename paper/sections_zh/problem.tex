@@ -1,0 +1,46 @@
+\section{问题定义}
+\label{sec:problem}
+
+\paragraph{设定。}
+给定问题 $q$ 和检索到的文档 $D=\{d_1,\dots,d_5\}$，模型写出带引用的答案，或者一句固定的拒答。
+\emph{问点} $A=\{a_1,\dots,a_m\}$ 是 $q$ 所问的各个子问题，只由 $q$ 得出。
+回答其中一个就是对 $q$ 的部分回答 \citep{groenendijk1984questions,roberts2012qud}，所以 $D$ 能否回答 $q$ 不是非此即彼的。
+一条\emph{原子陈述} $c$ 回答一组问点 $h(c)\subseteq A$；记 $p(c)$ 为 $D$ 支持它的概率。
+
+\paragraph{读者模型。}
+对回答了某个问点的陈述，回答有三种动作。它们对读者的效用如下，其中 $0<g<1$，$0<\mu<\lambda$：
+\begin{center}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+动作 & 有支持 & 无支持 & 期望 \\
+\midrule
+照写 & $1$ & $-\lambda$ & $p-(1-p)\lambda$ \\
+加标记 & $g$ & $-\mu$ & $pg-(1-p)\mu$ \\
+不写 & $0$ & $0$ & $0$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+标记让读者去核对这条陈述，既打了它价值的折扣，也限制了它的害处。
+没有回答任何问点的陈述，写了要付出代价 $\kappa>0$。
+\emph{缺答句}说明 $D$ 没有回答某个问点。如果这个问点没有值得写的陈述，它就是准确的，值 $\eta>0$；否则它扣下了有用的内容，最多值 $0$。
+拒答是这样一种情形：每个问点都写缺答句，不写任何陈述。一段回答的效用是各项之和。
+
+\begin{proposition}[最优写法]
+\label{prop:policy}
+令 $\alpha=\frac{\lambda-\mu}{(\lambda-\mu)+(1-g)}$，$\beta=\frac{\mu}{\mu+g}$，并设 $(\lambda-\mu)g>\mu(1-g)$，它等价于 $\alpha>\beta$。一段回答的期望效用最大，当且仅当（阈值上的平局除外）：
+(i) 回答了某个问点的陈述，$p\ge\alpha$ 时照写，$\beta\le p<\alpha$ 时加标记，$p<\beta$ 时不写；没有回答任何问点的陈述不写；
+(ii) 一个问点写缺答句，当且仅当它没有一条 $p\ge\beta$ 的陈述；
+(iii) 回答是拒答，当且仅当每个问点都如此。
+\end{proposition}
+
+\begin{corollary}
+\label{cor:binary}
+整题答或拒是一个特例：没有加标记这个动作，每个问题只做一次决定。如果某个问点有一条 $p>\beta$ 的陈述，另一个问点一条都没有，那么命题~\ref{prop:policy} 的写法严格优于整题拒答，也严格优于不写缺答句的整题作答。
+\end{corollary}
+
+证明见附录~\ref{app:proof}。
+例如，$\lambda=1$，$g=0.7$，$\mu=0.3$ 时 $\alpha=0.7$，$\beta=0.3$；没有标记时，照写和不写的盈亏平衡点是 $\lambda/(1+\lambda)=0.5$，落在两者之间。
+
+我们不估计 $p$，也不说我们的标记是校准的：第~\ref{sec:method}~节的三关按两个蕴含模型是否一致、分数是否明确，把陈述归入某个区域。
+第~\ref{sec:rq2}~节只检查：在写明的读者偏好范围内，人工判的支持比例是否落在对应的区域。这些参数只用来解释，不是来自用户研究。

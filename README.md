@@ -1212,10 +1212,11 @@ python scripts/inventory/dataset_stats.py eli5 --outputs outputs/eli5   # 另外
 
 ## 论文
 
-`paper/`：ARR 长文格式，目标 EMNLP 2027。编译、页数预算、证据表和投稿前清单见 `paper/README.md`。
+`paper/`：暂按 ARR 长文格式写，投稿目标未定。`main.tex` 是英文稿，`main_zh.tex` 是中文工作稿（用 XeLaTeX 编译）。编译、页数预算、证据表和投稿前清单见 `paper/README.md`。
 
 ```bash
 python paper/check_paper.py          # 不用 LaTeX 的静态检查：标签、引用、环境、匿名、样式文件、Limitations 的位置、各节词数
+python paper/check_paper.py --zh     # 中文稿，同样的检查；再列出只有一版有的标签、引用、证据编号
 python paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不过
 ```
 

@@ -1,0 +1,28 @@
+\section{相关工作}
+\label{sec:related}
+
+表~\ref{tab:related} 按本文组合的几个性质列出最接近的工作。
+
+\input{tables_zh/related}
+
+\paragraph{RAG 中训练出来的拒答。}
+Trust-Align \citep{song2025trustalign} 用按可答性挑选的偏好对对齐模型，并定义了我们用作外部指标的 Trust-Score。
+后续工作用可验证的奖励训练依据文档的拒答 \citep{sim2025groundgrpo,zhao2026grace}，或按知识边界划分情况 \citep{sun2025divide}；充分性判定器根据问题和文档做决定 \citep{joren2025sufficient,chen2026rinse}。
+它们都按整题决定。\todo{用一句话把拒答综述 \citep{wen2025limits} 作为框架。}
+
+\paragraph{训练出来的陈述级不确定性。}
+LoGU \citep{yang2025logu}、LoVeC \citep{zhang2026lovec}、CURE \citep{liu2026cure}、APEFT \citep{yuan2025apeft} 和语言校准 \citep{band2024linguistic} 都在陈述或句子一级工作。它们是闭卷的：依据的是模型自身的知识。我们的标记依据的是给定文档，读者可以核对。
+
+\paragraph{推理时的陈述级检查。}
+共形过滤带统计保证地去掉低分子陈述 \citep{mohri2024conformal,feng2025conformalrag}，认证流水线给每条陈述一个状态 \citep{kan2026certification}。
+这些方法在推理时需要检查器；对高风险用途，也有工作建议用事后引用而不是生成时引用 \citep{saxena2025posthoc}。
+第~\ref{sec:posthoc}~节直接回答“为什么要训练”。
+
+\paragraph{覆盖度。}
+量规奖励 \citep{wang2026richness}、子问题覆盖 \citep{xie2025subquestion} 和信息要点 \citep{pradeep2024nuggets} 衡量或奖励答案里写了多少内容。覆盖度是成熟的指标，不是我们的贡献；我们增加的是回答会告诉读者缺了什么。
+
+\paragraph{依据文档类指标的可靠性。}
+支持度奖励可以靠复制原文刷高 \citep{pham2026copying}，大模型判定器对认知标记有偏见 \citep{lee2025ember}。两者都影响我们的指标。\todo{报告我们在这两点上测到的结果，或者在 Limitations 里说明为什么没测；待定，E17、E18。}
+
+\paragraph{决策理论。}
+我们的建模沿用拒识选项 \citep{chow1970reject} 和选择性预测 \citep{geifman2017selective}；三个区域对应三支决策 \citep{yao2010threeway}。部分回答的概念来自问题语义学 \citep{groenendijk1984questions,roberts2012qud}。

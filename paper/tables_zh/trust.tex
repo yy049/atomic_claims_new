@@ -1,0 +1,23 @@
+% 数字由结果文件生成，不手填（paper/README.md 的 E1、E2）。
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+系统 & ASQA & QAMPARI & ELI5 & ExpertQA & 平均 \\
+\midrule
+\sysBase{} & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\sysControl{} & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\ours{} & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\quad 去掉固定写法 & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\sysPlain{} & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\taRepro{} & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\taPublic{} & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\midrule
+\ours{} $-$ \sysControl{} & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\quad 去掉固定写法 & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\bottomrule
+\end{tabular}
+\caption{温度 0.5 下的 Trust-Score（TRUST），三个生成种子的平均；训练出来的行再对两个训练种子取平均。差值带 95\% 配对自助法区间；$\uparrow\uparrow$ 表示两次训练的区间都不含零。\todo{定 DPO 和 v2 的行（B2）和对比的行（E16）。}}
+\label{tab:trust}
+\end{table*}

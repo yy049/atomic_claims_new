@@ -5475,6 +5475,34 @@ class PaperCheckTest(unittest.TestCase):
             self.edit(paper, "main.tex", "\\input{sections/appendix}", "\\input{sections/appendix}\n\\input{sections/limitations}")
             self.assertIn("顺序不对", "\n".join(check_paper.check(paper)[0]))
 
+    def test_the_chinese_draft_passes_and_may_hold_chinese(self):
+        errors, still_open, words = check_paper.check(main=check_paper.MAIN_ZH)
+        self.assertEqual(errors, [])
+        self.assertIn("sections_zh/results.tex", still_open)
+        self.assertEqual(words, {})
+
+    def test_chinese_draft_finds_a_command_glued_to_chinese_and_a_lost_limitations(self):
+        with tempfile.TemporaryDirectory() as root:
+            paper = self.fixture(root)
+            self.edit(paper, "sections_zh/conclusion.tex", "我们训练", "\\ours模型 \\ours{}模型 % \\sysBase模型\n我们训练")
+            self.edit(paper, "main_zh.tex", "\\input{sections_zh/limitations}", "")
+            messages = check_paper.check(paper, main=check_paper.MAIN_ZH)[0]
+            self.assertEqual(len([e for e in messages if "读成一个命令" in e]), 1)
+            self.assertIn("缺", "\n".join(messages))
+            self.assertIn("局限", "\n".join(messages))
+
+    def test_differences_list_what_only_one_version_has(self):
+        with tempfile.TemporaryDirectory() as root:
+            paper = self.fixture(root)
+            self.assertEqual(check_paper.differences(paper), {what: ([], []) for what in ("标签", "引用", "证据编号")})
+            self.edit(paper, "sections_zh/conclusion.tex", "我们训练",
+                      "\\label{sec:new} \\citep{yao2010threeway,newkey} 第E99条 我们训练")
+            self.edit(paper, "sections_zh/results.tex", "\\label{sec:rq3}", "")
+            found = check_paper.differences(paper)
+            self.assertEqual(found["标签"], (["sec:rq3"], ["sec:new"]))
+            self.assertEqual(found["引用"], ([], ["newkey"]))
+            self.assertEqual(found["证据编号"], ([], ["E99"]))
+
 
 if __name__ == "__main__":
     unittest.main()

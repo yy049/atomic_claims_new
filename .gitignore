@@ -19,4 +19,6 @@ annotation*.zip
 /paper/*.fls
 /paper/*.fdb_latexmk
 /paper/*.synctex.gz
+/paper/*.xdv
 /paper/main.pdf
+/paper/main_zh.pdf

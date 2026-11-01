@@ -1,0 +1,28 @@
+\section{证明}
+\label{app:proof}
+
+记 $U_a(p)=p-(1-p)\lambda$ 和 $U_h(p)=pg-(1-p)\mu$ 为照写和加标记写一条回答了某个问点的陈述的期望效用；不写的效用是 $0$。
+
+\emph{阈值。} $U_a(p)-U_h(p)=p(1-g)-(1-p)(\lambda-\mu)$，它非负当且仅当 $p\ge\alpha$。$U_h(p)=p(g+\mu)-\mu$，它非负当且仅当 $p\ge\beta$。另外，$\alpha>\beta$ 等价于 $(\lambda-\mu)(\mu+g)>\mu\bigl((\lambda-\mu)+(1-g)\bigr)$，两边展开得 $(\lambda-\mu)g>\mu(1-g)$。
+
+\emph{第 (i) 条。} 设 $\alpha>\beta$。若 $p\ge\alpha$，则 $U_a\ge U_h$，又因 $p>\beta$ 有 $U_h\ge 0$，所以照写最好。若 $\beta\le p<\alpha$，则 $U_h>U_a$ 且 $U_h\ge 0$，所以加标记最好。若 $p<\beta$，则 $U_a<U_h<0$，所以不写最好。没有回答任何问点的陈述代价为 $\kappa>0$，不写。
+
+\emph{第 (ii)、(iii) 条。} 效用可加，所以第 (i) 条定下陈述之后，每个问点可以分开处理；缺答句的价值只取决于这个问点是否有值得写的陈述，也就是是否有 $p\ge\beta$ 的陈述。如果没有，这个问点不写任何陈述，缺答句增加 $\eta>0$。如果有，缺答句最多增加 $0$，不写它没有损失。回答是拒答，指不写任何陈述且每个问点都写缺答句，由上可知，这最优当且仅当没有一个问点有 $p\ge\beta$ 的陈述。
+
+\emph{推论~\ref{cor:binary}。} 没有标记时，写一条陈述的期望效用是 $U_a$，只能选择照写或不写。设问点 $a$ 有一条 $p>\beta$ 的陈述，问点 $a'$ 没有 $p\ge\beta$ 的陈述。整题拒答放弃了 $a$ 上的这条陈述，它在命题~\ref{prop:policy} 的写法下效用为正，而 $a$ 上的缺答句最多增加 $0$。不写缺答句的整题作答放弃了 $a'$ 上的 $\eta>0$。两者都严格差于这个写法。\qed
+
+\section{人工评测的流程}
+\label{app:annotation}
+\todo{任务二、五、七、八：抽样、盲评、事先写好的规则、一致性。}
+
+\section{复现 Trust-Align}
+\label{app:repro}
+\todo{E13：公开配方和公开模型的训练状态、各复现行、漂移诊断、权重核对。分支 B1 决定这里留多少。}
+
+\section{消融和敏感性}
+\label{app:sensitivity}
+\todo{\sysPlain{}、\sysShuffled{}（两个检查点）、温度 0.1（E15）、DPO 敏感性检查点（E11），以及各自的第二个训练种子。}
+
+\section{和训练数据重合的评测题}
+\label{app:overlap}
+\todo{E14：这 149 道是怎么找到的，分数据集的数字；去掉它们后的表。}

@@ -1,0 +1,22 @@
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}p{0.31\columnwidth}p{0.62\columnwidth}@{}}
+\toprule
+系统 & 是什么 \\
+\midrule
+\sysBase{} & Llama-3-8B-Instruct，提示词里 2 个例子 \\
+\sysControl{} & 用 Align 的正例做 SFT（对照） \\
+\ours{} & 用我们的目标做 SFT \\
+\sysPlain{} & 我们的目标，去掉标记和缺答句（消融） \\
+\sysShuffled{} & 标记在数据集和划分内随机移动（消融） \\
++DPO & 每一组接着用模型自己采样的偏好对训练 \\
+\taPublic{} & 公开的 Trust-Align 模型（参照，非受控） \\
+\taRepro{} & Trust-Align 公开的配方，在我们的环境里跑 \\
+\addlinespace
+\todo{行} & \todo{等对比方案：提示基线、事后加工、其他（E16）} \\
+\bottomrule
+\end{tabular}
+\caption{对比的系统。\ours{}、\sysControl{}、\sysPlain{} 各训练两次。}
+\label{tab:systems}
+\end{table}
