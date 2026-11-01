@@ -1,6 +1,7 @@
-"""Text widths and PNG previews for the figures in docs/, through the system's cairo and pango.
+"""Text widths, PNG previews and PDFs for the figures in docs/, through the system's cairo and pango.
 
     python docs/figures/svg_render.py docs/atomic_claims_架构图_v3.svg preview.png [--scale 0.8]
+    python docs/figures/svg_render.py docs/atomic_claims_架构图_v5.svg paper/figures/architecture_v5.pdf
 
 Only the SVG that architecture.py writes is understood: rect, polyline, polygon, ellipse, line and
 text (no transforms, paths or tspans). The libraries are the C ones (libcairo, libpango,
@@ -56,6 +57,7 @@ def libs():
             (cairo, "cairo_save", None, [P]), (cairo, "cairo_restore", None, [P]),
             (cairo, "cairo_destroy", None, [P]), (cairo, "cairo_surface_destroy", None, [P]),
             (cairo, "cairo_surface_write_to_png", I, [P, ctypes.c_char_p]),
+            (cairo, "cairo_pdf_surface_create", P, [ctypes.c_char_p, D, D]),
             (pc, "pango_cairo_create_layout", P, [P]), (pc, "pango_cairo_show_layout", None, [P, P]),
             (pango, "pango_font_description_from_string", P, [ctypes.c_char_p]),
             (pango, "pango_font_description_set_absolute_size", None, [P, D]),
@@ -202,17 +204,21 @@ def _draw(cr, el, boxes):
         _text(cr, el, boxes)
 
 
-def render(svg_path, png_path, scale=1.0):
-    """Draw the SVG into a PNG; returns the box of every text, for overlap checks."""
+def render(svg_path, out_path, scale=1.0):
+    """Draw the SVG into a PNG, or a PDF (vector, fonts embedded) when out_path ends in .pdf; returns
+    the box of every text, for overlap checks."""
     cairo = libs()[0]
     root = ET.parse(svg_path).getroot()
     w, h = float(root.get("width")), float(root.get("height"))
-    surface = cairo.cairo_image_surface_create(0, int(w * scale), int(h * scale))
+    pdf = out_path.endswith(".pdf")
+    surface = (cairo.cairo_pdf_surface_create(out_path.encode(), w * scale, h * scale) if pdf
+               else cairo.cairo_image_surface_create(0, int(w * scale), int(h * scale)))
     cr = cairo.cairo_create(surface)
     cairo.cairo_scale(cr, scale, scale)
     boxes = []
     _draw(cr, root, boxes)
-    cairo.cairo_surface_write_to_png(surface, png_path.encode())
+    if not pdf:
+        cairo.cairo_surface_write_to_png(surface, out_path.encode())
     cairo.cairo_destroy(cr)
     cairo.cairo_surface_destroy(surface)
     return boxes
@@ -221,15 +227,15 @@ def render(svg_path, png_path, scale=1.0):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("svg")
-    parser.add_argument("png")
+    parser.add_argument("out", help="a .png, or a .pdf")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--boxes", help="also write the text boxes to this JSON file")
     args = parser.parse_args(argv)
-    boxes = render(args.svg, args.png, args.scale)
+    boxes = render(args.svg, args.out, args.scale)
     if args.boxes:
         with open(args.boxes, "w", encoding="utf-8") as f:
             json.dump(boxes, f, ensure_ascii=False, indent=1)
-    print(f"{args.png}：{len(boxes)} 段文字")
+    print(f"{args.out}：{len(boxes)} 段文字")
     return 0
 
 

@@ -7,6 +7,7 @@ import csv
 import io
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,9 @@ import architecture  # noqa: E402  (docs/figures is not a package)
 import architecture_v4  # noqa: E402
 import architecture_v5  # noqa: E402
 import svg_render  # noqa: E402
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "paper"))
+import check_paper  # noqa: E402
 
 
 def _has_pango():
@@ -5403,12 +5407,74 @@ class ArchitectureV4FigureTest(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(architecture_v5.main(["--out-dir", root]), 1)
 
+    def test_a_pdf_of_the_figure_is_vector_with_its_fonts_embedded(self):
+        svg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "atomic_claims_架构图_v5.svg")
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "figure.pdf")
+            self.assertGreater(len(svg_render.render(svg, out)), 50)
+            with open(out, "rb") as f:
+                data = f.read()
+        self.assertTrue(data.startswith(b"%PDF"))
+        self.assertIn(b"FontFile", data)
+
     def test_option_c_shows_the_record_as_labelled(self):
         """The example's claims, marks and labels are those of align/train/13741 (outputs_label_full)."""
         labels = [(aspect, label, sorted(marks.items())) for _, marks, aspect, label in architecture_v4.EXAMPLE_CLAIMS]
         self.assertEqual(labels, [("a1", "1", [(3, "+")]), ("a1", "4", [(1, "?"), (4, "?")]),
                                   ("a2", "NE", []), ("a2", "NE", [])])
         self.assertTrue(architecture_v4.EXAMPLE_TARGET[2][0].startswith("No answer was found in the search results for:"))
+
+class PaperCheckTest(unittest.TestCase):
+    def fixture(self, root):
+        paper = os.path.join(root, "paper")
+        shutil.copytree(check_paper.ROOT, paper, ignore=shutil.ignore_patterns("__pycache__", "figures"))
+        os.mkdir(os.path.join(paper, "figures"))
+        with open(os.path.join(paper, "figures", "architecture_v5.pdf"), "wb") as f:
+            f.write(b"%PDF")
+        return paper
+
+    def edit(self, paper, name, old, new):
+        path = os.path.join(paper, name)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(old, text)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(old, new))
+
+    def test_the_paper_passes_the_draft_check(self):
+        errors, _, words = check_paper.check()
+        self.assertEqual(errors, [])
+        self.assertEqual(set(words), set(check_paper.BUDGET))
+
+    def test_final_fails_on_open_markers_and_ignores_commented_ones(self):
+        with tempfile.TemporaryDirectory() as root:
+            paper = self.fixture(root)
+            self.edit(paper, "sections/conclusion.tex", "\\section{Conclusion}", "\\section{Conclusion}\n% \\todo{not counted}")
+            errors, still_open, _ = check_paper.check(paper, final=True)
+            self.assertEqual(len([e for e in errors if "没填" in e]), 1)
+            self.assertEqual(still_open["sections/conclusion.tex"], 1)
+
+    def test_finds_what_would_not_compile_or_arr_would_reject(self):
+        with tempfile.TemporaryDirectory() as root:
+            paper = self.fixture(root)
+            with open(os.path.join(paper, "acl.sty"), "a", encoding="utf-8") as f:
+                f.write("% changed\n")
+            self.edit(paper, "main.tex", "\\input{sections/limitations}", "")
+            self.edit(paper, "main.tex", "\\usepackage[review]{acl}", "\\usepackage{acl}")
+            self.edit(paper, "sections/conclusion.tex", "We trained",
+                      "\\citep{nokey} \\ref{nolabel} \\label{sec:intro} \\begin{itemize} gitee 中文 We trained")
+            messages = "\n".join(check_paper.check(paper)[0])
+            for expected in ("acl.sty", "Limitations", "[review]", "nokey", "nolabel", "标签重复：sec:intro",
+                             "\\begin{itemize} 没有结束", "非 ASCII", "gitee"):
+                self.assertIn(expected, messages)
+
+    def test_limitations_must_come_between_the_conclusion_and_the_references(self):
+        with tempfile.TemporaryDirectory() as root:
+            paper = self.fixture(root)
+            self.edit(paper, "main.tex", "\\input{sections/limitations}", "")
+            self.edit(paper, "main.tex", "\\input{sections/appendix}", "\\input{sections/appendix}\n\\input{sections/limitations}")
+            self.assertIn("顺序不对", "\n".join(check_paper.check(paper)[0]))
+
 
 if __name__ == "__main__":
     unittest.main()

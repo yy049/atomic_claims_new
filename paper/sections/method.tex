@@ -1,0 +1,44 @@
+\section{Method}
+\label{sec:method}
+
+Figure~\ref{fig:method} shows the method. Steps 1--3 run offline with Qwen2.5-32B-Instruct \citep{qwen2024} and two entailment models; only the tuned model runs at inference.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/architecture_v5.pdf}
+\caption{Overview of the proposed method. (1) \emph{Decomposition}: aspects are derived from the question $q$ alone, and the reference answer $\refans$ and the dataset's positive response $\posResp$ are decomposed into atomic claims. (2) \emph{Three-gate judgment}: each claim is assessed against every retrieved document for evidence support (two NLI models, with an LLM arbitrating their disagreements), for alignment with the aspects, and for stability under question paraphrasing and document permutation, which yields one of five labels. (3) \emph{Target construction}: a claim that addresses an aspect is asserted, hedged, or omitted according to how clearly the documents support it; an aspect without any supported claim receives a gap statement, and the target is a refusal only when no aspect is supported. The composed target $\targetResp$ is verified by the same gates. (4) \emph{Training}: the model is fine-tuned on $\targetResp$ (SFT) and then optimized with DPO on pairs $(\targetResp,\negResp)$, where $\negResp$ is one of $k=4$ on-policy samples (temperature 1.0) that the same gates judge inferior to $\targetResp$. At inference, only the tuned 8B model is used.}
+\label{fig:method}
+\end{figure*}
+
+\subsection{Decomposition}
+\label{sec:decomposition}
+Aspects are written from $q$ alone ($m\le 6$), so that the documents cannot decide what was asked.
+$\refans$ and $\posResp$ are split into atomic claims ($n\le 40$).
+A split must be faithful (the source entails each claim), complete (the claims entail the source), and keep every number; a failed split is repaired or discarded.
+Claim-level judgment follows FActScore \citep{min2023factscore}; since the way a sentence is split can change the verdict \citep{wanner2024decomposition}, the split is checked.
+
+\subsection{Three-gate judgment}
+\label{sec:gates}
+\paragraph{Evidence support.}
+Attribution is entailment \citep{rashkin2023ais}: each pair $(c,d)$ is scored by TRUE \citep{honovich2022true} and DeBERTa-v3-large \citep{he2023debertav3}, and an LLM arbitrates when they disagree. Support is \emph{clear} when both entail with no score in $[0.3,0.7]$. An LLM confirms each contradiction.
+\paragraph{Alignment.} An LLM decides which aspects $c$ answers; a partial answer counts, as Section~\ref{sec:problem} requires.
+\paragraph{Stability.} Alignment is repeated on two perturbed inputs (paraphrased $q$, shuffled $D$).
+\paragraph{Labels.} A supported claim is \emph{stable}, \emph{unstable} (alignment flips, or support is unclear), or \emph{off-aspect} (no hit). An unsupported claim is \emph{contradicted} or \emph{insufficient}.
+
+\subsection{Target construction}
+\label{sec:targets}
+The stable and unstable claims of $\refans$ and $\posResp$ form a fact pool, deduplicated by mutual entailment.
+The aspects the pool covers decide between an answer, a partial answer, and a refusal; where the dataset's positive refuses but the pool has facts, we follow the evidence.
+An LLM writes sentences from the facts alone (a QAMPARI list is assembled without a model), and the text is labeled again: a sentence with an unsupported claim is replaced by its facts verbatim, and a fact the check doubts is moved down a level.
+A claim is hedged with \hedgeMark{} only if its support is unclear or the check doubted it: an alignment flip alone says nothing about support, and humans judge such claims as accurate as stable ones (\tbd{}\% vs.\ \tbd{}\%, E9), which matches Proposition~\ref{prop:policy}.
+Each unanswered aspect of a multi-aspect question gets a gap statement in a fixed form.
+\todo{Give the fixed forms and the target mix (E19).}
+
+\subsection{Training}
+\label{sec:training}
+\todo{Which of SFT, DPO, and v2 carries the main result is open (branch B2 in paper/README.md); keep this section short until then.}
+\paragraph{SFT.} We use Trust-Align's script and hyperparameters on Llama-3-8B-Instruct \citep{llama2024}, loss on the response only, and pick checkpoints by generating on a held-out validation split.
+\paragraph{DPO.} On-policy negatives have been shown to work better than offline ones \citep{tajwar2024onpolicy}. Each starting checkpoint samples $k=4$ responses per record (temperature 1.0), and the same pipeline keeps a sample as $\negResp$ only if it is worse than $\targetResp$: refused where the target answers, answered where the target refuses, or fewer aspects answered.
+Flipped preferences degrade DPO \citep{raychowdhury2024robust}, so three filters remove likely ones: \todo{F2, F3, F4 in one sentence each, and how many pairs read by hand were clearly worse (E19).}
+Questions the model has not seen during SFT supply most of the QAMPARI pairs, since a model copies its targets on questions it has trained on.
+The control arm goes through the same steps with its own targets.

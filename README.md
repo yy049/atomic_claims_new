@@ -1210,6 +1210,15 @@ python scripts/inventory/dataset_stats.py eli5 --outputs outputs/eli5   # 另外
 
 只读、不需要 GPU。同时会报告在多个 split 中重复出现的样本 id。
 
+## 论文
+
+`paper/`：ARR 长文格式，目标 EMNLP 2027。编译、页数预算、证据表和投稿前清单见 `paper/README.md`。
+
+```bash
+python paper/check_paper.py          # 不用 LaTeX 的静态检查：标签、引用、环境、匿名、样式文件、Limitations 的位置、各节词数
+python paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不过
+```
+
 ## 论文架构图
 
 ```bash
@@ -1217,6 +1226,7 @@ python docs/figures/architecture.py --png /tmp/arch.png    # 写 docs/atomic_cla
 python docs/figures/architecture_v4.py --png-dir /tmp      # v4 的三个备选方案 A / B / C，各写 .svg 和 .drawio；--only A 只写一个
 python docs/figures/architecture_v5.py --png-dir /tmp      # v5：选定的主图（v4 的方案 A 减字、加图标、英文按论文的写法）
 python docs/figures/svg_render.py docs/atomic_claims_架构图_v3.svg /tmp/v3.png   # 只把一张 SVG 画成 PNG
+python docs/figures/svg_render.py docs/atomic_claims_架构图_v5.svg paper/figures/architecture_v5.pdf   # 画成 PDF（矢量，字体嵌入），论文用
 ```
 
 - 图在 `architecture.py` 的 `build()` 里描述一次，同时写成 SVG 和 draw.io 两份，内容一致。

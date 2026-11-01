@@ -1,0 +1,23 @@
+\section{Experimental Setup}
+\label{sec:setup}
+
+\paragraph{Data.}
+Training uses Trust-Align's public Align data (ASQA \citep{stelmakh2022asqa}, QAMPARI \citep{amouyal2023qampari}, ELI5 \citep{fan2019eli5}): 15,484 records of 3,225 questions were labeled, and 14,717 records train the SFT stage after a question-level validation split. Evaluation uses Trust-Score's four sets (ASQA 948, QAMPARI 1,000, ELI5 1,000, ExpertQA \citep{malaviya2024expertqa} 2,169 questions) with the first five documents, as in Trust-Align.
+Paraphrased evaluation questions exist in all training data, including that of the released model; removing the 149 we found changes no conclusion (Appendix~\ref{app:overlap}).
+
+\paragraph{Systems.}
+Table~\ref{tab:systems} lists the systems. \sysControl{} is the control: it shares records, split, prompts, scripts, and hyperparameters with \ours{} and differs only in the target. It is not a reproduction of the released Trust-Align model, whose training data differ.
+
+\input{tables/systems}
+
+\paragraph{Research questions and measures.}
+RQ1: does the model write correct content with citations? RQ2: do the hedge marks tell a reader which content to check? RQ3: does the model say what is missing, and refuse only when nothing can be answered?
+Other systems do not mark and do not write gap statements, so a higher score on those forms would hold by design. We therefore compare outcomes every system has (Table~\ref{tab:measures}). The external measure is Trust-Score: TRUST averages \Fgr{} (the answer-or-refuse decision), \Fac{} (correctness, counting only reference answers the documents contain), and \Fgc{} (citation quality). Gap statements carry no citation and Trust-Score counts them as unsupported sentences, so we report it both as generated and with the fixed forms stripped.
+
+\input{tables/measures}
+
+\paragraph{Human evaluation and pipeline accuracy.}
+Our pipeline trained the model and also judges it, so each RQ has a blind human subset, with verdict rules written down before the annotation. \todo{Tasks, sizes, agreement, and the pipeline's accuracy against humans: E4, E5, E9. Limitations may not introduce results, so the alignment recall must appear here first.}
+
+\paragraph{Statistics.}
+Generation uses temperature 0.5 and three seeds; \todo{T=0.1 appears only for the comparison with published numbers (E15).} SFT and DPO runs are repeated with two training seeds. Differences carry 95\% paired bootstrap intervals over questions, with 1,000 resamples. We call a difference reliable only if the intervals of both training runs exclude zero on the same side. Means are over the four evaluation sets. Verdict rules were fixed before the results.

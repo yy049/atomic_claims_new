@@ -1,0 +1,19 @@
+\section*{Limitations}
+
+% ARR: at the end, before the references, not counted, and no new methods, analysis or results.
+% Every number below must already appear in the body.
+
+\todo{Write out once the results are settled. Items, in order of importance:}
+\begin{itemize}
+\item \textbf{Self-evaluation.} Our pipeline builds the training data and also judges the outputs, and TRUE is used in both the evidence gate and Trust-Score. We rely on Trust-Score as given and on human subsets, whose agreement with the pipeline is moderate.
+\item \textbf{Over-refusal.} The alignment gate misses answers that humans accept, so targets refuse too often and hold too few facts. One round of fixes did not reach the agreed standard. Humans judge more than half of the aspects our models call unanswerable to be answerable.
+\item \textbf{Short answers.} The model writes less than its targets and less than the released Trust-Align model, and its within-aspect coverage is lower.
+\item \textbf{QAMPARI.} The model answers too many list questions. \todo{State after v2 whether this still holds.}
+\item \textbf{Partial answers.} They are rare in natural data, so RQ3 rests on \todo{the counterfactual set, or descriptive evidence only}.
+\item \textbf{Marks are not calibrated.} The utility parameters are explanatory, and many marked sentences are fully supported.
+\item \textbf{Contradiction.} The contradicted label is unreliable; it is not written into targets, so training does not depend on it.
+\item \textbf{Small human samples.} Each cell has 10--30 items, so intervals are wide. Humans judge a lenient notion of answerability.
+\item \textbf{Label noise in DPO.} About a fifth of the preference pairs read by hand are not clearly worse.
+\item \textbf{Comparison with the released model is not controlled.} Its data and training differ, and \todo{what b192 shows}.
+\item \textbf{Scope.} English factual questions, five given documents, one to two sentences of output. We neither retrieve nor judge real-world truth. The offline pipeline needs a 32B model and two NLI models.
+\end{itemize}

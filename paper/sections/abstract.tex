@@ -1,0 +1,6 @@
+Retrieval-augmented language models are usually trained to make one decision per question: answer or refuse.
+When the retrieved documents answer only part of a question, or support a statement only weakly, the model must over-refuse or assert unsupported content, and the reader cannot tell which sentence to check.
+We train a model to decide per atomic claim and per question aspect: assert what the documents clearly support, hedge what they support unclearly, say which aspect they leave unanswered, and refuse only when no aspect can be answered.
+An offline pipeline of three gates (evidence support, alignment, stability) labels the claims and writes the training targets; at inference, only the tuned 8B model runs.
+In a controlled comparison that changes nothing but the training targets, \todo{headline results: Trust-Score on the sets where it moves, human preference, what the hedge marks tell a reader; E2, E4, E5.}
+\todo{One sentence on where it does not help: QAMPARI, and the released Trust-Align model; E2, E13.}

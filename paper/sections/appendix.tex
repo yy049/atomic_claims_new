@@ -1,0 +1,28 @@
+\section{Proofs}
+\label{app:proof}
+
+Write $U_a(p)=p-(1-p)\lambda$ and $U_h(p)=pg-(1-p)\mu$ for the expected utility of asserting and hedging a claim that addresses some aspect; omitting it has utility $0$.
+
+\emph{Thresholds.} $U_a(p)-U_h(p)=p(1-g)-(1-p)(\lambda-\mu)$, which is non-negative exactly when $p\ge\alpha$. $U_h(p)=p(g+\mu)-\mu$, which is non-negative exactly when $p\ge\beta$. Further, $\alpha>\beta$ is equivalent to $(\lambda-\mu)(\mu+g)>\mu\bigl((\lambda-\mu)+(1-g)\bigr)$, and expanding both sides gives $(\lambda-\mu)g>\mu(1-g)$.
+
+\emph{Part (i).} Let $\alpha>\beta$. If $p\ge\alpha$, then $U_a\ge U_h$, and $U_h\ge 0$ because $p>\beta$, so asserting is best. If $\beta\le p<\alpha$, then $U_h>U_a$ and $U_h\ge 0$, so hedging is best. If $p<\beta$, then $U_a<U_h<0$, so omitting is best. A claim addressing no aspect costs $\kappa>0$ and is omitted.
+
+\emph{Parts (ii) and (iii).} Utilities add up, so each aspect can be treated on its own once part (i) fixes the claims, and the value of a gap statement depends only on whether some claim on the aspect is worth writing, that is, has $p\ge\beta$. If none has, no claim on the aspect is written and the gap statement adds $\eta>0$. If one has, the gap statement adds at most $0$, and leaving it out loses nothing. A response is a refusal when no claim is written and every aspect has a gap statement, which by the above is optimal exactly when no aspect has a claim with $p\ge\beta$.
+
+\emph{Corollary~\ref{cor:binary}.} Without the hedge, the expected utility of writing a claim is $U_a$, and the only choices are to assert or omit. Let aspect $a$ have a claim with $p>\beta$ and aspect $a'$ have no claim with $p\ge\beta$. Refusing the whole question forgoes the claim on $a$, which has positive utility under the policy of Proposition~\ref{prop:policy}, and the gap statement on $a$ adds at most $0$. Answering without a gap statement forgoes $\eta>0$ on $a'$. Each is strictly worse than the policy. \qed
+
+\section{Human evaluation protocols}
+\label{app:annotation}
+\todo{Tasks 2, 5, 7, 8: sampling, blinding, rules written in advance, agreement.}
+
+\section{Reproducing Trust-Align}
+\label{app:repro}
+\todo{E13: public recipe and released model's training state, reproduction rows, drift diagnosis, weights check. Branch B1 decides how much of this stays here.}
+
+\section{Ablations and sensitivity}
+\label{app:sensitivity}
+\todo{\sysPlain{}, \sysShuffled{} (two checkpoints), temperature 0.1 (E15), DPO sensitivity checkpoints (E11), and the second training seed for each.}
+
+\section{Evaluation questions that overlap training data}
+\label{app:overlap}
+\todo{E14: how the 149 were found, per dataset; the table without them.}

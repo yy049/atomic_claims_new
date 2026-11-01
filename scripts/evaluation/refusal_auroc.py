@@ -71,6 +71,7 @@ COMPARE = {                                     # name -> the pairs of training 
     "evidence − trustalign": [("evidence", "trustalign"), ("evidence-seed43", "trustalign")],
     "dpo-evidence − trustalign": [("dpo-evidence", "trustalign"), ("dpo-evidence-seed43", "trustalign")],
     "ta-repro − ta-repro-sft": [("ta-repro", "ta-repro-sft")],
+    "ta-repro-b192 − ta-repro-sft": [("ta-repro-b192", "ta-repro-sft")],
 }
 RULE_PAIRS = ("dpo-evidence − evidence", "dpo-align − align")
 # 10-29: the score is the refusal alone (an answer that goes on after it, as the gap sentences of

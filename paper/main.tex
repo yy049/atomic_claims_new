@@ -1,0 +1,57 @@
+\documentclass[11pt]{article}
+
+% The official *ACL style, unmodified (paper/README.md has its commit and checksums).
+% "review" anonymizes the paper and adds line and page numbers, as ARR asks.
+\usepackage[review]{acl}
+
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{inconsolata}
+\usepackage{graphicx}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{booktabs}
+\usepackage{xcolor}
+
+\input{macros}
+
+% Working title.
+\title{Assert, Hedge, or Name the Gap:\\Training RAG Models on Claim-Level Evidence Decisions}
+
+% acl.sty prints "Anonymous ACL submission" in review mode; no names belong here until the final version.
+\author{Anonymous}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\input{sections/abstract}
+\end{abstract}
+
+\input{sections/introduction}
+\input{sections/related}
+\input{sections/problem}
+\input{sections/method}
+\input{sections/setup}
+\input{sections/results}
+\input{sections/conclusion}
+
+% Not counted in the 8 pages. ARR desk-rejects a paper without this section.
+\input{sections/limitations}
+
+% Optional, encouraged by ARR, not counted: "Ethical considerations".
+% \input{sections/ethics}
+
+\bibliography{refs}
+
+% After the references, double-column, not counted; reviewers need not read them,
+% so nothing the argument depends on may appear only here.
+\appendix
+\input{sections/appendix}
+
+\end{document}

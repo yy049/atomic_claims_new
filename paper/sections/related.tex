@@ -1,0 +1,28 @@
+\section{Related Work}
+\label{sec:related}
+
+Table~\ref{tab:related} places the closest work on the properties this paper combines.
+
+\input{tables/related}
+
+\paragraph{Trained refusal in RAG.}
+Trust-Align \citep{song2025trustalign} aligns a model with preference pairs chosen by answerability, and defines the Trust-Score we use as the external measure.
+Later work trains grounded abstention with verifiable rewards \citep{sim2025groundgrpo,zhao2026grace} or divides cases by knowledge boundary \citep{sun2025divide}; sufficiency judges decide from the question and the documents \citep{joren2025sufficient,chen2026rinse}.
+All decide per question. \todo{One sentence on the abstention survey \citep{wen2025limits} as the frame.}
+
+\paragraph{Trained statement-level uncertainty.}
+LoGU \citep{yang2025logu}, LoVeC \citep{zhang2026lovec}, CURE \citep{liu2026cure}, APEFT \citep{yuan2025apeft}, and linguistic calibration \citep{band2024linguistic} work at the level of claims or sentences. They are closed-book: they rest on the model's own knowledge. Our marks rest on the given documents, which a reader can check.
+
+\paragraph{Statement-level checks at inference.}
+Conformal filtering removes low-scoring sub-claims with a statistical guarantee \citep{mohri2024conformal,feng2025conformalrag}, and certification pipelines assign each claim a status \citep{kan2026certification}.
+These need the checker at inference, and post-hoc citation has been recommended over generation-time citation for high-stakes use \citep{saxena2025posthoc}.
+We answer ``why train?'' directly in Section~\ref{sec:posthoc}.
+
+\paragraph{Coverage.}
+Rubric rewards \citep{wang2026richness}, sub-question coverage \citep{xie2025subquestion}, and nuggets \citep{pradeep2024nuggets} measure or reward how much of an answer is present. Coverage is an established measure and not our contribution; what we add is that the response tells the reader what is missing.
+
+\paragraph{Reliability of grounding measures.}
+Support rewards can be gamed by copying \citep{pham2026copying}, and LLM judges are biased against epistemic markers \citep{lee2025ember}. Both bear on our measures. \todo{Report what we measured on both, or say in Limitations why not; decisions pending, E17, E18.}
+
+\paragraph{Decision theory.}
+Our formulation follows the reject option \citep{chow1970reject} and selective prediction \citep{geifman2017selective}; its three regions are those of three-way decisions \citep{yao2010threeway}. Question semantics supplies the idea of a partial answer \citep{groenendijk1984questions,roberts2012qud}.

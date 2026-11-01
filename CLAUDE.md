@@ -11,6 +11,8 @@ Research code for a paper on trustworthy RAG (positioned against Trust-Align). T
 
 `README.md` is the usage reference (commands, output schemas, metric definitions). `docs/第二阶段项目计划.md` is the living plan and results log for stage 2: settled design decisions, what each pilot version changed and found, and the current to-do list. Read it before changing gate logic or prompts, and update it when results or design change.
 
+`paper/` is the paper (English, ARR long-paper format, target EMNLP 2027). `paper/README.md` holds its page budget, open branches, the evidence table (each planned claim, its current numbers and source) and what the paper may not say. `acl.sty` and `acl_natbib.bst` are the official files and must not be edited. There is no LaTeX on the development machine: `python3 paper/check_paper.py` is the static check, and a real compile happens on the user's side. The `.tex` files are ASCII only.
+
 ## Where code runs
 
 Development happens on a machine with no GPU, no datasets and no vLLM. The real runs happen on an HPC cluster (data and models under `/data/t_2014041/`, see `configs/default.yaml`), which is not reachable from here: the user runs the commands there and syncs `outputs_*` directories back.

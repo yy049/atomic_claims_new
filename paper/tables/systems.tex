@@ -1,0 +1,22 @@
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}p{0.31\columnwidth}p{0.62\columnwidth}@{}}
+\toprule
+System & What it is \\
+\midrule
+\sysBase{} & Llama-3-8B-Instruct, 2 in-context examples \\
+\sysControl{} & SFT on Align's positives (control) \\
+\ours{} & SFT on our targets \\
+\sysPlain{} & Our targets without marks and gap statements (ablation) \\
+\sysShuffled{} & Marks moved at random within dataset and split (ablation) \\
++DPO & Each arm continued with on-policy pairs \\
+\taPublic{} & Released Trust-Align model (reference, not controlled) \\
+\taRepro{} & Trust-Align's public recipe in our environment \\
+\addlinespace
+\todo{rows} & \todo{Comparison plan pending: prompted, post-hoc, others (E16)} \\
+\bottomrule
+\end{tabular}
+\caption{Systems compared. \ours{}, \sysControl{}, and \sysPlain{} are each trained twice.}
+\label{tab:systems}
+\end{table}

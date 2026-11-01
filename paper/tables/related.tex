@@ -1,0 +1,24 @@
+% TODO before submission: check every cell against the paper. "?" = not checked yet.
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & Docs & Marks & Gaps & Refuse & Trained \\
+\midrule
+Trust-Align & \checkmark & -- & -- & \checkmark & \checkmark \\
+Ground-GRPO & \checkmark & -- & -- & \checkmark & \checkmark \\
+Divide-Then-Align & \checkmark & -- & -- & \checkmark & \checkmark \\
+Rubric rewards & \checkmark & -- & -- & ? & \checkmark \\
+LoGU & -- & \checkmark & -- & ? & \checkmark \\
+LoVeC & -- & \checkmark & -- & ? & \checkmark \\
+Conformal-RAG & \checkmark & -- & -- & ? & -- \\
+Claim-selective cert. & \checkmark & \checkmark & ? & ? & -- \\
+\midrule
+Ours & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark \\
+\bottomrule
+\end{tabular}
+\caption{Closest work. \emph{Docs}: judged against given documents. \emph{Marks}: claim-level or sentence-level signal in the response. \emph{Gaps}: says which part of the question has no answer. \emph{Refuse}: refuses when nothing can be answered. \emph{Trained}: learned by the model, with no checker at inference. \todo{Verify every cell.}}
+\label{tab:related}
+\end{table}

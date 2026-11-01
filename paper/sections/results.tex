@@ -1,0 +1,39 @@
+\section{Results}
+\label{sec:results}
+
+\input{tables/trust}
+
+\subsection{RQ1: Correctness}
+\label{sec:rq1}
+\todo{E1, E2: Table~\ref{tab:trust}. Say where the gain is (ELI5, ExpertQA) and where it is not (ASQA flat, QAMPARI lower).}
+\todo{E3: the gain comes from which facts are written and when the model refuses, not from the marks: \sysPlain{} gains as much, and the two do not differ once the fixed forms are stripped.}
+\todo{E4, E6: blind human preference, and unsupported content by human and by pipeline. QAMPARI goes the other way.}
+\todo{E6: the cost: within-aspect coverage and short answers.}
+
+\subsection{RQ2: Hedge marks}
+\label{sec:rq2}
+
+\input{tables/rq2}
+
+\todo{E5: marked sentences are not wholly supported about three times as often as unmarked ones; the \sysShuffled{} control shows no such gap, so the mark carries information only if it follows the evidence.}
+\todo{E6: selective risk: answers with unmarked unsupported content, over every system; a system that cannot mark has all its content unmarked.}
+\todo{E5 and Proposition~\ref{prop:policy}: the support rates of marked and unmarked sentences fall in the boundary and positive regions for $\beta\le 0.46$ and $0.52<\alpha\le 0.81$. Say that this is informative, not calibrated: 46\% of marked sentences are in fact wholly supported.}
+
+\subsection{RQ3: Gaps and refusal}
+\label{sec:rq3}
+
+\input{tables/rq3}
+
+\todo{E7: aspect-level answerability is closer to humans than Trust-Score's on all four sets. E8: audit of the training data's refusals.}
+\todo{E12: on QAMPARI the model separates answerable from unanswerable as well as the released model does, and the difference is its threshold (AUROC rerun pending).}
+\todo{E10: partial answers are rare (about 1\% of outputs) and only descriptive: direction consistent, small sample, interval includes 0.}
+\todo{E16: the controlled counterfactual set, if the comparison plan keeps it. It is the only way to test RQ3 properly, since only 9\% of evaluation questions have more than one aspect.}
+
+\subsection{Why train: post-hoc and prompted baselines}
+\label{sec:posthoc}
+\todo{E16: comparison plan pending. The argument to test: one 8B model reaches what share of the post-hoc pipeline's result, at what fraction of its inference cost? The post-hoc pipeline may win on RQ2 and RQ3; report it as it comes out.}
+
+\subsection{Comparison with Trust-Align}
+\label{sec:ta}
+\todo{E13, branch B1. Pass: \taRepro{} is Trust-Align's method under the same conditions; the first reproduction goes to Appendix~\ref{app:repro}, to show sensitivity to batch size and update count. Fail: three layers, each stated as such: method (\ours{} vs \sysControl{}), recipe under equal conditions (\taRepro{}), released model as a reference, with the evidence that public materials do not reproduce it.}
+\todo{Say plainly where the released model is ahead (E1, E13). We do not claim to beat it overall.}

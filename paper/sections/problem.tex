@@ -1,0 +1,46 @@
+\section{Problem Formulation}
+\label{sec:problem}
+
+\paragraph{Setting.}
+Given a question $q$ and retrieved documents $D=\{d_1,\dots,d_5\}$, a model writes an answer with citations or a fixed refusal.
+The \emph{aspects} $A=\{a_1,\dots,a_m\}$ are the sub-questions $q$ asks, derived from $q$ alone.
+Answering one of them is a partial answer to $q$ \citep{groenendijk1984questions,roberts2012qud}, so whether $D$ can answer $q$ is not a binary property.
+An \emph{atomic claim} $c$ addresses a set of aspects $h(c)\subseteq A$; let $p(c)$ be the probability that $D$ supports it.
+
+\paragraph{A model of the reader.}
+A response has three actions on a claim that addresses some aspect. Its utility for the reader, with $0<g<1$ and $0<\mu<\lambda$, is:
+\begin{center}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Action & Supported & Unsupported & Expected \\
+\midrule
+Assert & $1$ & $-\lambda$ & $p-(1-p)\lambda$ \\
+Hedge & $g$ & $-\mu$ & $pg-(1-p)\mu$ \\
+Omit & $0$ & $0$ & $0$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+A hedge sends the reader to check the claim, which discounts its value and limits its harm.
+A claim that addresses no aspect costs $\kappa>0$ if written.
+A \emph{gap statement} says that $D$ does not answer an aspect. It is accurate, and worth $\eta>0$, if no claim on that aspect is worth writing; otherwise it withholds something useful and is worth at most $0$.
+A refusal is the case in which every aspect gets a gap statement and no claim is written. Utilities add up over a response.
+
+\begin{proposition}[Optimal policy]
+\label{prop:policy}
+Let $\alpha=\frac{\lambda-\mu}{(\lambda-\mu)+(1-g)}$ and $\beta=\frac{\mu}{\mu+g}$, and suppose $(\lambda-\mu)g>\mu(1-g)$, which is equivalent to $\alpha>\beta$. A response has maximal expected utility if and only if, up to ties at the thresholds:
+(i) a claim addressing some aspect is asserted when $p\ge\alpha$, hedged when $\beta\le p<\alpha$, and omitted when $p<\beta$, and a claim addressing no aspect is omitted;
+(ii) an aspect gets a gap statement exactly when none of its claims has $p\ge\beta$;
+(iii) the response is a refusal exactly when this holds for every aspect.
+\end{proposition}
+
+\begin{corollary}
+\label{cor:binary}
+Answer-or-refuse per question is the special case without the hedge action and with one decision per question. If some aspect has a claim with $p>\beta$ and another has none, the policy of Proposition~\ref{prop:policy} is strictly better than refusing the question and strictly better than answering it without a gap statement.
+\end{corollary}
+
+The proof is in Appendix~\ref{app:proof}.
+For example, $\lambda=1$, $g=0.7$, $\mu=0.3$ gives $\alpha=0.7$ and $\beta=0.3$; without the hedge, the break-even point between asserting and omitting is $\lambda/(1+\lambda)=0.5$, between the two.
+
+We do not estimate $p$ and do not claim that our marks are calibrated: the gates of Section~\ref{sec:method} sort a claim into a region by whether two entailment models agree and how clear their scores are.
+Section~\ref{sec:rq2} checks only that human support rates fall in the matching regions for a stated range of reader preferences. The parameters are explanatory and do not come from a user study.
