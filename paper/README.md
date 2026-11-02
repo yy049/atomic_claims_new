@@ -63,8 +63,8 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 | 编号 | 问题 | 什么时候定 | 影响 |
 |---|---|---|---|
 | B1 | `ta-repro-b192` 过不过线 | **11-02 定：没过线**（TRUST 50.2 对 55.0；QAMPARI 作答 25.1% 对 23.4%，这条过） | 第 6.5 节按三层写：方法（evidence 对 align）、同等条件下的复现（b192）、TA 公开模型作参照。第一次复现放附录 C。b192 进主表还要补第 16 步，放到 v2 设计之后 |
-| B2 | 主结论落在哪一行：SFT、DPO 还是 v2 | v2 做完 | 现在 DPO 让 evidence 的 TRUST 下降（E11），主结论只能落在 SFT。11-02 定：v2 先改 SFT 的记录，DPO 之后只教模型别过早停。这决定第 4.4 节的篇幅和主表的行 |
-| B3 | 对比的行 | **11-02 定**：跑 `prompt-base`、`prompt-qwen`、事后加工（删 + 标、只删）、Sufficient Context；LoGU 先小跑，只比 RQ2；FRONT、Self-RAG、PostCite、PostAttr、Ground-GRPO 只引用；Divide-Then-Align、GRACE、LoVeC、Conformal-RAG 写相关工作；v2 之后做反事实集 C。A、B、C 各自的做法和判法动手前再讨论 | 第 6.3、6.4 节、系统表、RQ3 的人工子集 |
+| B2 | 主结论落在哪一行 | 目标定了以后 | 11-02 改：v2 停，方向改为生成、核验、决定分开。按现在的建议，主系统是 evidence DPO 加完整闸门，见计划"目标的建议"。这决定第 4.4 节的篇幅和主表的行 |
+| B3 | 对比的行 | **11-02 改（用户）**：跑 TA 公开、b192、align、只删、Self-RAG、Think&Cite；有时间再加 `prompt-base`、Sufficient Context；去掉 LoGU、`prompt-qwen`（后者我建议加回，待定）；反事实集不做。FRONT、PostCite、PostAttr、Ground-GRPO 只引用；Divide-Then-Align、GRACE、LoVeC、Conformal-RAG 写相关工作。做法和判法动手前再讨论 | 第 6.3、6.4 节、系统表 |
 | B4 | 系统名和题目 | 写正文时 | `\ours` 现在叫 Evidence，题目是工作标题 |
 | B5 | 投稿目标 | 用户定 | 现在按 ARR 长文格式写。换到非 ARR 的会议要换样式、页数限制，Limitations 也不一定要 |
 
@@ -89,10 +89,11 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 | E13 | TA 的复现 | 第一次 49.2，QAMPARI 作答 30.4%；b192（批 192、第 90 步）50.2，25.1%；TA 公开 55.0，23.4%。b192 对 TA 的差：F1_GR −2.7，F1_AC −8.0，F1_GC −3.6。b192 − 复现 SFT +0.2。evidence 对 TA 的平均差距 84–92% 来自 QAMPARI | `outputs_stage3/ta_repro_b192_20261102/outputs_trust/report.json`；计划 11-02 | 可写；evidence − b192 的区间等 `ta_repro_b192_diag`（`true_cache`），诊断只到第 60 步，也等这个包 |
 | E14 | 评测题重合 | 149 道；去掉后每行平均 TRUST 变动 ≤ 0.2，结论不变 | 计划"评测题重合：结果" | 可写 |
 | E15 | 温度 0.1，和 TA 论文的数比 | evidence 52.0，TA 公开 55.7；TA 论文 69.23 / 54.95 / 44.87 / 54.85。论文的数只和这几行比 | `report.json` | 可写，放附录 |
-| E16 | 提示基线、事后加工、Sufficient Context、LoGU、反事实集 | 无 | 计划 11-02 | 方案定了（B3），都没跑 |
+| E16 | 提示基线、事后加工、Sufficient Context、Self-RAG、Think&Cite | 无 | 计划 11-02 | 行定了（B3），目标还没定，都没跑 |
 | E17 | 复制度（ASC） | 无 | `docs/文献检索_2026-10-31.md` 第 4 节 | 11-02 定做，不用卡 |
 | E18 | 判定的标记偏见（EMBER） | 无 | 同上 | 11-02 定做，要一张卡 |
 | E19 | 目标和偏好对的构成 | 训练集回答 / 部分 / 拒答 9,976 / 535 / 4,206；作答记录 42.1% 带标记；偏好对 4,875 / 4,702 / 4,752 / 4,567；读 80 对，64 对确实更差 | 计划"各行用的数据" | 可写 |
+| E20 | 没有标准答案时找缺口（ASQA 训练侧 300 题，Qwen-32B） | 两种都没过线：列要点 找回 24.9、假缺口 32.7；假设—检验 23.6、45.1（线 ≥ 30、≤ 20） | 计划"缺口小试点的结果"，`gap_pilot_20261102/report.json` | 只能作负面结果，写明只测了 ASQA |
 
 ## 现在不能写的
 
@@ -104,6 +105,8 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 - 拿 TA 论文的数和温度 0.5 的行比。
 - "QAMPARI 上区分能力和公开模型一样好"。只能写接近：SFT 可靠地低 0.03，DPO 后低 0.02、区间刚含 0。
 - TA 公开模型复现不出来的原因是哪一个（数据、环境、SFT）。只能写"用公开材料两次都没复现出来"和证据。
+- "没有标准答案也能说出文档缺什么"（E20 两种方法都没过线）。缺答句只作描述。
+- 用闸门或含 TRUE 的判定说接了闸门的系统风险低（按定义接近 0）。风险要用 Trust-Score 的判定和人工。
 
 ## 投稿前
 

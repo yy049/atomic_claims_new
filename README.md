@@ -981,6 +981,8 @@ TASK=dpo bash scripts/train/run_train.sh evidence-s42 align-s42     # 不经过 
 
 比较两种没有标准答案时找出"文档没覆盖什么"的方法：列要点（只看问题列要点，逐点只从文档作答，再核验）和假设—检验（无文档作答多次，拆成陈述，文档沉默的切题陈述算缺口）。判法和真值见第二阶段计划 11-02。
 
+**11-02 跑完，两种都没过线，缺答句只作描述。** 结果见计划"缺口小试点的结果"。
+
 ```bash
 python scripts/evaluation/gap_pilot.py draw                      # 从 outputs_label_full 抽训练侧 ASQA，不用卡
 bash scripts/cluster/run_job.sh gap --out-dir outputs_gap_pilot  # Qwen 和 NLI；重跑只做没做完的
