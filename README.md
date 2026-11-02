@@ -993,6 +993,22 @@ python scripts/evaluation/gap_pilot.py report                    # 不用卡；�
 - 设置在 `gap_pilot`。输出：`draw.jsonl`、`results.jsonl`、`errors.jsonl`、`stats.json`、`report.json`。
 - 本地可以加 `--mock` 走通流程，结果没有意义。
 
+### 完整系统（生成之后核验）
+
+用第 15 步的生成和第 16 步的标签，不再问模型：删无据和不切题的句子，给支持不明确的陈述加标记，一条可用的陈述都没有就拒答。目标和判法见第二阶段计划 11-02。
+
+```bash
+python scripts/evaluation/posthoc.py light     # 轻量版的分数：一张卡，只要 DeBERTa，不要 Qwen；data-labeling 环境
+python scripts/evaluation/posthoc.py build     # 不用卡：写 outputs_trust/<行>+<变体>/，最后一行是要打分的行
+python scripts/evaluation/trust_score.py score <那些行>    # TRUE，trust_eval 环境，一张卡
+python scripts/evaluation/posthoc.py report    # 不用卡：outputs_posthoc/report.json、report.md
+```
+
+- 变体：`delete` 只删；`gated` 删加标记；`gated-bg` 留下不切题但有依据的句子（敏感性检验）；`light` 不用 Qwen，按句子只用 DeBERTa。
+- 设置在 `posthoc`：哪些行做哪些变体、判哪些系统、基线。
+- `build` 不覆盖已有的变体（可能已经打过分），要重做加 `--force`。第 16 步标的回答和生成文件不一致时会停。
+- `report` 要 nltk（trust_eval 环境有），按题重算的 TRUST 和 trust_eval 对不上就不出表。
+
 ### v2 的 SFT 数据
 
 在原来的导出后面，加 `SFT_Cited_Text` 里 SFT 没见过的 QAMPARI 记录，目标的写法不变（第二阶段计划 11-02）。

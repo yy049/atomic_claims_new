@@ -31,8 +31,8 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (download_model, eval_overlap, gap_pilot, main_table, pick_ta_checkpoint, refusal_auroc,
-                                 select_checkpoint, trust_score)
+from scripts.evaluation import (download_model, eval_overlap, gap_pilot, main_table, pick_ta_checkpoint, posthoc,
+                                 refusal_auroc, select_checkpoint, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -4985,6 +4985,255 @@ class ExportTaReproTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("找不到评测集的题", text)
             self.assertFalse(os.path.exists(os.path.join(root, "out")))
+
+
+class PosthocTest(unittest.TestCase):
+    TEMPLATES = {"hedge_mark": "(uncertain)", "refusal": "I apologize, but I couldn't find an answer to your question in the search results.",
+                 "gap_sentence": "No answer was found in the search results for: {point}"}
+
+    @staticmethod
+    def claim(text, label, source, unstable=False):
+        return {"text": text, "label": label, "sources": [source], "fact": {"unstable": unstable}, "hits": [1] if label in ("1", "4") else []}
+
+    @staticmethod
+    def sentence(idx, text, citations=(1,), marked=False):
+        return {"idx": idx, "text": text, "citations": list(citations), "marked": marked, "status": "passed"}
+
+    def record(self, sentences, claims, form="prose", output="Original [1].", behaviour="answer"):
+        return {"sentences": sentences, "claims": claims, "form": form, "output": output, "behaviour": behaviour}
+
+    def test_a_sentence_goes_stays_or_is_written_again_by_its_claims(self):
+        record = self.record(
+            [self.sentence(0, "Fine."), self.sentence(1, "Unsupported."), self.sentence(2, "Background."),
+             self.sentence(3, "Half of it."), self.sentence(4, "Never labelled."), self.sentence(5, "Fine with background.")],
+            [self.claim("Fine.", "1", 0), self.claim("Unsupported.", "insufficient", 1), self.claim("Background.", "2", 2),
+             self.claim("Half.", "4", 3, unstable=True), self.claim("Other half.", "3", 3),
+             self.claim("Fine again.", "1", 5), self.claim("Around it.", "2", 5)])
+        kept, counts = posthoc.verify(record)
+        self.assertEqual([(s["text"], s["marked"]) for s in kept],
+                         [("Fine.", False), ("Half.", True), ("Fine with background.", False)])
+        self.assertEqual(dict(counts), {"deleted_unsupported": 1, "deleted_background": 1, "rewritten": 1, "unverified": 1})
+
+    def test_background_stays_in_the_sensitivity_variant_and_marks_only_where_asked(self):
+        record = self.record([self.sentence(0, "Fine."), self.sentence(1, "Background.")],
+                             [self.claim("Fine.", "4", 0, unstable=True), self.claim("Background.", "2", 1)])
+        self.assertEqual([s["text"] for s in posthoc.verify(record, background=True)[0]], ["Fine.", "Background."])
+        self.assertEqual([s["marked"] for s in posthoc.verify(record, marks=False)[0]], [False])
+
+    def test_a_list_item_with_an_unsupported_claim_goes_whole(self):
+        record = self.record([self.sentence(0, "Alpha"), self.sentence(1, "Beta", (2,))],
+                             [self.claim("Alpha was made here.", "1", 0), self.claim("Alpha was written here.", "insufficient", 0),
+                              self.claim("Beta was made here.", "1", 1)], form="list")
+        kept, counts = posthoc.verify(record)
+        self.assertEqual([s["text"] for s in kept], ["Beta"])
+        self.assertEqual(posthoc.render(kept, "list", "(uncertain)"), "Beta [2].")
+        self.assertEqual(counts["deleted_unsupported"], 1)
+
+    def test_no_on_topic_supported_claim_is_a_refusal_with_no_line_to_pick(self):
+        record = self.record([self.sentence(0, "Background.")], [self.claim("Background.", "2", 0)])
+        kept, _ = posthoc.verify(record)
+        self.assertIsNone(kept)
+        self.assertEqual(posthoc.verified_text(record, kept, collections.Counter(), self.TEMPLATES), self.TEMPLATES["refusal"])
+
+    def test_an_answer_left_alone_stays_as_generated_without_fixed_forms(self):
+        output = "Fine [1]. Also fine (uncertain) [2]. No answer was found in the search results for: Where?"
+        record = self.record([self.sentence(0, "Fine."), self.sentence(1, "Also fine.", (2,), marked=True)],
+                             [self.claim("Fine.", "1", 0), self.claim("Also fine.", "1", 1)], output=output)
+        kept, counts = posthoc.verify(record)
+        self.assertEqual(posthoc.verified_text(record, kept, counts, self.TEMPLATES), "Fine [1]. Also fine [2].")
+        kept[1]["marked"] = True
+        self.assertEqual(posthoc.verified_text(record, kept, counts, self.TEMPLATES), "Fine [1]. Also fine (uncertain) [2].")
+        kept[0]["marked"], kept[1]["marked"] = True, False      # the marks moved: written from the sentences
+        self.assertEqual(posthoc.verified_text(record, kept, counts, self.TEMPLATES), "Fine (uncertain) [1]. Also fine [2].")
+
+    def test_a_refusal_of_the_model_stays_its_own_words(self):
+        record = self.record([], [], output="I could not find that. No answer was found in the search results for: Where?", behaviour="refuse")
+        self.assertEqual(posthoc.verified_text(record, None, collections.Counter(), self.TEMPLATES), "I could not find that.")
+
+    def test_the_light_variant_splits_without_a_model(self):
+        form, found = posthoc.split_answer({"output": "Alpha [1], Beta (uncertain) [2][3].", "question": "Which?"}, "qampari", self.TEMPLATES)
+        self.assertEqual(form, "list")
+        self.assertEqual([(s["text"], s["citations"], s["hypothesis"]) for s in found],
+                         [("Alpha", [1], "Which? Alpha"), ("Beta", [2, 3], "Which? Beta")])
+        form, found = posthoc.split_answer({"output": "One thing (uncertain) [1]. Another [2].", "question": "Why?"}, "eli5", self.TEMPLATES)
+        self.assertEqual(form, "prose")
+        self.assertEqual([(s["text"], s["citations"]) for s in found], [("One thing.", [1]), ("Another.", [2])])
+
+    def test_the_light_variant_keeps_and_marks_by_its_lines(self):
+        entry = {"refused": False, "form": "prose", "sentences": [{"text": "Strong.", "citations": [1], "best": 0.9},
+                                                                  {"text": "Weak.", "citations": [2], "best": 0.6},
+                                                                  {"text": "Gone.", "citations": [3], "best": 0.2}]}
+        kept, counts = posthoc.light_kept(entry, {"support_line": 0.5, "clear_line": 0.7})
+        self.assertEqual([(s["text"], s["marked"]) for s in kept], [("Strong.", False), ("Weak.", True)])
+        self.assertEqual(counts["deleted_unsupported"], 1)
+        self.assertEqual(posthoc.light_text(entry, {"output": "x"}, kept, self.TEMPLATES), "Strong [1]. Weak (uncertain) [2].")
+        self.assertEqual(posthoc.light_text(entry, {"output": "x"}, None, self.TEMPLATES), self.TEMPLATES["refusal"])
+
+    def test_the_rule_of_goal_one(self):
+        def t(coverage, risk):
+            return {"coverage": {"span": coverage}, "risk": {"span": risk}}
+        self.assertEqual(posthoc.goal_one([t([1, 2], [-3, -1]), t([1, 2], [-3, -1])]), (True, "风险可靠地更低"))
+        self.assertEqual(posthoc.goal_one([t([1, 2], [-3, -1]), t([1, 2], [-1, 3])]), (True, "风险没有可靠差别"))
+        self.assertEqual(posthoc.goal_one([t([1, 2], [-3, -1]), t([-1, 2], [-3, -1])]), (False, "覆盖度没有可靠地更高"))
+        self.assertEqual(posthoc.goal_one([t([1, 2], [1, 3]), t([1, 2], [-3, -1])]), (False, "风险可靠地更高"))
+
+    def test_the_groups_read_both_measures_and_a_later_run_replaces_a_record(self):
+        def row(i, found, labels, dataset="asqa"):
+            return {"id": i, "dataset": dataset, "trust_score": {"found": found}, "claims": [{"label": label} for label in labels]}
+        with tempfile.TemporaryDirectory() as root:
+            for folder, rows in (("a", [row("part", [1, 0], ["1", "3"]), row("only_ts", [1, 0], ["1"]), row("none", [0, 0], ["3"]),
+                                        row("later", [1, 0], ["1"])]),
+                                 ("b", [row("later", [1, 0], ["1", "insufficient"])])):
+                os.makedirs(os.path.join(root, folder))
+                with open(os.path.join(root, folder, "labels.jsonl"), "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps(r) + "\n" for r in rows)
+            groups = posthoc.question_groups([os.path.join(root, "a"), os.path.join(root, "b")])
+        self.assertEqual(sorted(groups["partial"]["asqa"]), ["later", "part"])
+        self.assertEqual(groups["none"]["asqa"], ["none"])
+
+    def test_support_is_read_with_the_mark_out_and_no_citation_counts_against(self):
+        docs = [{"title": "A", "text": "One."}, {"title": "B", "text": "Two."}]
+        passage = main_table.format_document(docs[0])
+        true = main_table.TrueVerdicts([])
+        true.known = {trust_score.true_key(passage, "Good."): 1, trust_score.true_key(passage, "Doubtful."): 1,
+                      trust_score.true_key(passage, "Bad."): 0}
+        found = posthoc.sentence_support({"docs": docs}, ["Bad. [1]", "Doubtful (uncertain). [1]", "No citation.", "Unknown. [2]", "Good. [1]"],
+                                         true, "(uncertain)")
+        self.assertEqual(found["unmarked"], [1, 3])
+        self.assertEqual(found["all"], [2, 4])
+        self.assertEqual(found["unjudged"], 1)
+
+    def write_row(self, root, name, outputs):
+        """A row of generated answers."""
+        for dataset in main_table.DATASETS:
+            folder = os.path.join(root, "trust", name, "t0.5-s42")
+            os.makedirs(folder, exist_ok=True)
+            docs = [{"title": "Lake", "text": "Fact.", "answers_found": [1, 0]}]
+            items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Fact"], ["Other"]],
+                      "docs": docs, "output": output} for n, output in enumerate(outputs)]
+            with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
+                json.dump({"data": items, "config": {}}, f)
+
+    def test_build_writes_each_variant_and_keeps_what_was_scored(self):
+        cfg = load_config()
+        output = "Fine [1]. Unsupported [1]."
+        record = {"id": "trust_score/asqa/0", "output": output, "behaviour": "answer", "form": "prose",
+                  "sentences": [self.sentence(0, "Fine."), self.sentence(1, "Unsupported.")],
+                  "claims": [self.claim("Fine.", "1", 0), self.claim("Unsupported.", "insufficient", 1)]}
+        with tempfile.TemporaryDirectory() as root:
+            self.write_row(root, "trustalign", [output])
+            labels = os.path.join(root, "labels", "trustalign", "t0.5-s42")
+            os.makedirs(labels)
+            with open(os.path.join(labels, "outputs.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    f.write(json.dumps({**record, "id": f"trust_score/{dataset}/0"}) + "\n")
+            argv = ["build", "--trust", os.path.join(root, "trust"), "--labels", os.path.join(root, "labels"),
+                    "--out-dir", os.path.join(root, "out"), "--light-dir", os.path.join(root, "light"),
+                    "--set", "posthoc.rows={trustalign: [delete, gated]}"]
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(posthoc.main(argv), 0)
+            self.assertIn("要打分的行：trustalign+delete trustalign+gated", out.getvalue())
+            path = os.path.join(root, "out", "trustalign+gated", "t0.5-s42", "asqa.json")
+            with open(path, encoding="utf-8") as f:
+                item = json.load(f)["data"][0]
+            self.assertEqual((item["output"], item["output_generated"]), ("Fine [1].", output))
+            self.assertNotIn("prompt", item)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("scored")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(posthoc.main(argv), 0)
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "scored")             # not replaced without --force
+            self.assertIn("已存在", out.getvalue())
+
+    def test_build_refuses_labels_of_another_answer(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_row(root, "trustalign", ["Fine [1]."])
+            labels = os.path.join(root, "labels", "trustalign", "t0.5-s42")
+            os.makedirs(labels)
+            with open(os.path.join(labels, "outputs.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"id": "trust_score/asqa/0", "output": "Another answer.", "behaviour": "answer", "sentences": [], "claims": []}) + "\n")
+            argv = ["build", "--trust", os.path.join(root, "trust"), "--labels", os.path.join(root, "labels"),
+                    "--out-dir", os.path.join(root, "out"), "--set", "posthoc.rows={trustalign: [delete]}"]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(posthoc.main(argv), 1)
+            self.assertIn("不一样", err.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(root, "out", "trustalign+delete")))
+
+    def test_the_light_command_scores_each_sentence_and_resumes(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_row(root, "trustalign", ["Fact [1]. Nothing like it [1].", self.TEMPLATES["refusal"]])
+            argv = ["light", "--mock", "--trust", os.path.join(root, "trust"), "--light-dir", os.path.join(root, "light"),
+                    "--set", "posthoc.light_rows=[trustalign]"]
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(posthoc.main(argv), 0)
+            with open(os.path.join(root, "light", "trustalign", "t0.5-s42", "eli5.jsonl"), encoding="utf-8") as f:
+                entries = [json.loads(line) for line in f]
+            self.assertEqual([e["refused"] for e in entries], [False, True])
+            self.assertEqual([s["best"] for s in entries[0]["sentences"]], [0.95, 0.05])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(posthoc.main(argv), 0)
+            self.assertNotIn("eli5：", out.getvalue())           # files there are not done again
+
+    def test_the_report_judges_a_system_against_the_baseline(self):
+        split = lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s]
+
+        class Asked:                            # TRUE as scoring would have kept it: "Paris" is what the documents say
+            def __init__(self):
+                self.kept, self.missing = {}, 0
+
+            def __call__(self, passage, claim):
+                value = int("Paris" in claim)
+                self.kept[trust_score.true_key(passage, claim)] = value
+                return value
+
+            def get(self, passage, claim):
+                return self(passage, claim)
+
+        with tempfile.TemporaryDirectory() as root:
+            trust, labels = os.path.join(root, "trust"), os.path.join(root, "eval")
+            os.makedirs(labels)
+            docs = [{"title": "Lake", "text": "Paris is here.", "answers_found": [1, 0]}]
+            size, asked = 12, Asked()
+            refusal = posthoc.refusal_reader(load_config())
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(size):
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset,
+                                            "trust_score": {"found": [1, 0]}, "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+            rows = {"trustalign": "Lyon is there [1]", "dpo-evidence": "Paris is here [1]", "dpo-evidence-seed43": "Paris is here [1]"}
+            for name, first in rows.items():
+                folder = os.path.join(trust, name, "t0.5-s42")
+                os.makedirs(folder)
+                for dataset in main_table.DATASETS:
+                    items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Paris"], ["Lyon"]], "docs": docs,
+                              "output": (first if n % 2 == 0 else "Paris is here [1]") + "."} for n in range(size)]
+                    with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
+                        json.dump({"data": items, "config": {}}, f)
+                    parts = [main_table.question_parts(item, dataset, asked, split, refusal) for item in items]
+                    for item in items:
+                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split), asked, "(uncertain)")
+                    score = main_table.trust_scores(main_table.trust_columns(parts, {p["id"]: i for i, p in enumerate(parts)}))
+                    kind = trust_score.CORRECTNESS[trust_score.KIND.get(dataset, "cm")]
+                    result = {"trust_score": score["TRUST"], "macro_f1": 0, "answered_citation_f1": 0, "answered_ratio": 0, "refuse_f1": 0,
+                              "answerable_f1": 0, "answered_citation_rec": 0, "answered_citation_prec": 0, **{key: 0 for key in kind}}
+                    with open(os.path.join(folder, f"{dataset}.result.json"), "w", encoding="utf-8") as f:
+                        json.dump(result, f)
+            cache = os.path.join(trust, "true_cache", "t5")
+            os.makedirs(cache)
+            with open(os.path.join(cache, "a.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in asked.kept.items())
+            out = os.path.join(root, "out")
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = posthoc.main(["report", "--trust", trust, "--eval-labels", labels, "--out-dir", out, "--resamples", "50"], split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            self.assertEqual(found["questions"]["asqa"], size)
+            verdict = found["scopes"]["长答案三集"]["verdicts"]["evidence DPO 原样"]
+            self.assertEqual((verdict["passed"], verdict["why"]), (True, "风险可靠地更低"))
+            self.assertEqual(found["scopes"]["长答案三集"]["figures"]["trustalign"]["risk"], 50.0)
+            self.assertEqual(found["scopes"]["长答案三集"]["figures"]["dpo-evidence"]["risk"], 0.0)
 
 
 class GapPilotTest(unittest.TestCase):

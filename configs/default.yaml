@@ -143,6 +143,34 @@ gap_pilot:                        # 缺口的小试点（scripts/evaluation/gap_
   false_gap_line: 0.20            # 过线：对得上子问题的缺口句里，说错的不超过这么多
   resamples: 1000                 # 区间：按题重抽样的次数
 
+posthoc:                          # 完整系统（scripts/evaluation/posthoc.py；计划 11-02）：生成之后删句、加标记、整题拒答
+  run: t0.5-s42                   # 第 16 步只标了这个生成 seed
+  rows:                           # 第 15 步的行 -> 要做的变体，写到 <行>+<变体>/
+    dpo-evidence: [delete, gated, gated-bg, light]
+    dpo-evidence-seed43: [delete, gated, gated-bg, light]
+    evidence: [gated]
+    evidence-seed43: [gated]
+    align: [gated]
+    align-seed43: [gated]
+    trustalign: [delete, gated, light]
+  light_rows: [dpo-evidence, dpo-evidence-seed43, trustalign]   # 轻量版要先跑 DeBERTa 的行
+  light:
+    support_line: 0.5             # DeBERTa 到这个分才算支持（和离线核算一样，没有调）
+    clear_line: 0.7               # 低于它加标记：方法里支持不明确的区间是 [0.3, 0.7]
+  baseline: trustalign            # 目标一的"给定风险"：TA 公开模型原样，同一批题
+  reference: trustalign+gated     # 同样接闸门的 TA：分清贡献在生成模型还是核验
+  systems:                        # 目标一判的系统：每个系统的各次训练，都要过
+    evidence DPO 加闸门: [dpo-evidence+gated, dpo-evidence-seed43+gated]
+    evidence DPO 原样: [dpo-evidence, dpo-evidence-seed43]
+    evidence DPO 只删: [dpo-evidence+delete, dpo-evidence-seed43+delete]
+    evidence DPO 留不切题的句子: [dpo-evidence+gated-bg, dpo-evidence-seed43+gated-bg]
+    evidence DPO 轻量版: [dpo-evidence+light, dpo-evidence-seed43+light]
+    evidence SFT 加闸门: [evidence+gated, evidence-seed43+gated]
+    align 加闸门: [align+gated, align-seed43+gated]
+  also: [ta-repro-b192, evidence, evidence-seed43, align, align-seed43]   # 只进表，不判：原样的行（对比行跑完加在这里）
+  resamples: 1000
+  seed: 0
+
 dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo/dpo_pairs.py export）
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）
   answer_tail: "<|eot_id|>"       # 结尾：起点检查点的分词器 eos 是它时，trl 不再另加 eos（训练前核对）
