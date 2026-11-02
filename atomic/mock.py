@@ -77,6 +77,15 @@ def _respond(name, messages):
         return {"has_information": False}
     if name == "qampari_judge":
         return {"correct": True}
+    if name == "checklist":         # the question itself, and the same question narrowed
+        question = _line(user, "Question: ").strip(" ?")
+        return {"points": [f"{question}?", f"{question} in detail?"]}
+    if name == "point_answer":      # takes the sub-question's words for its answer
+        return {"found": True, "answer": _line(user, "Sub-question: ").strip(" ?") + "."}
+    if name == "closed_book":
+        return {"answer": _line(user, "Question: ").strip(" ?") + "."}
+    if name == "claim_aspect":
+        return {"question": _line(user, "Statement: ").strip(" .") + "?"}
     if name == "same_question":     # the same content words: same; one inside the other: overlap
         first, second = content_tokens(_line(user, "Question 1: ")), content_tokens(_line(user, "Question 2: "))
         verdict = ("same" if first == second else "overlap" if first and second and (first <= second or second <= first)

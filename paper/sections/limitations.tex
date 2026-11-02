@@ -14,6 +14,6 @@
 \item \textbf{Contradiction.} The contradicted label is unreliable; it is not written into targets, so training does not depend on it.
 \item \textbf{Small human samples.} Each cell has 10--30 items, so intervals are wide. Humans judge a lenient notion of answerability.
 \item \textbf{Label noise in DPO.} About a fifth of the preference pairs read by hand are not clearly worse.
-\item \textbf{Comparison with the released model is not controlled.} Its data and training differ, and \todo{what b192 shows}.
+\item \textbf{Comparison with the released model is not controlled.} Its data and training differ, and two reproductions from public materials do not reach it.
 \item \textbf{Scope.} English factual questions, five given documents, one to two sentences of output. We neither retrieve nor judge real-world truth. The offline pipeline needs a 32B model and two NLI models.
 \end{itemize}

@@ -25,15 +25,15 @@
 \input{tables/rq3}
 
 \todo{E7: aspect-level answerability is closer to humans than Trust-Score's on all four sets. E8: audit of the training data's refusals.}
-\todo{E12: on QAMPARI the model separates answerable from unanswerable as well as the released model does, and the difference is its threshold (AUROC rerun pending).}
+\todo{E12: our targets separate answerable from unanswerable better than the control on three of the four sets. On QAMPARI the model is close to the released one (0.03 lower after SFT, reliably; 0.02 lower after DPO, intervals just include 0), and the larger difference is its threshold.}
 \todo{E10: partial answers are rare (about 1\% of outputs) and only descriptive: direction consistent, small sample, interval includes 0.}
-\todo{E16: the controlled counterfactual set, if the comparison plan keeps it. It is the only way to test RQ3 properly, since only 9\% of evaluation questions have more than one aspect.}
+\todo{E16: the controlled counterfactual set, after v2. It is the only way to test RQ3 properly, since only 9\% of evaluation questions have more than one aspect.}
 
 \subsection{Why train: post-hoc and prompted baselines}
 \label{sec:posthoc}
-\todo{E16: comparison plan pending. The argument to test: one 8B model reaches what share of the post-hoc pipeline's result, at what fraction of its inference cost? The post-hoc pipeline may win on RQ2 and RQ3; report it as it comes out.}
+\todo{E16: not run yet. The argument to test: one 8B model reaches what share of the post-hoc pipeline's result, at what fraction of its inference cost? The post-hoc pipeline may win on RQ2 and RQ3; report it as it comes out.}
 
 \subsection{Comparison with Trust-Align}
 \label{sec:ta}
-\todo{E13, branch B1. Pass: \taRepro{} is Trust-Align's method under the same conditions; the first reproduction goes to Appendix~\ref{app:repro}, to show sensitivity to batch size and update count. Fail: three layers, each stated as such: method (\ours{} vs \sysControl{}), recipe under equal conditions (\taRepro{}), released model as a reference, with the evidence that public materials do not reproduce it.}
-\todo{Say plainly where the released model is ahead (E1, E13). We do not claim to beat it overall.}
+\todo{E13, branch B1 settled: \taRepro{} at the released model's batch size and step misses the lines set in advance. Write three layers, each stated as such: method (\ours{} vs \sysControl{}), recipe under equal conditions (\taRepro{}), released model as a reference, with the evidence that public materials do not reproduce it. The first reproduction goes to Appendix~\ref{app:repro}, to show sensitivity to batch size and update count.}
+\todo{Say plainly where the released model is ahead (E1, E13): most of the gap in the mean is QAMPARI. We do not claim to beat it overall.}

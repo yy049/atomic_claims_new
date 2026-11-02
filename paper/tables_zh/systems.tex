@@ -12,9 +12,9 @@
 \sysShuffled{} & 标记在数据集和划分内随机移动（消融） \\
 +DPO & 每一组接着用模型自己采样的偏好对训练 \\
 \taPublic{} & 公开的 Trust-Align 模型（参照，非受控） \\
-\taRepro{} & Trust-Align 公开的配方，在我们的环境里跑 \\
+\taRepro{} & Trust-Align 公开的配方，用公开模型的批大小和步数，在我们的环境里跑 \\
 \addlinespace
-\todo{行} & \todo{等对比方案：提示基线、事后加工、其他（E16）} \\
+\todo{行} & \todo{E16，还没跑：提示基线（Llama-3-8B、Qwen2.5-32B）；事后加工（删加标、只删）；Sufficient Context；LoGU（只比 RQ2）} \\
 \bottomrule
 \end{tabular}
 \caption{对比的系统。\ours{}、\sysControl{}、\sysPlain{} 各训练两次。}

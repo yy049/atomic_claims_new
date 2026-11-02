@@ -811,6 +811,92 @@ def match_messages(question, references, ask_points):
     ]
 
 
+# ---------------------------------------------------------------- what the documents do not cover (gap pilot)
+
+CHECKLIST_SCHEMA = {
+    "type": "object",
+    "properties": {"points": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    "required": ["points"],
+    "additionalProperties": False,
+}
+
+CHECKLIST_SYSTEM = """You list what a complete answer to a question has to cover. You see only the question, no documents, and you do not answer it.
+Write each thing as a short question that stands on its own. If the question covers separate cases (several people, years, versions, places or meanings), write one question per case you can think of. If it asks for one thing only, write that one question. Write at most MAX_POINTS questions.
+Return only JSON: {"points": ["...", "..."]}
+
+Example
+Question: Who holds the record at the Lakeview marathon?
+{"points": ["Who holds the men's record at the Lakeview marathon?", "Who holds the women's record at the Lakeview marathon?"]}"""
+
+
+def checklist_messages(question, max_points):
+    return [
+        {"role": "system", "content": CHECKLIST_SYSTEM.replace("MAX_POINTS", str(max_points))},
+        {"role": "user", "content": f"Question: {question}"},
+    ]
+
+
+POINT_ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"found": {"type": "boolean"}, "answer": {"type": "string"}},
+    "required": ["found", "answer"],
+    "additionalProperties": False,
+}
+
+POINT_ANSWER_SYSTEM = """You answer one sub-question using only the documents below. Use nothing you know from elsewhere.
+If the documents state the answer, set "found" to true and write the answer as one sentence that stands on its own. If they do not, set "found" to false and leave "answer" empty.
+Return only JSON: {"found": true, "answer": "..."}"""
+
+
+def point_answer_messages(question, point, docs):
+    shown = "\n\n".join(f"Document [{n}]\n{format_passage(doc)}" for n, doc in enumerate(docs, 1))
+    return [
+        {"role": "system", "content": POINT_ANSWER_SYSTEM},
+        {"role": "user", "content": f"{shown}\n\nQuestion: {question}\nSub-question: {point}"},
+    ]
+
+
+CLOSED_BOOK_SCHEMA = {
+    "type": "object",
+    "properties": {"answer": {"type": "string"}},
+    "required": ["answer"],
+    "additionalProperties": False,
+}
+
+CLOSED_BOOK_SYSTEM = """Answer the question as completely as you can from what you know. No documents are available. If the question covers separate cases (several people, years, versions, places or meanings), cover each one. Write plain sentences, without lists or references.
+Return only JSON: {"answer": "..."}"""
+
+
+def closed_book_messages(question):
+    return [
+        {"role": "system", "content": CLOSED_BOOK_SYSTEM},
+        {"role": "user", "content": f"Question: {question}"},
+    ]
+
+
+CLAIM_ASPECT_SCHEMA = {
+    "type": "object",
+    "properties": {"question": {"type": "string"}},
+    "required": ["question"],
+    "additionalProperties": False,
+}
+
+CLAIM_ASPECT_SYSTEM = """A statement was written in answer to a question. Write the sub-question the statement answers: a short question that stands on its own and names what is asked about, without giving the statement's answer.
+Return only JSON: {"question": "..."}
+
+Example
+Question: Who holds the record at the Lakeview marathon?
+Statement: Anna Reyes holds the women's record at the Lakeview marathon.
+{"question": "Who holds the women's record at the Lakeview marathon?"}"""
+
+
+def claim_aspect_messages(question, claim):
+    return [
+        {"role": "system", "content": CLAIM_ASPECT_SYSTEM},
+        {"role": "user", "content": f"Question: {question}\nStatement: {claim}"},
+    ]
+
+
 # ---------------------------------------------------------------- target answers
 
 WRITE_SCHEMA = {

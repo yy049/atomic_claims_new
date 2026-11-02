@@ -31,10 +31,10 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (download_model, eval_overlap, main_table, pick_ta_checkpoint, refusal_auroc,
+from scripts.evaluation import (download_model, eval_overlap, gap_pilot, main_table, pick_ta_checkpoint, refusal_auroc,
                                  select_checkpoint, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
-from scripts.train import check_dpo_data, export_ta_repro, export_training, ta_lineage
+from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -3706,6 +3706,24 @@ class ExportTrainingTest(unittest.TestCase):
         with open(os.path.join(root, "train", rule, fmt, f"{split}.jsonl"), encoding="utf-8") as f:
             return {row["id"]: row for row in map(json.loads, f)}
 
+    def test_list_answers_keep_only_their_certain_items_in_the_ablation(self):
+        def target(form, hedged):
+            return {"form": form, "behaviour": "answer", "ask_points": ["q"], "unanswered": [],
+                    "sentences": [{"text": f"Item {n}", "citations": [n + 1], "hedged": mark}
+                                  for n, mark in enumerate(hedged)]}
+        templates = {"refusal": self.REFUSAL, "hedge_mark": "(uncertain)", "gap_sentence": "None for: {point}"}
+        some = export_training.keep_certain_items(target("list", [False, True, False]))
+        self.assertEqual((targets.render(some, templates), some["behaviour"]), ("Item 0 [1], Item 2 [3].", "answer"))
+        none = export_training.keep_certain_items(target("list", [True, True]))
+        self.assertEqual((targets.render(none, templates), none["behaviour"]), (self.REFUSAL, "refuse"))
+        prose = export_training.keep_certain_items(target("prose", [False, True]))
+        self.assertEqual(targets.render(prose, templates), "Item 0 [1]. Item 1 (uncertain) [2].")
+        with tempfile.TemporaryDirectory() as root:             # the rule reaches it; these answers are prose
+            self.write(root)
+            code, text = self.run_script(root, "--rules", "evidence", "evidence-listcertain")
+            self.assertEqual(code, 0, text)
+            self.assertEqual(self.read(root, "evidence-listcertain", "sft", "train"), self.read(root, "evidence", "sft", "train"))
+
     def test_every_rule_gets_the_same_records_prompts_negatives_and_split(self):
         with tempfile.TemporaryDirectory() as root:
             self.write(root)
@@ -4800,6 +4818,98 @@ class CheckDpoDataTest(unittest.TestCase):
         self.assertNotIn("batch", first)                     # the first reproduction keeps Trust-Align's 64
 
 
+class ExportV2Test(unittest.TestCase):
+    TARGETS = {"mark_answer_flips": False, "hedge_mark": "(uncertain)"}
+
+    @staticmethod
+    def row(record_id, dataset, question, behaviour="answer"):
+        return {"messages": [{"role": "user", "content": question}, {"role": "assistant", "content": "x [1]."}],
+                "id": record_id, "dataset": dataset, "question": question, "dataset_refuses": behaviour == "refuse",
+                "behaviour": behaviour}
+
+    def write(self, root, targets=None):
+        def export(folder, stats, **splits):
+            os.makedirs(os.path.join(root, folder, "sft"))
+            for split, rows in splits.items():
+                with open(os.path.join(root, folder, "sft", f"{split}.jsonl"), "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps(row) + "\n" for row in rows)
+            with open(os.path.join(root, folder, "export_stats.json"), "w", encoding="utf-8") as f:
+                json.dump(stats, f)
+        export("train/evidence", {"run": "r", "test_fraction": 0.3, "targets": self.TARGETS},
+               train=[self.row("align/train/0", "qampari", "Old list?"), self.row("align/train/1", "asqa", "Old prose?")],
+               test=[self.row("align/train/2", "qampari", "Old held out?")])
+        export("extra/evidence", {"run": "s", "test_fraction": 0, "targets": targets or self.TARGETS},
+               train=[self.row("sft/train/0", "qampari", "New list one?", "refuse"),
+                      self.row("sft/train/1", "qampari", "New list two?"),
+                      self.row("sft/train/2", "asqa", "New prose?", "refuse"),      # not a dataset v2 adds
+                      self.row("sft/train/3", "qampari", "OLD list ?"),             # in the base export
+                      self.row("sft/train/4", "qampari", "An evaluation question?"),
+                      self.row("sft/train/5", "qampari", "Same as evaluation?"),
+                      self.row("sft/train/6", "qampari", "Overlaps evaluation?"),
+                      self.row("sft/train/7", "qampari", "Merely close?")],
+               test=[])
+        with open(os.path.join(root, "judgments.jsonl"), "w", encoding="utf-8") as f:
+            for question, verdict in (("same as evaluation", "same"), ("overlaps evaluation", "overlap"),
+                                      ("merely close", "different")):
+                f.write(json.dumps({"pair": f"trust_score/asqa/0|{question}", "verdict": verdict}) + "\n")
+        os.makedirs(os.path.join(root, "eval"))
+        with open(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"), "w") as f:
+            json.dump([{"question": "An evaluation question?", "answers": [["a"]], "docs": []}], f)
+
+    def run_main(self, root, *extra):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = export_v2.main(["evidence", "--train-root", os.path.join(root, "train"),
+                                   "--extra-root", os.path.join(root, "extra"),
+                                   "--overlap", os.path.join(root, "judgments.jsonl"), "--jsonl-only",
+                                   "--set", f"paths.evidence.trust_score={root}/eval", *extra])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_only_new_questions_of_the_named_datasets_are_added(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            code, text = self.run_main(root)
+            self.assertEqual(code, 0, text)
+            def rows(split):
+                with open(os.path.join(root, "train", "evidence-v2", "sft", f"{split}.jsonl"), encoding="utf-8") as f:
+                    return [row["id"] for row in map(json.loads, f)]
+            kept = ["sft/train/0", "sft/train/1", "sft/train/7"]
+            held_out = [record for record, question in zip(kept, ("New list one?", "New list two?", "Merely close?"))
+                        if export_training.is_test(question, 0.3)]
+            self.assertEqual(rows("train"), ["align/train/0", "align/train/1"] + [r for r in kept if r not in held_out])
+            self.assertEqual(rows("test"), ["align/train/2"] + held_out)
+            with open(os.path.join(root, "train", "evidence-v2", "export_stats.json"), encoding="utf-8") as f:
+                stats = json.load(f)
+            self.assertEqual(stats["left_out"], {"in_base": ["sft/train/3"], "evaluation": ["sft/train/4"],
+                                                 "overlap": ["sft/train/5", "sft/train/6"]})
+            # what train_sft.sh checks, and what training needs to find
+            self.assertEqual(stats["targets"], self.TARGETS)
+            self.assertEqual(stats["rule"], "evidence-v2")
+            self.assertEqual(len(stats["inputs"]), 5)
+            self.assertIn("没加的：已在原来的导出里 1 条，评测题 1 条，和评测题重合 2 条", text)
+            code, text = self.run_main(root)                    # an export once trained on is not replaced
+            self.assertEqual(code, 1)
+            self.assertIn("--force", text)
+            self.assertEqual(self.run_main(root, "--force")[0], 0)
+            self.assertFalse(os.path.exists(os.path.join(root, "train", "evidence-v2.tmp")))
+
+    def test_exports_with_different_target_settings_are_not_merged(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root, targets={"mark_answer_flips": True, "hedge_mark": "(uncertain)"})
+            code, text = self.run_main(root)
+            self.assertEqual(code, 1)
+            self.assertIn("目标配置不同", text)
+            self.assertFalse(os.path.exists(os.path.join(root, "train", "evidence-v2")))
+
+    def test_without_the_evaluation_sets_nothing_is_written(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(root)
+            os.remove(os.path.join(root, "eval", "asqa_eval_top100_calibrated.json"))
+            code, text = self.run_main(root)
+            self.assertEqual(code, 1)
+            self.assertIn("没法去掉评测题", text)
+            self.assertFalse(os.path.exists(os.path.join(root, "train", "evidence-v2")))
+
+
 class ExportTaReproTest(unittest.TestCase):
     DOCS = [("Plymouth Colony", "The Mayflower anchored at Provincetown Harbor on November 11, 1620.")]
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
@@ -4875,6 +4985,120 @@ class ExportTaReproTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("找不到评测集的题", text)
             self.assertFalse(os.path.exists(os.path.join(root, "out")))
+
+
+class GapPilotTest(unittest.TestCase):
+    CFG = {"recall_line": 0.3, "false_gap_line": 0.2}
+
+    @staticmethod
+    def record(record_id, question, in_docs, dataset="asqa"):
+        points = [f"{question} part {n}?" for n in range(len(in_docs or [1, 1]))]
+        return {"id": record_id, "dataset": dataset, "question": question, "ask_points": [question], "claims": [],
+                "docs": [{"idx": 1, "title": "Lakeview", "text": f"{question} part 0 is told here."}],
+                "reference": {"points": points, "in_docs": in_docs, "matches": [1] + [0] * (len(points) - 1)}}
+
+    def write_labels(self, root):
+        rows = [self.record("align/train/1", "Who won the cup", [True, False]),
+                self.record("align/train/2", "who won the cup?", [False, False]),   # the same question again
+                self.record("align/train/3", "Where is the lake", [True, False]),
+                self.record("align/train/4", "Why is it blue", None),               # no flags for its documents
+                self.record("align/train/5", "When was it", [True]),                # one sub-question: nothing to miss
+                self.record("align/train/6", "How does it work", [True, False], dataset="eli5")]
+        with open(os.path.join(root, "labels.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(row) + "\n" for row in rows)
+
+    def run_main(self, root, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = gap_pilot.main([argv[0], "--labels", root, "--out-dir", os.path.join(root, "out"), *argv[1:]])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_the_draw_takes_one_record_per_asqa_question_with_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_labels(root)
+            code, text = self.run_main(root, "draw")
+            self.assertEqual(code, 0, text)
+            with open(os.path.join(root, "out", "draw.jsonl"), encoding="utf-8") as f:
+                drawn = [json.loads(line) for line in f]
+            self.assertEqual(sorted(r["id"] for r in drawn), ["align/train/1", "align/train/3"])
+            self.assertIn("抽了 2 题", text)
+            self.assertIn("部分证据 2 题", text)
+            self.assertEqual(gap_pilot.main(["report", "--out-dir", os.path.join(root, "nothing")]), 1)
+
+    def test_both_methods_run_and_a_rerun_only_does_what_is_left(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write_labels(root)
+            self.run_main(root, "draw")
+            code, text = self.run_main(root, "run", "--mock", "--limit", "1", "--set", "gap_pilot.samples=2")
+            self.assertEqual(code, 0, text)
+            self.assertIn("完成 1 题，出错 0 题", text)
+            code, text = self.run_main(root, "run", "--mock", "--set", "gap_pilot.samples=2")
+            self.assertEqual(code, 0, text)
+            self.assertIn("完成 1 题，出错 0 题", text)
+            with open(os.path.join(root, "out", "results.jsonl"), encoding="utf-8") as f:
+                results = [json.loads(line) for line in f]
+            self.assertEqual(len(results), 2)
+            for result in results:
+                self.assertEqual(len(result["list_check"]["points"]), 2)
+                self.assertEqual(result["hypothesis"]["samples_answered"], 2)
+                self.assertEqual(sorted(result["hypothesis"]["by_samples"]), ["1", "2", "4"])
+                self.assertEqual(len(result["list_check"]["gap_matches"]), len(result["references"]))
+            # the closed-book answer is the question and the documents repeat it, so nothing is silent
+            code, text = self.run_main(root, "report", "--set", "gap_pilot.resamples=20")
+            self.assertEqual(code, 0, text)
+            self.assertIn("判定：", text)
+            with open(os.path.join(root, "out", "report.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["questions"], 2)
+
+    def test_different_seeds_reach_the_server(self):
+        client = LLMClient(load_config()["llm"], {})
+        try:
+            self.assertEqual(client._payload([], {}, "x", None, 1.0)["seed"], client.cfg["seed"])
+            self.assertEqual(client._payload([], {}, "x", None, 1.0, 7)["seed"], 7)
+        finally:
+            client.close()
+
+    def test_a_gap_is_false_only_when_all_it_matches_is_in_the_documents(self):
+        named = {"listed": ["a", "b", "c"], "gaps": ["a", "b", "c", "d"], "listed_matches": [1, 2, 3, 0],
+                 "gap_matches": [1, 1, 2, 0]}
+        counts = gap_pilot.question_counts([True, False, True, False], named)
+        # a matches one present and one missing: said rightly; b matches only a present one: false; c, d match nothing
+        self.assertEqual((counts["missing"], counts["found_missing"]), (2, 1))
+        self.assertEqual((counts["gaps"], counts["gaps_matched"], counts["gaps_false"]), (4, 2, 1))
+        self.assertEqual((counts["listed_all"], counts["listed_missing"], counts["listed_false"]), (3, 1, 2))
+        found = gap_pilot.figures([counts])
+        self.assertEqual((found["recall"], found["false_gap"], found["unmatched"]), (0.5, 0.5, 0.5))
+
+    def test_the_verdict_follows_the_rule_written_down_before_the_results(self):
+        good, better, bad = {"recall": 0.4, "false_gap": 0.1}, {"recall": 0.6, "false_gap": 0.1}, {"recall": 0.1, "false_gap": 0.1}
+        none = {"recall": None, "false_gap": None}
+        wide = {"recall": [-0.1, 0.1], "false_gap": [-0.1, 0.1]}
+        self.assertEqual(gap_pilot.verdict(bad, none, wide, [1, 1], self.CFG)[0], None)
+        self.assertEqual(gap_pilot.verdict(bad, good, wide, [1, 1], self.CFG)[0], "hypothesis")
+        self.assertEqual(gap_pilot.verdict({"recall": 0.5, "false_gap": 0.3}, good, wide, [1, 1], self.CFG)[0], "hypothesis")
+        self.assertEqual(gap_pilot.verdict(better, good, {**wide, "recall": [0.1, 0.3]}, [9, 1], self.CFG)[0], "list_check")
+        self.assertEqual(gap_pilot.verdict(good, better, {**wide, "recall": [-0.3, -0.1]}, [1, 9], self.CFG)[0], "hypothesis")
+        self.assertEqual(gap_pilot.verdict(good, good, {**wide, "false_gap": [0.01, 0.2]}, [1, 9], self.CFG)[0], "hypothesis")
+        self.assertEqual(gap_pilot.verdict(good, better, wide, [1, 9], self.CFG)[0], "list_check")   # fewer calls
+
+    def test_a_sub_question_is_a_gap_only_when_the_documents_are_silent_on_all_its_claims(self):
+        def claim(aspect, label, *origins):
+            return {"aspect": aspect, "label": label, "origins": list(origins), "text": f"{aspect} {label}"}
+        groups = gap_pilot.group_aspects([claim("Who won?", "insufficient", 0), claim("who won", "1", 1, 2),
+                                          claim("When?", "insufficient", 0, 1), claim("when?", "insufficient", 1, 3),
+                                          claim("Where?", "3", 0), claim("How?", "2", 0)])
+        by_name = {group["aspect"]: group for group in groups}
+        self.assertEqual({name: group["gap"] for name, group in by_name.items()},
+                         {"Who won?": False, "When?": True, "Where?": False, "How?": False})
+        self.assertEqual(by_name["When?"]["origins"], [0, 1, 3])                    # how many samples wrote it
+        self.assertEqual(len(by_name["Who won?"]["claims"]), 2)
+
+    def test_claims_written_alike_become_one_and_the_fuller_stays(self):
+        async def entails(premise, hypothesis):
+            return set(hypothesis.split()) <= set(premise.split())
+        claims = [("Ana won the cup", 0), ("Ana won the cup in 1990", 1), ("Ana won the cup", 1), ("Ben lost the final", 2)]
+        kept = asyncio.run(gap_pilot.cluster(claims, entails, 0.5))
+        self.assertEqual([(c["text"], c["origins"]) for c in kept],
+                         [("Ana won the cup in 1990", [0, 1]), ("Ben lost the final", [2])])
 
 
 class EvalOverlapTest(unittest.TestCase):

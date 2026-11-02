@@ -52,15 +52,16 @@ class LLMClient:
     def close(self):
         self._pool.shutdown(wait=False, cancel_futures=True)
 
-    def _payload(self, messages, schema, name, max_tokens, temperature):
+    def _payload(self, messages, schema, name, max_tokens, temperature, seed=None):
         payload = {
             "model": self.cfg["model"],
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens or self.cfg["max_tokens"],
         }
-        if self.cfg.get("seed") is not None:
-            payload["seed"] = self.cfg["seed"]
+        seed = self.cfg.get("seed") if seed is None else seed
+        if seed is not None:
+            payload["seed"] = seed
         mode = self.cfg.get("structured_mode", "json_schema")
         if mode == "json_schema":
             payload["response_format"] = {
@@ -105,13 +106,13 @@ class LLMClient:
                                ("llm_completion_tokens", usage.get("completion_tokens") or 0)):
                 self.stats[f"{key}.{name}"] = self.stats.get(f"{key}.{name}", 0) + value
 
-    def _chat_json(self, messages, schema, name, max_tokens, temperature):
+    def _chat_json(self, messages, schema, name, max_tokens, temperature, seed=None):
         error = None
         for attempt in range(self.cfg["parse_retries"] + 1):
             if attempt:  # a deterministic retry would fail the same way
                 temperature = max(temperature, self.cfg["retry_temperature"])
             started = time.monotonic()
-            data = self._post(self._payload(messages, schema, name, max_tokens, temperature))
+            data = self._post(self._payload(messages, schema, name, max_tokens, temperature, seed))
             self._record(name, time.monotonic() - started, data.get("usage") or {})
             choice = data["choices"][0]
             if choice.get("finish_reason") == "length":
@@ -127,12 +128,13 @@ class LLMClient:
             error = "JSON output is not an object"
         raise LLMError(error)
 
-    async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
-        """One chat completion constrained to `schema`; returns the parsed object."""
+    async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None, seed=None):
+        """One chat completion constrained to `schema`; returns the parsed object. `seed`
+        replaces llm.seed, for drawing several different answers to the same prompt."""
         if temperature is None:
             temperature = self.cfg["temperature"]
         self.stats[f"llm_calls.{name}"] = self.stats.get(f"llm_calls.{name}", 0) + 1
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            self._pool, self._chat_json, messages, schema, name, max_tokens, temperature
+            self._pool, self._chat_json, messages, schema, name, max_tokens, temperature, seed
         )

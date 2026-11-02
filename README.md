@@ -428,6 +428,7 @@ python scripts/train/export_training.py outputs_label_full --out-dir outputs_tra
 | `align` | 数据集原来的正例：对照组 |
 | `evidence-plain` | 消融：`evidence` 的目标回答去掉"不确定"标记和缺答句，只剩回答 / 拒答两档 |
 | `evidence-shuffled` | 消融：`evidence` 的目标回答，标记随机挪到同一数据集、同一划分的别的作答句上，总数不变（`export.shuffle_seed`） |
+| `evidence-listcertain` | 消融：`evidence` 的目标回答，列表题只留不带标记的项，一项不剩就拒答（第二阶段计划 11-02） |
 
 - `<版本>/sft/{train,test}`：`messages` = 用户消息（提示词，去掉数据集里已经套上的对话模板，
   与 SFT_Cited_Text 一致）+ 助手消息（正例）。
@@ -447,7 +448,7 @@ python scripts/train/export_training.py outputs_label_full --out-dir outputs_tra
   只导出其中几个版本。
 - `targets.mark_answer_flips: false` 时，`targets.jsonl` 里还有没记下 `support_clear` 的事实就不导出，
   提示先跑 `--targets --render`；`export_stats.json` 记下导出时的这个开关。
-- 两个消融不在默认的 `export.rules` 里，要单独导出（`--rules evidence-plain evidence-shuffled`）。
+- 三个消融不在默认的 `export.rules` 里，要单独导出（`--rules evidence-plain evidence-shuffled evidence-listcertain`）。
   消融只有在 evidence 训练用的就是同一批目标回答时才成立：`<out-dir>/evidence` 下有以前的导出时，
   先核对 evidence 现在的正例和它逐条相同，有不同就什么都不写；没有以前的导出时提示没法核对。
   `export_stats.json` 里 `uncertain_marks` 是标记的总数，shuffled 和 evidence 应该相同。
@@ -975,6 +976,34 @@ TASK=dpo bash scripts/train/run_train.sh evidence-s42 align-s42     # 不经过 
     `outputs_models/dpo-eval-<起点>/<名字>/eval_results.json`，存下的权重读完就删；已有结果的模型跳过，所以停了可以接着跑。
     不要求逐 token 核对（不改模型；数对不对由 `ta_lineage.py fingerprint` 拿两边的 DPO 日志验算）。
 - `submit_train.sh`、`run_train.sh` 加 `TASK=dpo` 就改跑 `train_dpo.sh`，作业名和日志名是 `dpo-<起点>`（`EVAL_ONLY` 时是 `dpo-eval-<起点>`）。
+
+### 找缺口的小试点
+
+比较两种没有标准答案时找出"文档没覆盖什么"的方法：列要点（只看问题列要点，逐点只从文档作答，再核验）和假设—检验（无文档作答多次，拆成陈述，文档沉默的切题陈述算缺口）。判法和真值见第二阶段计划 11-02。
+
+```bash
+python scripts/evaluation/gap_pilot.py draw                      # 从 outputs_label_full 抽训练侧 ASQA，不用卡
+bash scripts/cluster/run_job.sh gap --out-dir outputs_gap_pilot  # Qwen 和 NLI；重跑只做没做完的
+python scripts/evaluation/gap_pilot.py report                    # 不用卡；判法写在 gap_pilot.verdict
+```
+
+- 真值是 ASQA 人写的子问题和短答案在不在文档，不靠我们的流水线；评测集不碰。
+- 设置在 `gap_pilot`。输出：`draw.jsonl`、`results.jsonl`、`errors.jsonl`、`stats.json`、`report.json`。
+- 本地可以加 `--mock` 走通流程，结果没有意义。
+
+### v2 的 SFT 数据
+
+在原来的导出后面，加 `SFT_Cited_Text` 里 SFT 没见过的 QAMPARI 记录，目标的写法不变（第二阶段计划 11-02）。
+
+```bash
+# trust_align 环境；先要有 outputs_train_sft_full/<版本>（export_training.py，export.test_fraction=0）和 outputs_overlap/judgments.jsonl
+python scripts/train/export_v2.py evidence                  # -> outputs_train/evidence-v2/sft
+bash scripts/train/run_train.sh evidence-v2
+```
+
+- 加哪些数据集看 `export.v2_datasets`。问题已在原来的导出里、是评测题、或被 `eval_overlap.py` 判为和评测题相同或重合的记录不加。
+- 划分用同一个问题哈希，新记录的一部分进验证集。`export_stats.json` 记下每个划分的构成、没加的记录、输入文件的 sha256 和提交。
+- 控制组 `align-v2` 用同样的记录，只差正例。已有导出不加 `--force` 不替换。
 
 ### Trust-Align 的复现（第 18 步）
 

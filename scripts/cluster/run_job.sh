@@ -7,6 +7,8 @@
 #   bash scripts/cluster/run_job.sh label --per-dataset 200 --output-dir outputs_pilot
 # and so does Qwen's verdict on the candidate pairs of scripts/evaluation/eval_overlap.py (no NLI):
 #   bash scripts/cluster/run_job.sh overlap --out-dir outputs_overlap
+# and the gap pilot of scripts/evaluation/gap_pilot.py (Qwen and NLI):
+#   bash scripts/cluster/run_job.sh gap --out-dir outputs_gap_pilot
 #
 # Debugging loop - load the model once and reuse it for every following run:
 #   KEEP_VLLM=1 bash scripts/cluster/run_job.sh asqa --limit 200   # prints the port it used
@@ -27,7 +29,7 @@
 # vLLM log: logs/vllm-<port>.log
 
 set -euo pipefail
-DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari|expertqa|label|overlap> [arguments of atomic.run / atomic.label / eval_overlap.py judge]}
+DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari|expertqa|label|overlap|gap> [arguments of atomic.run / atomic.label / eval_overlap.py judge]}
 shift
 # "label" runs stage 2 (atomic.label) instead of the stage-1 decomposition of a dataset;
 # "overlap" runs `scripts/evaluation/eval_overlap.py judge`.
@@ -35,6 +37,8 @@ if [ "$DATASET" = label ]; then
     ENTRY=(-m atomic.label)
 elif [ "$DATASET" = overlap ]; then
     ENTRY=(scripts/evaluation/eval_overlap.py judge)
+elif [ "$DATASET" = gap ]; then
+    ENTRY=(scripts/evaluation/gap_pilot.py run)
 else
     ENTRY=(-m atomic.run --dataset "$DATASET")
 fi
@@ -49,7 +53,7 @@ MAX_MODEL_LEN=${MAX_MODEL_LEN:-16384}            # prompt (with repair history) 
 NLI_GPUS=${NLI_GPUS:-${NLI_GPU:-}}               # NLI_GPU: older name for a single GPU
 NLI_GPU_COUNT=${NLI_GPU_COUNT:-1}
 SHARDS=${SHARDS:-1}
-if { [ "$DATASET" = label ] || [ "$DATASET" = overlap ]; } && [ "$SHARDS" -gt 1 ]; then
+if { [ "$DATASET" = label ] || [ "$DATASET" = overlap ] || [ "$DATASET" = gap ]; } && [ "$SHARDS" -gt 1 ]; then
     echo "ERROR: SHARDS is only for the stage-1 datasets; run '$DATASET' as a single job."; exit 1
 fi
 if [ "$DATASET" = qampari ] || [ "$DATASET" = overlap ]; then NLI_GPU_COUNT=0; NLI_GPUS=""; fi

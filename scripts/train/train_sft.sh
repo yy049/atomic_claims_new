@@ -9,6 +9,8 @@
 #   bash scripts/train/train_sft.sh evidence-shuffled  # sentences / with the marks moved at random
 #   bash scripts/train/train_sft.sh ta-repro           # the Trust-Align reproduction: SFT_Cited_Text as it is
 #                                                      # (scripts/train/export_ta_repro.py; DPO starts at its step 120)
+#   bash scripts/train/train_sft.sh evidence-v2        # v2: evidence with QAMPARI records SFT has not seen
+#                                                      # (scripts/train/export_v2.py; also align-v2, evidence-listcertain-v2)
 #
 # Long runs go through PBS (bash scripts/train/submit_train.sh evidence), or run in the background on the
 # GPU node without PBS (bash scripts/train/run_train.sh evidence).
@@ -36,7 +38,7 @@
 #                                     of the same version, for the training noise
 
 set -euo pipefail
-VERSION=${1:?usage: train_sft.sh <evidence|certain|follow|align|evidence-plain|evidence-shuffled|ta-repro>}
+VERSION=${1:?usage: train_sft.sh <evidence|certain|follow|align|evidence-plain|evidence-shuffled|ta-repro|<version>-v2>}
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 TRUST_ALIGN=${TRUST_ALIGN:-/data/t_2014041/25_yy/projects/trust-align}
 MODEL=${MODEL:-/data/t_2014041/models/Meta-Llama-3-8B-Instruct}

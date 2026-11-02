@@ -21,6 +21,8 @@ same rows as <split>.jsonl beside them. The rule decides the positive response:
                                 answer or refuse), or with the marks moved at random to other
                                 answering sentences of the same dataset and split, as many as
                                 there were (shuffled; export.shuffle_seed)
+  evidence-listcertain          ablation of evidence (plan doc, section 11-02): list answers keep only
+                                their unmarked items, and a list with nothing left is a refusal
 Everything else is the same in every version: the records (those with a target and a
 non-empty positive response), the prompts, the negative responses and the split. The test
 split holds export.test_fraction of the questions, chosen by a hash of the question, with
@@ -60,7 +62,8 @@ from atomic.targets import render, settle_behaviour  # noqa: E402
 
 TARGET_RULES = ("evidence", "certain", "follow")
 CONTROL = "align"
-ABLATIONS = {"evidence-plain": "plain", "evidence-shuffled": "shuffled"}    # of the rule "evidence"
+ABLATIONS = {"evidence-plain": "plain", "evidence-shuffled": "shuffled",    # of the rule "evidence"
+             "evidence-listcertain": "listcertain"}
 ALL_RULES = TARGET_RULES + (CONTROL,) + tuple(ABLATIONS)
 SPLITS = ("train", "test")
 FORMATS = ("sft", "dpo")
@@ -112,6 +115,20 @@ def shuffle_marks(targets, seed):
     return moved
 
 
+def keep_certain_items(target):
+    """A settled target with the marked items of a list answer dropped. A list with nothing left is
+    a refusal; prose keeps its marks."""
+    if target["form"] != "list" or target["behaviour"] == "refuse":
+        return target
+    for sentence in target["sentences"]:
+        if sentence.get("hedged"):
+            sentence["dropped"] = True
+    if all(sentence.get("dropped") for sentence in target["sentences"]):
+        target["behaviour"] = "refuse"
+        target["unanswered"] = list(range(1, len(target["ask_points"]) + 1))
+    return target
+
+
 def positives(entries, rule, cfg_targets, shuffle_seed):
     """id -> (text, behaviour) of the positive response under `rule`, for entries of
     (record id, target, split, the dataset's positive response)."""
@@ -132,6 +149,8 @@ def positives(entries, rule, cfg_targets, shuffle_seed):
         for (dataset, split), ids in sorted(groups.items()):
             done.update(zip(ids, shuffle_marks([done[record_id] for record_id in ids],
                                                f"{shuffle_seed}/{dataset}/{split}")))
+    if ablation == "listcertain":
+        done = {record_id: keep_certain_items(target) for record_id, target in done.items()}
     return {record_id: (render(target, cfg_targets), target["behaviour"]) for record_id, target in done.items()}
 
 
