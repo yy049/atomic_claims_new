@@ -64,7 +64,7 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 |---|---|---|---|
 | B1 | `ta-repro-b192` 过不过线 | **11-02 定：没过线**（TRUST 50.2 对 55.0；QAMPARI 作答 25.1% 对 23.4%，这条过） | 第 6.5 节按三层写：方法（evidence 对 align）、同等条件下的复现（b192）、TA 公开模型作参照。第一次复现放附录 C。b192 进主表还要补第 16 步，放到 v2 设计之后 |
 | B2 | 主结论落在哪一行 | **11-02 定（用户）**：evidence DPO 加完整闸门 | 11-02 改：v2 停，方向改为生成、核验、决定分开。目标一按判法过，但风险的结论等人工，见计划"完整系统的结果"。这决定第 4.4 节的篇幅和主表的行 |
-| B3 | 对比的行 | **11-02 改（用户）**：跑 TA 公开、TA 公开加闸门、b192、align、只删、`prompt-qwen`、Self-RAG、Think&Cite；有时间再加 `prompt-base`、Sufficient Context；去掉 LoGU；反事实集不做。FRONT、PostCite、PostAttr、Ground-GRPO 只引用；Divide-Then-Align、GRACE、LoVeC、Conformal-RAG 写相关工作。做法和判法动手前再讨论 | 第 6.3、6.4 节、系统表 |
+| B3 | 对比的行 | **11-03 定（用户）**：跑 TA 公开、TA 公开加闸门、b192、align、只删，和 `prompt-base`、`prompt-qwen`、Sufficient Context（完整版）、Self-RAG、Think&Cite；四个外部生成模型都做原样和加闸门；去掉 LoGU；反事实集不做。FRONT、PostCite、PostAttr、Ground-GRPO 只引用；Divide-Then-Align、GRACE、LoVeC、Conformal-RAG 写相关工作。判法分四类（相同核验比生成、相同生成比核验、端到端、闸门通用），风险用 TRUE 和 MiniCheck 两个判官，都过才写（计划"11-03 对比行"） | 第 6.3、6.4 节、系统表 |
 | B4 | 系统名和题目 | 写正文时 | `\ours` 现在叫 Evidence，题目是工作标题 |
 | B5 | 投稿目标 | 用户定 | 现在按 ARR 长文格式写。换到非 ARR 的会议要换样式、页数限制，Limitations 也不一定要 |
 
@@ -95,6 +95,7 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 | E19 | 目标和偏好对的构成 | 训练集回答 / 部分 / 拒答 9,976 / 535 / 4,206；作答记录 42.1% 带标记；偏好对 4,875 / 4,702 / 4,752 / 4,567；读 80 对，64 对确实更差 | 计划"各行用的数据" | 可写 |
 | E20 | 没有标准答案时找缺口（ASQA 训练侧 300 题，Qwen-32B） | 两种都没过线：列要点 找回 24.9、假缺口 32.7；假设—检验 23.6、45.1（线 ≥ 30、≤ 20） | 计划"缺口小试点的结果"，`gap_pilot_20261102/report.json` | 只能作负面结果，写明只测了 ASQA |
 | E21 | 完整系统的人工核对（任务九、十、十一） | 已导出，待标：盲评 245 题（对 TA 原样 190、对 TA 加闸门 214 算进比较），标记 200 句，没证据还答 40 题；判法导出前写下 | `annotation/system_check/`；计划"11-03 人工任务" | 待人工。E16 的风险结论、没证据作答的解释都等它 |
+| E22 | 对比行（`prompt-base`、`prompt-qwen`、Sufficient Context、Self-RAG、Think&Cite） | 没跑。判法和预期跑以前写下；提示基线的代码好了，命令已给 | 计划"11-03 对比行" | 都没有结果 |
 
 ## 现在不能写的
 

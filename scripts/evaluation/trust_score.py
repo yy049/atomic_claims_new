@@ -18,8 +18,10 @@ Generation is trust_eval's ResponseGenerator with our own vLLM call: the prompt 
 construct_prompt (prompt file <trust.prompts>/<dataset>_refusal.json; with shot > 0 the examples
 are drawn by numpy seeded with the generation seed, one answer and one refusal for shot 2), the
 chat template is rendered as text and handed to vLLM with the seed, and the output is cleaned as
-there. Python's random, which orders the examples and which trust_eval leaves unseeded, gets the
-generation seed too. numpy, random and torch are seeded again before each evaluation set, so a
+there. A row with `addition` (the prompt baselines) has that entry of trust.instruction_additions
+appended to the file's instruction, which the examples repeat; a row's own gpu_memory_utilization
+replaces trust's (a 32B model needs more than half an H200). Python's random, which orders the
+examples and which trust_eval leaves unseeded, gets the generation seed too. numpy, random and torch are seeded again before each evaluation set, so a
 set comes out the same whether or not the run stopped before it.
 
 `score` runs trust_eval's Evaluator, unchanged, over every generated file of the rows given that
@@ -85,6 +87,12 @@ def prompt_file(cfg, dataset):
     return os.path.join(cfg["trust"]["prompts"], f"{dataset}_refusal.json")
 
 
+def instruction_addition(cfg, row, dataset):
+    """The sentence a row appends to Trust-Align's instruction on one evaluation set ("" for none)."""
+    name = cfg["trust"]["rows"][row].get("addition")
+    return cfg["trust"]["instruction_additions"][name][dataset] if name else ""
+
+
 def _json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
@@ -120,9 +128,10 @@ def strip_fixed_forms(text, templates):
 
 # ------------------------------------------------------------------ generation (GPU node)
 
-def build_items(records, dataset, data_path, prompts, ndoc, shot, seed):
+def build_items(records, dataset, data_path, prompts, ndoc, shot, seed, addition=""):
     """The items trust_eval's generate_responses makes of the evaluation records before it
-    generates: the prompt from its construct_prompt, the documents cut to the first ndoc."""
+    generates: the prompt from its construct_prompt, the documents cut to the first ndoc; with
+    `addition`, the instruction (in the examples too) ends with that sentence."""
     import numpy as np
     from trust_eval.config import ResponseGeneratorConfig
     from trust_eval.response_generator import ResponseGenerator
@@ -132,6 +141,8 @@ def build_items(records, dataset, data_path, prompts, ndoc, shot, seed):
     builder = ResponseGenerator.__new__(ResponseGenerator)      # its prompt code, without loading a model
     builder.config = config
     builder.prompt_data = _json(prompts)
+    if addition:
+        builder.prompt_data["instruction"] = builder.prompt_data["instruction"].rstrip() + " " + addition
     random.seed(seed)
     np.random.seed(seed)
     items = []
@@ -164,15 +175,16 @@ def generate_one(row, temperature, seed, run_dir, cfg, limit=None):
     if not todo:
         return
     os.makedirs(run_dir, exist_ok=True)
-    llm = LLM(model, dtype="bfloat16", seed=seed, max_model_len=trust["max_length"],
-              gpu_memory_utilization=trust["gpu_memory_utilization"])
+    memory = trust["rows"][row].get("gpu_memory_utilization", trust["gpu_memory_utilization"])
+    llm = LLM(model, dtype="bfloat16", seed=seed, max_model_len=trust["max_length"], gpu_memory_utilization=memory)
     tokenizer = llm.get_tokenizer()
     params = SamplingParams(temperature=temperature, top_p=trust["top_p"], max_tokens=trust["max_new_tokens"],
                             stop_token_ids=eos_token_ids(model))
     for dataset in todo:
         started = time.time()
         data_path, prompts = eval_file(cfg, dataset), prompt_file(cfg, dataset)
-        items = build_items(_json(data_path)[:limit], dataset, data_path, prompts, trust["ndoc"], shot, seed)
+        addition = instruction_addition(cfg, row, dataset)
+        items = build_items(_json(data_path)[:limit], dataset, data_path, prompts, trust["ndoc"], shot, seed, addition)
         torch.manual_seed(seed)                     # this set's sampling does not depend on the sets before it
         texts = [tokenizer.apply_chat_template([{"role": "user", "content": item["prompt"]}],
                                                add_generation_prompt=True, tokenize=False) for item in items]
@@ -190,6 +202,7 @@ def generate_one(row, temperature, seed, run_dir, cfg, limit=None):
             "row": row, "model": model, "shot": shot, "dataset": dataset, "temperature": temperature, "seed": seed,
             "top_p": trust["top_p"], "max_new_tokens": trust["max_new_tokens"], "max_length": trust["max_length"],
             "ndoc": trust["ndoc"], "eval_file": data_path, "prompt_file": prompts, "prompt_md5": _md5(prompts),
+            "instruction_addition": addition, "gpu_memory_utilization": memory,
             "vllm": vllm.__version__, "stop_token_ids": list(params.stop_token_ids),
             "bos_tokens_at_start": next((k for k, t in enumerate(first) if t != tokenizer.bos_token_id), len(first)),
             "records": len(items), "limit": limit, "too_long": len(items) - len(fits),
@@ -220,6 +233,12 @@ def generate(args, cfg):
         model = trust["rows"][row]["model"]
         if not os.path.isfile(os.path.join(model, "config.json")):
             print(f"{row}：模型 {model} 不存在（没有 config.json）。", file=sys.stderr)
+            return 1
+        name = trust["rows"][row].get("addition")
+        sentences = (trust.get("instruction_additions") or {}).get(name) or {}
+        missing = [d for d in trust["datasets"] if not str(sentences.get(d) or "").strip()]
+        if name and missing:
+            print(f"{row}：trust.instruction_additions.{name} 里没有 {'、'.join(missing)} 的句子。", file=sys.stderr)
             return 1
     for row in args.names:
         for seed in args.seeds:

@@ -629,6 +629,8 @@ bash scripts/evaluation/run_trust_score.sh generate base align evidence trustali
 TEMPERATURE=0.1 SEEDS=42 bash scripts/evaluation/run_trust_score.sh generate trustalign evidence align
 bash scripts/evaluation/run_trust_score.sh generate evidence-plain evidence-shuffled evidence-shuffled-408   # 两个消融，训完、挑好检查点以后
 bash scripts/evaluation/run_trust_score.sh generate evidence-plain-seed43                                    # plain 的第二次训练
+bash scripts/evaluation/run_trust_score.sh generate prompt-base                                              # 提示基线
+MIN_FREE_MIB=125000 bash scripts/evaluation/run_trust_score.sh generate prompt-qwen                          # 32B，显存比例 0.85
 # 2. 打分：同样每行一张卡；这一行生成完、还没打分的文件都打，原样和去掉固定写法各一次
 bash scripts/evaluation/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
 bash scripts/evaluation/run_trust_score.sh score evidence-plain evidence-shuffled evidence-shuffled-408
@@ -646,6 +648,9 @@ python scripts/evaluation/trust_score.py report
     `evidence-plain-seed43` 是 plain 的第二次训练：plain 和 evidence 的差不比训练噪声大，照 10-18 的规则补训。
   - `dpo-align`、`dpo-evidence` 及各自的 `-seed43` 是 DPO（第 18 步）后的模型，从同名的两次 SFT 出发，检查点照第 14b 步选。
     `dpo-evidence-152`、`dpo-align-seed43-142` 是敏感性检验：这两次 DPO 第 14b 步选在训练四成处（第 60 步），另评训练结束时的。
+  - `prompt-base`（Llama-3-8B-Instruct）、`prompt-qwen`（Qwen2.5-32B-Instruct）是提示基线（11-03）：不训练，示例同 `base`，
+    TA 的指令后面加一句"只能答一部分就答那一部分"（行的 `addition` 引用 `trust.instruction_additions` 里的句子，示例里的指令也加）。
+    一行可以有自己的 `gpu_memory_utilization`：32B 用 0.85，卡上要空出约 120 GB（`MIN_FREE_MIB=125000`）。
 - **生成**（`trust_score.py generate`，由 `run_trust_score.sh` 在后台调用）：
   - 读 `paths.evidence.trust_score` 下的四个评测文件和 trust-align 仓库里 trust_eval 的提示词文件
     （`trust.prompts`，`<数据集>_refusal.json`）；

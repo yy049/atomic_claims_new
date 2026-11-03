@@ -8,8 +8,8 @@ how often it refuses (plan, section 32, 10-28): the AUROC of the probability it 
     python scripts/evaluation/refusal_auroc.py report --trust outputs_trust --models outputs_label_models
 
 `score` builds every prompt of the evaluation sets (trust.datasets) as step 15 generates it
-(trust_score.build_items with the row's shot and the first generation seed, the chat template with
-the generation prompt, tokenised as vLLM tokenises that text), puts the refusal (targets.refusal)
+(trust_score.build_items with the row's shot, instruction addition and the first generation seed,
+the chat template with the generation prompt, tokenised as vLLM tokenises that text), puts the refusal (targets.refusal)
 after it as the assistant's answer the chat template renders (so with its end-of-turn token), and
 has vLLM work out the log probability of those tokens after the prompt (prompt_logprobs; nothing is
 generated; vLLM reserves trust.logprob_gpu_memory_utilization of the GPU, less than for generating,
@@ -54,7 +54,7 @@ from atomic.config import load_config  # noqa: E402
 from atomic.evidence import reads_as_refusal  # noqa: E402
 from atomic.label import read_records  # noqa: E402
 from scripts.evaluation.select_checkpoint import _write  # noqa: E402
-from scripts.evaluation.trust_score import _RUN, _json, build_items, eval_file, prompt_file  # noqa: E402
+from scripts.evaluation.trust_score import _RUN, _json, build_items, eval_file, instruction_addition, prompt_file  # noqa: E402
 
 OUT_DIR = "outputs_auroc"
 SETS = ("asqa", "qampari", "eli5", "expertqa")
@@ -128,7 +128,8 @@ def score_one(row, cfg, out_dir, limit=None):
     for dataset in todo:
         started = time.time()
         data_path, prompts = eval_file(cfg, dataset), prompt_file(cfg, dataset)
-        items = build_items(_json(data_path)[:limit], dataset, data_path, prompts, trust["ndoc"], shot, seed)
+        items = build_items(_json(data_path)[:limit], dataset, data_path, prompts, trust["ndoc"], shot, seed,
+                            instruction_addition(cfg, row, dataset))
         ids = [refusal_ids(tokenizer, item["prompt"], refusal) for item in items]
         fits = [i for i, (head, own, stop) in enumerate(ids) if len(head) + len(own) + len(stop) <= trust["max_length"]]
         outputs = dict(zip(fits, llm.generate([{"prompt_token_ids": sum(ids[i], [])} for i in fits],

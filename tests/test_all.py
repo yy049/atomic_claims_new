@@ -4386,6 +4386,13 @@ class TrustScoreTest(unittest.TestCase):
             build = lambda shot, seed: trust_score.build_items(copy_records(), "asqa", "data.json", prompts, 5, shot, seed)
             copy_records = lambda: json.loads(json.dumps(records))
             zero, two, again, other = build(0, 42), build(2, 42), build(2, 42), build(2, 43)
+            added = trust_score.build_items(copy_records(), "asqa", "data.json", prompts, 5, 0, 42, "Answer a part.")
+        self.assertEqual(added[1]["prompt"], "Instruction: answer. Answer a part.|Q1|9 docs")
+        cfg = load_config()
+        self.assertEqual(trust_score.instruction_addition(cfg, "base", "asqa"), "")
+        self.assertEqual(trust_score.instruction_addition(cfg, "prompt-base", "eli5"),
+                         trust_score.instruction_addition(cfg, "prompt-qwen", "eli5"))    # the two rows: one prompt
+        self.assertIn("only some of the answers", trust_score.instruction_addition(cfg, "prompt-base", "qampari"))
         self.assertEqual(zero[1]["prompt"], "Instruction: answer.|Q1|9 docs")       # the prompt sees every document,
         self.assertEqual([len(item["docs"]) for item in zero], [5, 5, 5])            # the saved item the first five
         self.assertEqual([item["eval_id"] for item in zero], [f"trust_score/asqa/{n}" for n in range(3)])
@@ -4444,6 +4451,13 @@ class TrustScoreTest(unittest.TestCase):
             code, text = self.run_script("generate", "nobody", *paths)
             self.assertEqual(code, 1)
             self.assertIn("trust.rows", text)
+            code, text = self.run_script("generate", "evidence", *paths, "--set", "trust.rows.evidence.addition=nothing")
+            self.assertEqual(code, 1)
+            self.assertIn("trust.instruction_additions.nothing", text)
+            code, text = self.run_script("generate", "evidence", *paths, "--set", "trust.rows.evidence.addition=partial",
+                                         "--set", "trust.instruction_additions.partial.eli5=")
+            self.assertEqual(code, 1)
+            self.assertIn("eli5 的句子", text)
             os.remove(os.path.join(root, "prompts", "eli5_refusal.json"))
             code, text = self.run_script("generate", "evidence", *paths)
             self.assertEqual(code, 1)

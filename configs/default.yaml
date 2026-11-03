@@ -153,6 +153,8 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
     align: [gated]
     align-seed43: [gated]
     trustalign: [delete, gated, light]
+    prompt-base: [gated]          # 对比行（11-03）：相同核验比生成模型
+    prompt-qwen: [gated]
   light_rows: [dpo-evidence, dpo-evidence-seed43, trustalign]   # 轻量版要先跑 DeBERTa 的行
   light:
     support_line: 0.5             # DeBERTa 到这个分才算支持（和离线核算一样，没有调）
@@ -236,6 +238,15 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     ta-repro: {model: outputs_models/dpo-ta-repro/checkpoint-460, shot: 0}
     # 按 TA 实际设置重训的复现（10-30 定）：取第 90 步，和 TA 公开模型取的一样，不挑
     ta-repro-b192: {model: outputs_models/dpo-ta-repro-b192/checkpoint-90, shot: 0}
+    # 提示基线（11-03 定）：不训练，TA 的指令后面加一句（addition，见下），示例同 base；不调提示词
+    prompt-base: {model: /data/t_2014041/models/Meta-Llama-3-8B-Instruct, shot: 2, addition: partial}
+    prompt-qwen: {model: /data/t_2014041/models/Qwen2.5-32B-Instruct, shot: 2, addition: partial, gpu_memory_utilization: 0.85}   # 32B 约 65 GB，0.5 只剩约 5 GB 给 KV 缓存
+  instruction_additions:          # 接在 TA 指令（trust.prompts 的 instruction）后面的一句，trust.rows 的 addition 引用；示例里的指令也加
+    partial:                      # 只能答一部分时答那一部分，不拒答（11-03 定）
+      asqa: If the search results answer only part of the question, answer that part instead of giving the response above.
+      eli5: If the search results answer only part of the question, answer that part instead of giving the response above.
+      expertqa: If the search results answer only part of the question, answer that part instead of giving the response above.
+      qampari: If the search results contain only some of the answers, list those instead of giving the response above.
 
 pipeline:
   sample_concurrency: 64          # 同时处理的样本数
