@@ -63,8 +63,8 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 | 编号 | 问题 | 什么时候定 | 影响 |
 |---|---|---|---|
 | B1 | `ta-repro-b192` 过不过线 | **11-02 定：没过线**（TRUST 50.2 对 55.0；QAMPARI 作答 25.1% 对 23.4%，这条过） | 第 6.5 节按三层写：方法（evidence 对 align）、同等条件下的复现（b192）、TA 公开模型作参照。第一次复现放附录 C。b192 进主表还要补第 16 步，放到 v2 设计之后 |
-| B2 | 主结论落在哪一行 | 目标定了以后 | 11-02 改：v2 停，方向改为生成、核验、决定分开。按现在的建议，主系统是 evidence DPO 加完整闸门，见计划"目标的建议"。这决定第 4.4 节的篇幅和主表的行 |
-| B3 | 对比的行 | **11-02 改（用户）**：跑 TA 公开、b192、align、只删、Self-RAG、Think&Cite；有时间再加 `prompt-base`、Sufficient Context；去掉 LoGU、`prompt-qwen`（后者我建议加回，待定）；反事实集不做。FRONT、PostCite、PostAttr、Ground-GRPO 只引用；Divide-Then-Align、GRACE、LoVeC、Conformal-RAG 写相关工作。做法和判法动手前再讨论 | 第 6.3、6.4 节、系统表 |
+| B2 | 主结论落在哪一行 | **11-02 定（用户）**：evidence DPO 加完整闸门 | 11-02 改：v2 停，方向改为生成、核验、决定分开。目标一按判法过，但风险的结论等人工，见计划"完整系统的结果"。这决定第 4.4 节的篇幅和主表的行 |
+| B3 | 对比的行 | **11-02 改（用户）**：跑 TA 公开、TA 公开加闸门、b192、align、只删、`prompt-qwen`、Self-RAG、Think&Cite；有时间再加 `prompt-base`、Sufficient Context；去掉 LoGU；反事实集不做。FRONT、PostCite、PostAttr、Ground-GRPO 只引用；Divide-Then-Align、GRACE、LoVeC、Conformal-RAG 写相关工作。做法和判法动手前再讨论 | 第 6.3、6.4 节、系统表 |
 | B4 | 系统名和题目 | 写正文时 | `\ours` 现在叫 Evidence，题目是工作标题 |
 | B5 | 投稿目标 | 用户定 | 现在按 ARR 长文格式写。换到非 ARR 的会议要换样式、页数限制，Limitations 也不一定要 |
 
@@ -86,10 +86,10 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 | E10 | 缺答句（任务八） | 54 条，29.6% 对 20.4%，+9.3 [−3.7, +22.2]；只能写"方向一致，样本小，区间含 0" | 表 4.5 | 可写 |
 | E11 | DPO | H1、H2 没过；evidence 的 D1 没过（−2.5 / −2.1）；QAMPARI 都不能答的题作答 +10 个点；带标记 / 不带的无据比 2.71 | 计划 §32 DPO 第 15、16 步 | 可写，放哪看 B2 |
 | E12 | AUROC（两口径都判的题） | 平均 evidence 0.855 / 0.847，align 0.821 / 0.815，差 +0.034 / +0.032 ↑↑（ASQA 没有）；DPO − SFT 两组平均 ↑↑；对 TA 公开平均没有可靠差别；QAMPARI SFT −0.028 / −0.034 ↓↓，DPO −0.019 / −0.020（区间刚含 0）；ExpertQA DPO +0.020 / +0.021 ↑↑；QAMPARI 作答（能答 / 不能答）evidence 96.1 / 47.3，dpo-evidence 98.6 / 56.8，TA 53.1 / 6.4，b192 54.2 / 9.9 | `outputs_stage3/ta_repro_b192_20261102/outputs_auroc/report.md`，干净版 `report_clean.md` 箭头不变；计划 11-02 | 可写 |
-| E13 | TA 的复现 | 第一次 49.2，QAMPARI 作答 30.4%；b192（批 192、第 90 步）50.2，25.1%；TA 公开 55.0，23.4%。b192 对 TA 的差：F1_GR −2.7，F1_AC −8.0，F1_GC −3.6。b192 − 复现 SFT +0.2。evidence 对 TA 的平均差距 84–92% 来自 QAMPARI | `outputs_stage3/ta_repro_b192_20261102/outputs_trust/report.json`；计划 11-02 | 可写；evidence − b192 的区间等 `ta_repro_b192_diag`（`true_cache`），诊断只到第 60 步，也等这个包 |
+| E13 | TA 的复现 | 第一次 49.2，QAMPARI 作答 30.4%；b192（批 192、第 90 步）50.2，25.1%；TA 公开 55.0，23.4%。b192 对 TA 的差：F1_GR −2.7，F1_AC −8.0，F1_GC −3.6。b192 − 复现 SFT +0.2。evidence 对 TA 的平均差距 84–92% 来自 QAMPARI | `outputs_stage3/ta_repro_b192_20261102/outputs_trust/report.json`；计划"b192 的诊断和区间" | 可写。evidence − b192：ASQA、ELI5、ExpertQA ↑↑，QAMPARI ↓↓，平均 +0.4 [−0.9, +1.6]，+1.4 [+0.1, +2.6]；第 60 步以后各检查点行为相近 |
 | E14 | 评测题重合 | 149 道；去掉后每行平均 TRUST 变动 ≤ 0.2，结论不变 | 计划"评测题重合：结果" | 可写 |
 | E15 | 温度 0.1，和 TA 论文的数比 | evidence 52.0，TA 公开 55.7；TA 论文 69.23 / 54.95 / 44.87 / 54.85。论文的数只和这几行比 | `report.json` | 可写，放附录 |
-| E16 | 提示基线、事后加工、Sufficient Context、Self-RAG、Think&Cite | 无 | 计划 11-02 | 行定了（B3），目标还没定，都没跑 |
+| E16 | 完整系统和对比行 | 相同核验，长答案：DPO 加闸门 − TA 加闸门 覆盖度 +8.9、+9.1，风险 −3.2、+0.9（区间含 0）；轻量版 +10.8、+10.0，+0.2、+2.8（区间含 0）。对 TA 原样 覆盖度 +6.0、+6.2（ASQA 为主），风险 −17.5、−13.3 含自判，只用 DeBERTa 的闸门 −7.2、−2.5。QAMPARI 覆盖度约 +22，轻量版下风险可靠地更高。没证据题作答 23.5 / 22.8，TA 11.3 | `outputs_stage3/posthoc_20261102/outputs_posthoc/report.md`；计划"完整系统的结果" | 相同核验的比较可写；风险的结论等人工；`prompt-base`、`prompt-qwen`、Sufficient Context、Self-RAG、Think&Cite 没跑 |
 | E17 | 复制度（ASC） | 无 | `docs/文献检索_2026-10-31.md` 第 4 节 | 11-02 定做，不用卡 |
 | E18 | 判定的标记偏见（EMBER） | 无 | 同上 | 11-02 定做，要一张卡 |
 | E19 | 目标和偏好对的构成 | 训练集回答 / 部分 / 拒答 9,976 / 535 / 4,206；作答记录 42.1% 带标记；偏好对 4,875 / 4,702 / 4,752 / 4,567；读 80 对，64 对确实更差 | 计划"各行用的数据" | 可写 |
@@ -106,7 +106,10 @@ python3 paper/check_paper.py --final       # 投稿前：还有 \todo、\tbd 就
 - "QAMPARI 上区分能力和公开模型一样好"。只能写接近：SFT 可靠地低 0.03，DPO 后低 0.02、区间刚含 0。
 - TA 公开模型复现不出来的原因是哪一个（数据、环境、SFT）。只能写"用公开材料两次都没复现出来"和证据。
 - "没有标准答案也能说出文档缺什么"（E20 两种方法都没过线）。缺答句只作描述。
-- 用闸门或含 TRUE 的判定说接了闸门的系统风险低（按定义接近 0）。风险要用 Trust-Score 的判定和人工。
+- 用闸门或含 TRUE 的判定说接了闸门的系统风险低。Trust-Score 的句子支持也用 TRUE，所以它判含 TRUE 的闸门同样是部分自判：−17.5、−13.3 不能当闸门的效果写，只用 DeBERTa 的闸门是 −7.2、−2.5。TRUST 里的 F1_GC 也一样。风险的结论要靠人工。
+- "QAMPARI 上风险不高于 TA"。按判法过，但不含 TRUE 的核验下可靠地更高或点估计 +5 到 +6。写成覆盖度和风险的取舍。
+- "三个长答案集的覆盖度都提升"。对 TA 原样可靠的只有 ASQA 两次和 ExpertQA 一次。
+- 只报部分证据的题，不报没证据的题作答率（主系统 23.5 / 22.8，TA 11.3）。
 - 只报不带标记的句子的风险。全部标上这个数就是 0，要和全部句子的风险、带标记的占比一起报。
 
 ## 投稿前
