@@ -169,9 +169,24 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
     evidence DPO 轻量版: [dpo-evidence+light, dpo-evidence-seed43+light]
     evidence SFT 加闸门: [evidence+gated, evidence-seed43+gated]
     align 加闸门: [align+gated, align-seed43+gated]
-  also: [ta-repro-b192, evidence, evidence-seed43, align, align-seed43]   # 只进表，不判：原样的行（对比行跑完加在这里）
+  also: [ta-repro-b192, evidence, evidence-seed43, align, align-seed43]   # 只进表，不判：原样的行
+  compare:                        # 对比行的判法（计划"11-03 对比行"，结果出来以前定）：TRUE 和 MiniCheck 都过才写结论（④ 只看 MiniCheck）
+    ours: [dpo-evidence+gated, dpo-evidence-seed43+gated]   # 两次 DPO 训练加闸门，两次都过才算过
+    generators: [prompt-base, prompt-qwen, selfrag, thinkcite]   # ①③④ 的 X（原样的行；加闸门的是 <X>+gated）；还没跑的行报"还没有结果"
+    public: trustalign            # ④ 也判它；③ 另比它加 SC
+    sc: {}                        # ②③ 的 SC 行，做 SC 时填：判官（true / minicheck）-> {起点行（dpo-evidence、dpo-evidence-seed43、trustalign）: SC 的行}
   resamples: 1000
   seed: 0
+
+minicheck:                        # 风险的第二个判官（11-03 定；scripts/evaluation/minicheck_judge.py）：哪个系统都没用过它
+  model: /data/t_2014041/models/Bespoke-MiniCheck-7B   # bespokelabs/Bespoke-MiniCheck-7B（CC BY-NC 4.0），download_model.py 下载这个提交
+  revision: 1ed7786bcda3fa1dc35f7c4ed9e3f36b785d33b8
+  code: b58b9fa69acbd1015ec970fa65dd752413a053d2   # 照着写的 MiniCheck 代码（github.com/Liyan06/MiniCheck，Apache-2.0）的提交
+  max_model_len: 32768            # 同 MiniCheck 的默认值；文档块最长是它减 300 个 token，这里的文档总是一块
+  threshold: 0.5                  # P(yes) 大于它算支持，同 MiniCheck
+  seed: 2024                      # 同 MiniCheck（贪心解码，不影响结果）
+  gpu_memory_utilization: 0.5
+  batch: 4000                     # 每判这么多对写一次缓存
 
 dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo/dpo_pairs.py export）
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）

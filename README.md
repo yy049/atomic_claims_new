@@ -1013,6 +1013,33 @@ python scripts/evaluation/posthoc.py report    # 不用卡：outputs_posthoc/rep
 - 设置在 `posthoc`：哪些行做哪些变体、判哪些系统、基线。
 - `build` 不覆盖已有的变体（可能已经打过分），要重做加 `--force`。第 16 步标的回答和生成文件不一致时会停。
 - `report` 要 nltk（trust_eval 环境有），按题重算的 TRUST 和 trust_eval 对不上就不出表。
+- 风险由 TRUE 和 MiniCheck 各判一次（MiniCheck 的判定见下一节）。目标一按 TRUE 判过，MiniCheck 只补报，不改判定。
+- `report` 还判对比行（`posthoc.compare`，计划"11-03 对比行"）：
+  - ① 相同核验比生成模型，② 相同生成模型比核验（SC），③ 端到端，④ 闸门对别的生成模型是否也降风险；
+  - 两次 DPO 训练都过才算过，两个判官都过才写结论；④ 只看 MiniCheck；
+  - 还没跑的行报"还没有结果"；缺部分证据题的对比行不进比较，目标一的题不变。
+
+### 风险的第二个判官：MiniCheck
+
+Bespoke-MiniCheck-7B 判 `posthoc.py report` 问 TRUE 的那些句子：所引文档（前三篇）拼起来，对上去掉引用和标记的句子；QAMPARI 是"问题 + 项"。
+
+```bash
+python scripts/evaluation/download_model.py bespokelabs/Bespoke-MiniCheck-7B /data/t_2014041/models/Bespoke-MiniCheck-7B \
+    --revision 1ed7786bcda3fa1dc35f7c4ed9e3f36b785d33b8
+python scripts/evaluation/minicheck_judge.py count     # 不用卡（要 nltk）：每行多少句、判了多少
+python scripts/evaluation/minicheck_judge.py check     # 一张卡，trust_eval 环境：只判模型卡的例子
+python scripts/evaluation/minicheck_judge.py judge     # 一张卡：判还没判的，再跑 posthoc.py report
+```
+
+- 问法照 MiniCheck 自己的代码（`Liyan06/MiniCheck`，提交见 `minicheck.code`）重写，不装它的包：
+  - 它的系统提示和用户提示，套模型的对话模板，贪心生成 1 个 token，取前 5 个 token 的概率；
+  - "yes"（不分大小写）的概率加起来，大于 0.5 算支持；
+  - 文档按 MiniCheck 的办法分句、切块（这里的文档总是一块）。
+- 和 MiniCheck 不同的一处：陈述整条判，不再拆句，和 TRUE 一样。散文句本来就是一句，"问题 + 项"拆开就成了一个问句和一个光名字。
+- `judge` 先判模型卡的例子，标签不是 [1, 0]、或"yes""no"两个 token 的概率合计不到一半，就停下不判。
+- 判定在 `<第一个 --trust>/minicheck_cache/<模型目录名>/`，格式同 `true_cache`，多出 `p`（P(yes)）。每次 `judge` 在 `judge_runs.json` 里记下版本、例子的概率和判了多少对。
+- 默认判 `posthoc.py report` 读的所有行，只判打过分的行；重跑只判还没判的对。
+- 模型仓库里有 InternLM2 分词器的代码，要 `trust_remote_code`（MiniCheck 自己也开）。模型许可证是 CC BY-NC 4.0。
 
 ### v2 的 SFT 数据
 

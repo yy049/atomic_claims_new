@@ -5,6 +5,7 @@ import collections
 import contextlib
 import csv
 import io
+import math
 import os
 import random
 import shutil
@@ -31,8 +32,8 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (download_model, eval_overlap, gap_pilot, main_table, pick_ta_checkpoint, posthoc,
-                                 refusal_auroc, select_checkpoint, trust_score)
+from scripts.evaluation import (download_model, eval_overlap, gap_pilot, main_table, minicheck_judge, pick_ta_checkpoint,
+                                 posthoc, refusal_auroc, select_checkpoint, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -5359,6 +5360,35 @@ class PosthocTest(unittest.TestCase):
                 self.assertEqual(posthoc.main(argv), 0)
             self.assertNotIn("eli5：", out.getvalue())           # files there are not done again
 
+    def test_a_finding_is_written_only_when_both_judges_pass(self):
+        def t(coverage, risk, other=None):
+            return {"coverage": {"span": coverage}, "risk": {"span": risk}, "risk_minicheck": {"span": other}}
+        good, worse = t([1, 2], [-3, -1], [-2, 1]), t([1, 2], [-3, -1], [1, 2])
+        self.assertEqual(posthoc.comparison_verdict("①", {"true": [good, good], "minicheck": [good, good]})[1], "写结论")
+        found, write = posthoc.comparison_verdict("①", {"true": [good, worse], "minicheck": [good, worse]})
+        self.assertEqual((found["minicheck"], write), ((False, "风险可靠地更高"), "只在 TRUE 下成立，含自判"))
+        self.assertEqual(posthoc.comparison_verdict("①", {"true": [good], "minicheck": None})[1], "还没有结果")
+        self.assertEqual(posthoc.comparison_verdict("①", {"true": [t([1, 2], [-3, -1], None)], "minicheck": [t([1, 2], [-3, -1], None)]})[1],
+                         "MiniCheck 还没判全，先不写")
+        # ②: coverage alone; ④: MiniCheck alone, whatever TRUE says
+        self.assertEqual(posthoc.comparison_verdict("②", {"true": [t([1, 2], [5, 6])], "minicheck": [t([-1, 2], None)]})[1],
+                         "只在 TRUE 下成立，含自判")
+        self.assertEqual(posthoc.comparison_verdict("④", {"true": [t([-5, -1], [1, 2], [-3, -1])], "minicheck": [t([-5, -1], [1, 2], [-3, -1])]})[1],
+                         "写结论")
+        self.assertEqual(posthoc.comparison_verdict("④", {"true": [t([-5, -1], [-3, -1], [-1, 1])], "minicheck": [t([-5, -1], [-3, -1], [-1, 1])]})[1],
+                         "不过，如实写")
+
+    def test_the_comparison_rows_follow_the_plan(self):
+        settings = {"compare": {"ours": ["dpo-evidence+gated", "dpo-evidence-seed43+gated"], "generators": ["prompt-base"],
+                                "public": "trustalign", "sc": {"minicheck": {"dpo-evidence": "dpo-evidence+sc-mc", "trustalign": "trustalign+sc-mc"}}}}
+        specs = {(kind, opponent): pairs for kind, opponent, pairs in posthoc.comparison_specs(settings)}
+        self.assertEqual(specs["①", "prompt-base"]["minicheck"], [("dpo-evidence+gated", "prompt-base+gated"), ("dpo-evidence-seed43+gated", "prompt-base+gated")])
+        self.assertEqual(specs["②", "SC"]["minicheck"], [("dpo-evidence+gated", "dpo-evidence+sc-mc"), ("dpo-evidence-seed43+gated", None)])
+        self.assertEqual(specs["②", "SC"]["true"], [("dpo-evidence+gated", None), ("dpo-evidence-seed43+gated", None)])
+        self.assertEqual(specs["③", "prompt-base"]["true"][0], ("dpo-evidence+gated", "prompt-base"))
+        self.assertEqual(specs["③", "trustalign 加 SC"]["minicheck"][0], ("dpo-evidence+gated", "trustalign+sc-mc"))
+        self.assertEqual(specs["④", "trustalign"]["true"], [("trustalign+gated", "trustalign")])
+
     def test_the_report_judges_a_system_against_the_baseline(self):
         split = lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s]
 
@@ -5374,6 +5404,20 @@ class PosthocTest(unittest.TestCase):
             def get(self, passage, claim):
                 return self(passage, claim)
 
+        made = []
+
+        class FakeMiniCheck:                    # a judge that reads the documents otherwise: "Lyon" holds
+            def __init__(self, settings):
+                made.append(settings)
+                self.dtype = "bfloat16"
+
+            def __call__(self, pairs):
+                found = []
+                for _, claim in pairs:
+                    p = 0.9 if "Lyon" in claim or "preparing" in claim else 0.1
+                    found.append((p, [("Yes", math.log(p)), ("No", math.log(1 - p))]))
+                return found
+
         with tempfile.TemporaryDirectory() as root:
             trust, labels = os.path.join(root, "trust"), os.path.join(root, "eval")
             os.makedirs(labels)
@@ -5385,13 +5429,15 @@ class PosthocTest(unittest.TestCase):
                     for n in range(size):
                         f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset,
                                             "trust_score": {"found": [1, 0]}, "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
-            rows = {"trustalign": "Lyon is there [1]", "dpo-evidence": "Paris is here [1]", "dpo-evidence-seed43": "Paris is here [1]"}
-            for name, first in rows.items():
+            half = lambda n: "Lyon is there [1]" if n % 2 == 0 else "Paris is here [1]"
+            rows = {"trustalign": half, "dpo-evidence": lambda n: "Paris is here [1]", "dpo-evidence-seed43": lambda n: "Paris is here [1]",
+                    "prompt-base": lambda n: "Lyon is there [1]", "prompt-base+gated": half}
+            for name, answer in rows.items():
                 folder = os.path.join(trust, name, "t0.5-s42")
                 os.makedirs(folder)
                 for dataset in main_table.DATASETS:
                     items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Paris"], ["Lyon"]], "docs": docs,
-                              "output": (first if n % 2 == 0 else "Paris is here [1]") + "."} for n in range(size)]
+                              "output": answer(n) + "."} for n in range(size)]
                     with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
                         json.dump({"data": items, "config": {}}, f)
                     parts = [main_table.question_parts(item, dataset, asked, split, refusal) for item in items]
@@ -5408,9 +5454,12 @@ class PosthocTest(unittest.TestCase):
             with open(os.path.join(cache, "a.jsonl"), "w", encoding="utf-8") as f:
                 f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in asked.kept.items())
             out = os.path.join(root, "out")
+            argv = ["report", "--trust", trust, "--eval-labels", labels, "--out-dir", out, "--resamples", "50",
+                    "--set", "posthoc.compare.ours=[dpo-evidence, dpo-evidence-seed43]", "--set", "posthoc.compare.generators=[prompt-base]"]
             with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
-                code = posthoc.main(["report", "--trust", trust, "--eval-labels", labels, "--out-dir", out, "--resamples", "50"], split=split)
+                code = posthoc.main(argv, split=split)
             self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            self.assertIn("还没有 MiniCheck 的判定", printed.getvalue())
             with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
                 found = json.load(f)
             self.assertEqual(found["questions"]["asqa"], size)
@@ -5418,6 +5467,77 @@ class PosthocTest(unittest.TestCase):
             self.assertEqual((verdict["passed"], verdict["why"]), (True, "风险可靠地更低"))
             self.assertEqual(found["scopes"]["长答案三集"]["figures"]["trustalign"]["risk"], 50.0)
             self.assertEqual(found["scopes"]["长答案三集"]["figures"]["dpo-evidence"]["risk"], 0.0)
+            self.assertIsNone(found["scopes"]["长答案三集"]["figures"]["dpo-evidence"]["risk_minicheck"])
+
+            # the second judge: the pairs it is asked are those the risk asked TRUE about
+            judge_argv = ["--trust", trust, "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}",
+                          "--set", "posthoc.compare.ours=[dpo-evidence, dpo-evidence-seed43]", "--set", "posthoc.compare.generators=[prompt-base]"]
+            with mock.patch.object(minicheck_judge, "MiniCheck", FakeMiniCheck), \
+                    mock.patch.object(minicheck_judge, "check_environment", lambda cfg: []), \
+                    contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(minicheck_judge.main(["count"] + judge_argv, split=split), 0)
+                self.assertIn("还要判 4 对", printed.getvalue())
+                self.assertEqual(minicheck_judge.main(["judge"] + judge_argv, split=split), 0)
+                self.assertEqual(minicheck_judge.main(["judge"] + judge_argv, split=split), 0)
+            self.assertEqual(len(made), 1)                  # nothing left to judge: the model is not loaded again
+            self.assertIn("还要判 0 对", printed.getvalue())
+            folder = os.path.join(trust, "minicheck_cache", "Bespoke-MiniCheck-7B")
+            kept = main_table.TrueVerdicts([folder]).known
+            self.assertEqual(len(kept), 4)                  # prose and "question + item", Paris and Lyon
+            self.assertTrue(set(kept) <= set(asked.kept))
+            with open(os.path.join(folder, "judge_runs.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)[0]["example"]["labels"], [1, 0])
+
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = posthoc.main(argv + ["--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}"], split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                again = json.load(f)
+            scope = again["scopes"]["长答案三集"]
+            self.assertEqual(scope["verdicts"]["evidence DPO 原样"]["passed"], True)    # settled by TRUE, MiniCheck changes nothing
+            self.assertEqual(scope["verdicts"]["evidence DPO 原样"]["minicheck"], {"passed": False, "why": "风险可靠地更高"})
+            self.assertEqual((scope["figures"]["trustalign"]["risk_minicheck"], scope["figures"]["dpo-evidence"]["risk_minicheck"]), (50.0, 100.0))
+            entries = {(e["kind"], e["opponent"]): e for e in scope["comparisons"]}
+            self.assertEqual(entries["①", "prompt-base"]["write"], "只在 TRUE 下成立，含自判")
+            self.assertEqual(entries["④", "prompt-base"]["write"], "不过，如实写")
+            self.assertEqual(entries["④", "trustalign"]["write"], "还没有结果")
+            self.assertEqual(entries["②", "SC"]["write"], "还没有结果")
+
+
+class MiniCheckJudgeTest(unittest.TestCase):
+    @staticmethod
+    def sentences(text):
+        return [s.strip() + "." for s in text.split(".") if s.strip()]
+
+    def test_the_document_is_cut_as_minicheck_cuts_it(self):
+        count = lambda s: len(s.split())
+        document = "Title: Lake\nOne two. Three four five.\nSix."
+        self.assertEqual(minicheck_judge.sentences_with_newlines(document, self.sentences),
+                         ["Title: Lake.", "\n", "One two.", "Three four five.", "\n", "Six."])
+        self.assertEqual(minicheck_judge.document_chunks(document, 100, count, self.sentences), ["Title: Lake.\nOne two. Three four five.\nSix."])
+        self.assertEqual(minicheck_judge.document_chunks(document, 5, count, self.sentences),
+                         ["Title: Lake.\nOne two.", "Three four five.\nSix."])
+        self.assertEqual(minicheck_judge.document_chunks("", 5, count, self.sentences), [""])
+
+    def test_the_prompt_and_the_probability_of_yes(self):
+        found = minicheck_judge.messages("Doc text.", "A claim.")
+        self.assertEqual(found[1], {"role": "user", "content": "Document: Doc text.\nClaim: A claim."})
+        self.assertTrue(found[0]["content"].startswith("Determine whether the provided claim is consistent"))
+        self.assertTrue(found[0]["content"].endswith('responding with either "Yes" or "No".'))
+        top = [("Yes", math.log(0.6)), ("yes", math.log(0.1)), (" Yes", math.log(0.05)), ("No", math.log(0.2)), (None, math.log(0.01))]
+        self.assertAlmostEqual(minicheck_judge.support_probability(top), 0.7)
+        self.assertAlmostEqual(minicheck_judge.answer_mass(top), 0.9)
+
+    def test_the_example_must_come_out_as_on_the_model_card(self):
+        def judge(p_first, p_second, token="Yes"):
+            return lambda pairs: [(p, [(token, math.log(p)), ("No", math.log(1 - p))]) for p in (p_first, p_second)]
+        self.assertTrue(minicheck_judge.check_example(judge(0.9, 0.1), 0.5)[0])
+        self.assertFalse(minicheck_judge.check_example(judge(0.9, 0.6), 0.5)[0])
+        self.assertFalse(minicheck_judge.check_example(lambda pairs: [(0.0, [(" Yes", math.log(0.9))])] * 2, 0.5)[0])
+
+    def test_judging_needs_the_model_and_its_environment(self):
+        cfg = load_config(None, ["minicheck.model=/no/such/model"])
+        self.assertTrue(any("download_model.py" in problem for problem in minicheck_judge.check_environment(cfg)))
 
 
 class GapPilotTest(unittest.TestCase):

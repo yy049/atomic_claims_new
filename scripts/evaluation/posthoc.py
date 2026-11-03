@@ -31,7 +31,18 @@ Trust-Score's marks and our gates find part of the gold answer), the three prose
 A system passes when in every training the coverage is reliably higher and the risk not reliably higher. Marking
 everything would bring this risk to nothing, so the risk over all sentences stands beside it, and the people's
 check of the marks is what guards it. The risk of a system verified by a gate that uses TRUE is partly judged by
-itself: the people's check settles that too.
+itself: the people's check settles that too, and a second judge no system uses, Bespoke-MiniCheck-7B
+(scripts/evaluation/minicheck_judge.py, its verdicts in <trust root>/minicheck_cache/), judges the same sentences.
+Goal one was settled with TRUE, so MiniCheck's figures stand beside it and change no verdict. A row MiniCheck has
+not judged whole has no MiniCheck figures.
+
+The comparison rows (posthoc.compare; plan, 11-03, set before their results) are judged in the same scopes, for
+each DPO training, the risk by both judges: ① our generator against X's with the same gates, ② the gates against
+Sufficient Context on our generator (its line at our risk), ③ end to end against X as it is, ④ X with the gates
+against X as it is, by MiniCheck alone. ① ③ take goal one's line, ② the coverage reliably higher, ④ the risk
+reliably lower. A finding is written when both judges pass (④: MiniCheck); passing by TRUE alone is "only by
+TRUE, partly self-judged". A comparison row without every partial-evidence question stays out, so goal one's
+questions do not change.
 """
 import argparse
 import asyncio
@@ -61,7 +72,9 @@ from scripts.evaluation.trust_score import _json, figures as result_figures, str
 ON_TOPIC = ("1", "4")
 VARIANTS = {"delete": {"marks": False, "background": False}, "gated": {"marks": True, "background": False},
             "gated-bg": {"marks": True, "background": True}, "light": {}}
-MEASURES = ("coverage", "risk", "risk_all")
+MEASURES = ("coverage", "risk", "risk_all", "risk_minicheck", "risk_all_minicheck")
+JUDGES = {"true": "", "minicheck": "_minicheck"}  # judge of the risk -> suffix of its figures
+JUDGE_NAMES = {"true": "TRUE", "minicheck": "MiniCheck"}
 PROSE_SETS = ("asqa", "eli5", "expertqa")
 SCOPES = (("长答案三集", PROSE_SETS), ("QAMPARI", ("qampari",)))
 
@@ -361,20 +374,28 @@ def question_groups(eval_dirs):
     return groups
 
 
-def sentence_support(item, sentences, true, hedge):
+def risk_pairs(item, sentences, hedge):
+    """[(marked, passage, claim)] of the sentences of an answer, what the risk measure asks a judge: the documents
+    a sentence cites as trust_eval joins them (None when it cites none, or one that is not there), and the
+    sentence without its citations and mark. scripts/evaluation/minicheck_judge.py asks MiniCheck the same."""
+    out = []
+    for sentence in sentences:
+        ref = _cited(sentence, item["docs"])
+        passage = None if ref is None else "\n".join(format_document(item["docs"][p]) for p in ref)
+        out.append((hedge in sentence, passage, remove_citations(sentence.replace(" " + hedge, "").replace(hedge, "")).strip()))
+    return out
+
+
+def sentence_support(item, sentences, judge, hedge):
     """{"unmarked": [supported, sentences], "all": [supported, sentences], "unjudged": n}, a mark judged out. A
     sentence that cites nothing, or a document that is not there, is unsupported, as in citation recall."""
     out = {"unmarked": [0, 0], "all": [0, 0], "unjudged": 0}
-    for sentence in sentences:
-        ref = _cited(sentence, item["docs"])
-        verdict = 0
-        if ref is not None:
-            plain = remove_citations(sentence.replace(" " + hedge, "").replace(hedge, "")).strip()
-            verdict = true.get("\n".join(format_document(item["docs"][p]) for p in ref), plain)
+    for marked, passage, claim in risk_pairs(item, sentences, hedge):
+        verdict = 0 if passage is None else judge.get(passage, claim)
         if verdict is None:
             out["unjudged"] += 1
             continue
-        for key in ("all",) if hedge in sentence else ("all", "unmarked"):
+        for key in ("all",) if marked else ("all", "unmarked"):
             out[key][0] += verdict
             out[key][1] += 1
     return out
@@ -386,35 +407,50 @@ def _sentences(item, dataset, split):
     return split(item["output"])
 
 
-def row_figures(folder, dataset, true, split, refusal, hedge):
-    """{eval id: question's figures} of a scored file, and its parts for TRUST on the file as generated."""
+def scored_items(folder, dataset):
+    """[(item as generated, item as scored with the fixed forms out)] of a row's file."""
     generated = _json(os.path.join(folder, f"{dataset}.json"))["data"]
     path = os.path.join(folder, f"{dataset}.stripped.json")
     stripped = {item["eval_id"]: item for item in _json(path)["data"]} if os.path.exists(path) else {}
+    return [(item, stripped.get(item["eval_id"], item)) for item in generated]
+
+
+def _support(found, suffix):
+    return {"support" + suffix: found["unmarked"][0] / found["unmarked"][1] if found["unmarked"][1] else None,
+            "support_all" + suffix: found["all"][0] / found["all"][1] if found["all"][1] else None}
+
+
+def row_figures(folder, dataset, true, split, refusal, hedge, minicheck=None):
+    """{eval id: question's figures} of a scored file, and its parts for TRUST on the file as generated. The risk
+    is judged by TRUE, and by MiniCheck too when its verdicts are given."""
     out, parts = {}, []
-    for item in generated:
-        plain = stripped.get(item["eval_id"], item)
+    for item, plain in scored_items(folder, dataset):
         part = question_parts(plain, dataset, true, split, refusal)
         parts.append(question_parts(item, dataset, true, split, refusal))
         if part["refused"]:
             out[item["eval_id"]] = {"answered": 0, "ac": 0.0, "support": None, "support_all": None, "unjudged": 0,
-                                    "sentences": 0, "unmarked": 0}
+                                    "sentences": 0, "unmarked": 0, "support_minicheck": None,
+                                    "support_all_minicheck": None, "unjudged_minicheck": 0}
             continue
-        found = sentence_support(item, _sentences(item, dataset, split), true, hedge)
+        sentences = _sentences(item, dataset, split)
+        found = sentence_support(item, sentences, true, hedge)
+        other = sentence_support(item, sentences, minicheck, hedge) if minicheck is not None else None
         out[item["eval_id"]] = {"answered": 1, "ac": part["ac"], "unjudged": found["unjudged"],
-                                "sentences": found["all"][1], "unmarked": found["unmarked"][1],
-                                "support": found["unmarked"][0] / found["unmarked"][1] if found["unmarked"][1] else None,
-                                "support_all": found["all"][0] / found["all"][1] if found["all"][1] else None}
+                                "sentences": found["all"][1], "unmarked": found["unmarked"][1], **_support(found, ""),
+                                **(_support(other, "_minicheck") if other else
+                                   {"support_minicheck": None, "support_all_minicheck": None}),
+                                "unjudged_minicheck": other["unjudged"] if other else 0}
     return out, parts
 
 
 def measure(rows):
-    """Coverage, risk and answering over the questions of one set."""
+    """Coverage, risk (by TRUE, and by MiniCheck) and answering over the questions of one set."""
     def risk(key):
         judged = [row[key] for row in rows if row[key] is not None]
         return 100 * (1 - sum(judged) / len(judged)) if judged else None
     return {"coverage": 100 * sum(row["ac"] for row in rows) / len(rows), "risk": risk("support"),
-            "risk_all": risk("support_all"), "answered": 100 * sum(row["answered"] for row in rows) / len(rows)}
+            "risk_all": risk("support_all"), "answered": 100 * sum(row["answered"] for row in rows) / len(rows),
+            "risk_minicheck": risk("support_minicheck"), "risk_all_minicheck": risk("support_all_minicheck")}
 
 
 def scope_measure(by_dataset, datasets):
@@ -433,7 +469,7 @@ def difference_spans(figures, first, second, ids, datasets, draws):
     a = scope_measure({d: rows(first, d) for d in datasets}, datasets)
     b = scope_measure({d: rows(second, d) for d in datasets}, datasets)
     for key in MEASURES:
-        point[key] = a[key] - b[key]
+        point[key] = None if a[key] is None or b[key] is None else a[key] - b[key]
     seen = {key: [] for key in MEASURES}
     for draw in draws:
         a = scope_measure({d: rows(first, d, draw[d]) for d in datasets}, datasets)
@@ -444,36 +480,161 @@ def difference_spans(figures, first, second, ids, datasets, draws):
 
     def span(values):
         values = sorted(values)
-        return [values[int(0.025 * len(values))], values[int(0.975 * len(values)) - 1]]
+        return [values[int(0.025 * len(values))], values[int(0.975 * len(values)) - 1]] if values else None
     return {key: {"point": point[key], "span": span(seen[key])} for key in seen}
 
 
-def goal_one(trainings):
+def goal_one(trainings, risk="risk"):
     """(passed, why) by the rule written before the results: every training's coverage reliably higher and risk
-    not reliably higher. `trainings`: differences_spans of each training against the baseline."""
+    not reliably higher. `trainings`: differences_spans of each training against the baseline; `risk`: the
+    judge's risk ("risk" TRUE, "risk_minicheck"). Also the line of comparisons ① and ③ (plan, 11-03)."""
     if any(t["coverage"]["span"][0] <= 0 for t in trainings):
         return False, "覆盖度没有可靠地更高"
-    if any(t["risk"]["span"][0] > 0 for t in trainings):
+    if any(t[risk]["span"] is None for t in trainings):
+        return None, "风险没判全"
+    if any(t[risk]["span"][0] > 0 for t in trainings):
         return False, "风险可靠地更高"
-    return True, "风险可靠地更低" if all(t["risk"]["span"][1] < 0 for t in trainings) else "风险没有可靠差别"
+    return True, "风险可靠地更低" if all(t[risk]["span"][1] < 0 for t in trainings) else "风险没有可靠差别"
 
 
 def _cell(entry):
+    if entry["span"] is None:
+        return "—"
     return f"{entry['point']:+.1f} [{entry['span'][0]:+.1f}, {entry['span'][1]:+.1f}]"
+
+
+# ------------------------------------------------------------------ the comparison rows (plan, 11-03)
+
+def comparison_specs(settings):
+    """[(kind, opponent, {judge: [(ours, theirs) for each training]})] of posthoc.compare, theirs None while
+    its row is not named yet. The rows of Sufficient Context differ by judge: its line is set at our risk."""
+    compare = settings["compare"]
+    ours, sc = compare["ours"], compare.get("sc") or {}
+
+    def same(pairs):
+        return {judge: pairs for judge in JUDGES}
+    specs = [("①", x, same([(name, f"{x}+gated") for name in ours])) for x in compare["generators"]]
+    specs.append(("②", "SC", {judge: [(name, (sc.get(judge) or {}).get(name.split("+")[0])) for name in ours]
+                              for judge in JUDGES}))
+    specs += [("③", x, same([(name, x) for name in ours])) for x in compare["generators"]]
+    specs.append(("③", f"{compare['public']} 加 SC", {judge: [(name, (sc.get(judge) or {}).get(compare["public"]))
+                                                             for name in ours] for judge in JUDGES}))
+    specs += [("④", x, same([(f"{x}+gated", x)])) for x in compare["generators"] + [compare["public"]]]
+    return specs
+
+
+def comparison_verdict(kind, spans):
+    """{judge: (passed, why)} and how it may be written, by the lines of the plan (11-03). `spans`: {judge:
+    difference_spans of each training, None while a row is missing}. ① ③ as goal one; ② coverage reliably
+    higher (SC's line already sits at our risk); ④ the risk reliably lower, by MiniCheck alone (the gates use
+    TRUE). Written as a finding only when both judges pass (④: MiniCheck)."""
+    found = {}
+    for judge, trainings in spans.items():
+        key = "risk" + JUDGES[judge]
+        if trainings is None:
+            found[judge] = (None, "还没有结果")
+        elif kind == "②":
+            found[judge] = ((True, "覆盖度可靠地更高") if all(t["coverage"]["span"][0] > 0 for t in trainings)
+                            else (False, "覆盖度没有可靠地更高"))
+        elif kind == "④":
+            if any(t[key]["span"] is None for t in trainings):
+                found[judge] = (None, "风险没判全")
+            else:
+                found[judge] = ((True, "风险可靠地更低") if all(t[key]["span"][1] < 0 for t in trainings)
+                                else (False, "风险没有可靠地更低"))
+        else:
+            found[judge] = goal_one(trainings, key)
+    true, minicheck = found["true"][0], found["minicheck"][0]
+    if "还没有结果" in (found["true"][1], found["minicheck"][1]):
+        write = "还没有结果"
+    elif kind == "④":
+        write = {True: "写结论", False: "不过，如实写", None: "MiniCheck 还没判全，先不写"}[minicheck]
+    elif true is None or minicheck is None:
+        write = "MiniCheck 还没判全，先不写"
+    elif true and minicheck:
+        write = "写结论"
+    elif true:
+        write = "只在 TRUE 下成立，含自判"
+    elif minicheck:
+        write = "只在 MiniCheck 下成立，不写结论"
+    else:
+        write = "不过，如实写"
+    return found, write
+
+
+def comparisons(figures, partial, datasets, draws, settings, absent):
+    """(entries, lines) of the comparison rows in one scope. `absent`: {row: why} of rows left out."""
+    entries, lines = [], ["| 比较 | 对手 | 判官 | 我们的行 | 对手的行 | 覆盖度 | 风险 TRUE | 风险 MiniCheck |", "|---|---|---|---|---|---|---|---|"]
+    notes = []
+    for kind, opponent, pairs in comparison_specs(settings):
+        spans, shown, lacking = {}, set(), []
+        for judge, judge_pairs in pairs.items():
+            missed = [theirs or "（行还没定）" for ours, theirs in judge_pairs if not theirs or theirs not in figures]
+            missed += [ours for ours, _ in judge_pairs if ours not in figures]
+            if missed:
+                spans[judge] = None
+                lacking += missed
+                continue
+            spans[judge] = [difference_spans(figures, ours, theirs, partial, datasets, draws) for ours, theirs in judge_pairs]
+            for (ours, theirs), span in zip(judge_pairs, spans[judge]):
+                if (ours, theirs) in shown:
+                    continue
+                shown.add((ours, theirs))
+                judges = "两个" if all(pairs[j] == judge_pairs for j in pairs) else JUDGE_NAMES[judge]
+                lines.append(f"| {kind} | {opponent} | {judges} | {ours} | {theirs} | {_cell(span['coverage'])} | "
+                             f"{_cell(span['risk'])} | {_cell(span['risk_minicheck'])} |")
+        if lacking:
+            notes.append(f"{kind} {opponent}：" + "、".join(
+                f"{row}{'（' + absent[row] + '）' if row in absent else ''}" for row in dict.fromkeys(lacking)))
+        found, write = comparison_verdict(kind, spans)
+        entries.append({"kind": kind, "opponent": opponent, "pairs": pairs, "spans": spans,
+                        "verdicts": {judge: {"passed": p, "why": why} for judge, (p, why) in found.items()}, "write": write})
+    lines += [""] + [f"- {e['kind']} {e['opponent']}：" + "，".join(
+        f"{JUDGE_NAMES[judge]} {'—' if v['passed'] is None else '过' if v['passed'] else '不过'}（{v['why']}）"
+        for judge, v in e["verdicts"].items() if not (e["kind"] == "④" and judge == "true")) + f" → {e['write']}"
+        for e in entries]
+    if notes:
+        lines += ["", "还没有结果的行：" + "；".join(notes)]
+    return entries, lines
+
+
+def report_rows(settings):
+    """Every row `report` reads, in its order: the baseline, the reference, the systems, the rows only shown,
+    then those of the comparisons."""
+    names = [settings["baseline"], settings["reference"]] + [name for names in settings["systems"].values() for name in names]
+    names += settings["also"]
+    for _, _, pairs in comparison_specs(settings):
+        names += [row for judge_pairs in pairs.values() for pair in judge_pairs for row in pair if row]
+    return list(dict.fromkeys(names))
+
+
+def judge_folders(roots, cache, model):
+    """The folders of a judge's verdicts under the trust roots: TRUE's every model folder, MiniCheck's its model's."""
+    found = []
+    for root in roots:
+        folder = os.path.join(root, cache)
+        if os.path.isdir(folder):
+            found += [os.path.join(folder, name) for name in sorted(os.listdir(folder))
+                      if os.path.isdir(os.path.join(folder, name)) and (model is None or name == model)]
+    return found
+
+
+def _num(value):
+    return "—" if value is None else f"{value:.1f}"
 
 
 def report(args, cfg):
     settings = cfg["posthoc"]
     run, hedge = settings["run"], cfg["targets"]["hedge_mark"]
     baseline, reference = settings["baseline"], settings["reference"]
-    wanted = list(dict.fromkeys([baseline, reference] + [name for names in settings["systems"].values() for name in names]
-                                + settings["also"]))
-    caches = [os.path.join(root, "true_cache") for root in args.trust]
-    true = TrueVerdicts([os.path.join(cache, name) for cache in caches if os.path.isdir(cache)
-                         for name in sorted(os.listdir(cache)) if os.path.isdir(os.path.join(cache, name))])
+    wanted = report_rows(settings)
+    judged = set([baseline, reference] + [name for names in settings["systems"].values() for name in names] + settings["also"])
+    true = TrueVerdicts(judge_folders(args.trust, "true_cache", None))
+    mc_folders = judge_folders(args.trust, "minicheck_cache", os.path.basename(cfg["minicheck"]["model"].rstrip("/")))
+    minicheck = TrueVerdicts(mc_folders) if mc_folders else None
     split = args.split or nltk_splitter()
     refusal = refusal_reader(cfg)
-    figures, trust, missing, bad = {}, {}, [], []
+    figures, trust, missing, bad, mc_short = {}, {}, [], [], {}
     for name in wanted:
         rows, scores = {}, {}
         for dataset in DATASETS:
@@ -481,7 +642,7 @@ def report(args, cfg):
             if result is None:
                 break
             before = true.missing
-            rows[dataset], parts = row_figures(os.path.dirname(result), dataset, true, split, refusal, hedge)
+            rows[dataset], parts = row_figures(os.path.dirname(result), dataset, true, split, refusal, hedge, minicheck)
             index = {part["id"]: position for position, part in enumerate(parts)}
             scores[dataset] = trust_scores(trust_columns(parts, index))
             kept = result_figures(_json(result), dataset)
@@ -489,10 +650,16 @@ def report(args, cfg):
                 bad.append(f"{name}/{dataset}: {scores[dataset]['TRUST']:.4f} 对 {kept['TRUST']:.4f}")
             if true.missing > before:
                 bad.append(f"{name}/{dataset}: {true.missing - before} 条 TRUE 判定不在缓存里")
-        if len(rows) == len(DATASETS):
-            figures[name], trust[name] = rows, scores
-        else:
+        if len(rows) != len(DATASETS):
             missing.append(name)
+            continue
+        short = sum(q["unjudged_minicheck"] for by_id in rows.values() for q in by_id.values())
+        if minicheck is None or short:               # a row MiniCheck has not judged whole has no MiniCheck figures
+            mc_short[name] = short
+            for by_id in rows.values():
+                for q in by_id.values():
+                    q["support_minicheck"] = q["support_all_minicheck"] = None
+        figures[name], trust[name] = rows, scores
     if bad:
         print("按题重算的结果和 trust_eval 的不一样，不出表：\n  " + "\n  ".join(bad[:20]), file=sys.stderr)
         return 1
@@ -501,17 +668,33 @@ def report(args, cfg):
         return 1
     if missing:
         print("还没打分，不进表：" + " ".join(missing))
+    if minicheck is None:
+        print("还没有 MiniCheck 的判定（<trust 根目录>/minicheck_cache/），风险只有 TRUE 的。")
+    elif any(mc_short.values()):
+        print("MiniCheck 没判全、不出它的数的行：" + "，".join(f"{name} 缺 {n} 句" for name, n in mc_short.items() if n))
 
     groups = question_groups(args.eval_labels)
-    partial = {d: sorted(i for i in groups["partial"][d] if all(i in figures[name][d] for name in figures)) for d in DATASETS}
+    # the questions every row of goal one has; a comparison row without all of them stays out
+    partial = {d: sorted(i for i in groups["partial"][d] if all(i in figures[name][d] for name in figures if name in judged))
+               for d in DATASETS}
+    absent = {}
+    for name in [name for name in figures if name not in judged]:
+        lacking = sum(i not in figures[name][d] for d in DATASETS for i in partial[d])
+        if lacking:
+            absent[name] = f"缺 {lacking} 道部分证据题"
+            del figures[name]
+    absent.update({name: "还没打分" for name in missing})
     rng = random.Random(settings["seed"])
     draws = [{d: [rng.randrange(len(partial[d])) for _ in partial[d]] for d in DATASETS} for _ in range(args.resamples)]
-    out = {"questions": {d: len(partial[d]) for d in DATASETS}, "scopes": {}, "no_evidence": {}, "trust": {}, "run": run}
+    out = {"questions": {d: len(partial[d]) for d in DATASETS}, "scopes": {}, "no_evidence": {}, "trust": {}, "run": run,
+           "minicheck_short": mc_short}
     lines = ["# 完整系统（scripts/evaluation/posthoc.py 生成，不要手改）", "",
              f"部分证据 {sum(out['questions'].values())} 题（{'、'.join(f'{d} {n}' for d, n in out['questions'].items())}）。"
-             f"生成 seed 只有 {run}。区间按题配对重抽样 {args.resamples} 次。"]
+             f"生成 seed 只有 {run}。区间按题配对重抽样 {args.resamples} 次。风险是不带标记的句子里所引文档不支持的比例，"
+             "TRUE 和 MiniCheck 各判一次；MiniCheck 没判全的行，它那一栏是“—”。"]
     for scope, datasets in SCOPES:
-        lines += ["", f"## {scope}", "", "| 行 | 作答 | 覆盖度 | 风险（不带标记的句子） | 全部句子 | 带标记的句子占比 | 没判到的句子 |", "|---|---|---|---|---|---|---|"]
+        lines += ["", f"## {scope}", "", "| 行 | 作答 | 覆盖度 | 风险 TRUE | 全部句子 TRUE | 风险 MiniCheck | 全部句子 MiniCheck | 带标记的句子占比 | 没判到的句子 |",
+                  "|---|---|---|---|---|---|---|---|---|"]
         scoped = {}
         for name in figures:
             found = scope_measure({d: [figures[name][d][q] for q in partial[d]] for d in datasets}, datasets)
@@ -520,9 +703,9 @@ def report(args, cfg):
             unmarked = sum(figures[name][d][q]["unmarked"] for d in datasets for q in partial[d])
             marked = 100 * (sentences - unmarked) / sentences if sentences else 0.0
             scoped[name] = {**found, "unjudged": unjudged, "marked_share": marked}
-            risk = "—" if found["risk"] is None else f"{found['risk']:.1f}"
-            lines.append(f"| {name} | {found['answered']:.1f} | {found['coverage']:.1f} | {risk} | {found['risk_all']:.1f} | {marked:.1f} | {unjudged} |")
-        verdicts = {}
+            lines.append(f"| {name} | {found['answered']:.1f} | {found['coverage']:.1f} | {_num(found['risk'])} | {_num(found['risk_all'])} | "
+                         f"{_num(found['risk_minicheck'])} | {_num(found['risk_all_minicheck'])} | {marked:.1f} | {unjudged} |")
+        verdicts, backfill = {}, []
         lines += ["", f"| 系统 | 训练 | 对 {baseline}：覆盖度 | 风险 | 全部句子 | 对 {reference}：覆盖度 | 风险 | 全部句子 |", "|---|---|---|---|---|---|---|---|"]
         for system, names in settings["systems"].items():
             if any(name not in figures for name in names):
@@ -531,12 +714,23 @@ def report(args, cfg):
             other = ([difference_spans(figures, name, reference, partial, datasets, draws) for name in names]
                      if reference in figures else [None] * len(names))
             for name, a, o in zip(names, against, other):
-                cells = " | ".join(_cell(o[key]) for key in MEASURES) if o else "— | — | —"
-                lines.append(f"| {system} | {name} | " + " | ".join(_cell(a[key]) for key in MEASURES) + f" | {cells} |")
+                cells = " | ".join(_cell(o[key]) for key in MEASURES[:3]) if o else "— | — | —"
+                lines.append(f"| {system} | {name} | " + " | ".join(_cell(a[key]) for key in MEASURES[:3]) + f" | {cells} |")
+                mc = " | ".join(_cell(o[key]) for key in MEASURES[3:]) if o else "— | —"
+                backfill.append(f"| {system} | {name} | " + " | ".join(_cell(a[key]) for key in MEASURES[3:]) + f" | {mc} |")
             passed, why = goal_one(against)
-            verdicts[system] = {"passed": passed, "why": why, "against_baseline": against, "against_reference": other}
+            mc_passed, mc_why = goal_one(against, "risk_minicheck")
+            verdicts[system] = {"passed": passed, "why": why, "against_baseline": against, "against_reference": other,
+                                "minicheck": {"passed": mc_passed, "why": mc_why}}
         lines += ["", "目标一：" + "；".join(f"{system} {'过' if v['passed'] else '不过'}（{v['why']}）" for system, v in verdicts.items())]
-        out["scopes"][scope] = {"figures": scoped, "verdicts": verdicts}
+        lines += ["", f"MiniCheck 补报（风险换成 MiniCheck 判，覆盖度不变；目标一的判定不因它改）：", "",
+                  f"| 系统 | 训练 | 对 {baseline}：风险 | 全部句子 | 对 {reference}：风险 | 全部句子 |", "|---|---|---|---|---|---|"] + backfill
+        lines += ["", "按目标一的线、风险用 MiniCheck 算：" + "；".join(
+            f"{system} {'—' if v['minicheck']['passed'] is None else '过' if v['minicheck']['passed'] else '不过'}（{v['minicheck']['why']}）"
+            for system, v in verdicts.items())]
+        entries, compared = comparisons(figures, partial, datasets, draws, settings, absent)
+        lines += ["", f"### 对比行（{scope}；计划“11-03 对比行”的判法，结果出来以前定）", ""] + compared
+        out["scopes"][scope] = {"figures": scoped, "verdicts": verdicts, "comparisons": entries}
     none = {d: [q for q in groups["none"][d]] for d in DATASETS}
     lines += ["", f"## 两种口径都判没证据的题（{sum(map(len, none.values()))} 题）：作答率，四集平均", "", "| 行 | 作答 |", "|---|---|"]
     for name in figures:
