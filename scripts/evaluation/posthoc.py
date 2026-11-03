@@ -41,8 +41,10 @@ each DPO training, the risk by both judges: ① our generator against X's with t
 Sufficient Context on our generator (its line at our risk), ③ end to end against X as it is, ④ X with the gates
 against X as it is, by MiniCheck alone. ① ③ take goal one's line, ② the coverage reliably higher, ④ the risk
 reliably lower. A finding is written when both judges pass (④: MiniCheck); passing by TRUE alone is "only by
-TRUE, partly self-judged". A comparison row without every partial-evidence question stays out, so goal one's
-questions do not change.
+TRUE, partly self-judged". A generator of another size (posthoc.compare.references) answers what a trained 8B
+model is worth beside a larger one, not whether the method works: ① and ③ show it without a verdict, with what
+the line would have said, and ④ judges it. A comparison row without every partial-evidence question stays out,
+so goal one's questions do not change.
 """
 import argparse
 import asyncio
@@ -506,28 +508,32 @@ def _cell(entry):
 # ------------------------------------------------------------------ the comparison rows (plan, 11-03)
 
 def comparison_specs(settings):
-    """[(kind, opponent, {judge: [(ours, theirs) for each training]})] of posthoc.compare, theirs None while
-    its row is not named yet. The rows of Sufficient Context differ by judge: its line is set at our risk."""
+    """[(kind, opponent, {judge: [(ours, theirs) for each training]}, reference)] of posthoc.compare, theirs
+    None while its row is not named yet. The rows of Sufficient Context differ by judge: its line is set at our
+    risk. A reference row (posthoc.compare.references: a generator of another size) is shown in ① and ③, not
+    judged there, and judged in ④ as any generator."""
     compare = settings["compare"]
     ours, sc = compare["ours"], compare.get("sc") or {}
+    generators, references = compare["generators"], compare.get("references") or []
 
     def same(pairs):
         return {judge: pairs for judge in JUDGES}
-    specs = [("①", x, same([(name, f"{x}+gated") for name in ours])) for x in compare["generators"]]
+    specs = [("①", x, same([(name, f"{x}+gated") for name in ours]), x in references) for x in generators + references]
     specs.append(("②", "SC", {judge: [(name, (sc.get(judge) or {}).get(name.split("+")[0])) for name in ours]
-                              for judge in JUDGES}))
-    specs += [("③", x, same([(name, x) for name in ours])) for x in compare["generators"]]
+                              for judge in JUDGES}, False))
+    specs += [("③", x, same([(name, x) for name in ours]), x in references) for x in generators + references]
     specs.append(("③", f"{compare['public']} 加 SC", {judge: [(name, (sc.get(judge) or {}).get(compare["public"]))
-                                                             for name in ours] for judge in JUDGES}))
-    specs += [("④", x, same([(f"{x}+gated", x)])) for x in compare["generators"] + [compare["public"]]]
+                                                             for name in ours] for judge in JUDGES}, False))
+    specs += [("④", x, same([(f"{x}+gated", x)]), False) for x in generators + references + [compare["public"]]]
     return specs
 
 
-def comparison_verdict(kind, spans):
+def comparison_verdict(kind, spans, reference=False):
     """{judge: (passed, why)} and how it may be written, by the lines of the plan (11-03). `spans`: {judge:
     difference_spans of each training, None while a row is missing}. ① ③ as goal one; ② coverage reliably
     higher (SC's line already sits at our risk); ④ the risk reliably lower, by MiniCheck alone (the gates use
-    TRUE). Written as a finding only when both judges pass (④: MiniCheck)."""
+    TRUE). Written as a finding only when both judges pass (④: MiniCheck). A reference row is not judged:
+    what the line would say is shown beside it."""
     found = {}
     for judge, trainings in spans.items():
         key = "risk" + JUDGES[judge]
@@ -559,6 +565,8 @@ def comparison_verdict(kind, spans):
         write = "只在 MiniCheck 下成立，不写结论"
     else:
         write = "不过，如实写"
+    if reference and write != "还没有结果":
+        write = f"参照，不判（照 {kind} 的线：{write}）"
     return found, write
 
 
@@ -566,8 +574,9 @@ def comparisons(figures, partial, datasets, draws, settings, absent):
     """(entries, lines) of the comparison rows in one scope. `absent`: {row: why} of rows left out."""
     entries, lines = [], ["| 比较 | 对手 | 判官 | 我们的行 | 对手的行 | 覆盖度 | 风险 TRUE | 风险 MiniCheck |", "|---|---|---|---|---|---|---|---|"]
     notes = []
-    for kind, opponent, pairs in comparison_specs(settings):
+    for kind, opponent, pairs, reference in comparison_specs(settings):
         spans, shown, lacking = {}, set(), []
+        label = kind + ("（参照）" if reference else "")
         for judge, judge_pairs in pairs.items():
             missed = [theirs or "（行还没定）" for ours, theirs in judge_pairs if not theirs or theirs not in figures]
             missed += [ours for ours, _ in judge_pairs if ours not in figures]
@@ -581,15 +590,15 @@ def comparisons(figures, partial, datasets, draws, settings, absent):
                     continue
                 shown.add((ours, theirs))
                 judges = "两个" if all(pairs[j] == judge_pairs for j in pairs) else JUDGE_NAMES[judge]
-                lines.append(f"| {kind} | {opponent} | {judges} | {ours} | {theirs} | {_cell(span['coverage'])} | "
+                lines.append(f"| {label} | {opponent} | {judges} | {ours} | {theirs} | {_cell(span['coverage'])} | "
                              f"{_cell(span['risk'])} | {_cell(span['risk_minicheck'])} |")
         if lacking:
-            notes.append(f"{kind} {opponent}：" + "、".join(
+            notes.append(f"{label} {opponent}：" + "、".join(
                 f"{row}{'（' + absent[row] + '）' if row in absent else ''}" for row in dict.fromkeys(lacking)))
-        found, write = comparison_verdict(kind, spans)
-        entries.append({"kind": kind, "opponent": opponent, "pairs": pairs, "spans": spans,
+        found, write = comparison_verdict(kind, spans, reference)
+        entries.append({"kind": kind, "opponent": opponent, "reference": reference, "pairs": pairs, "spans": spans,
                         "verdicts": {judge: {"passed": p, "why": why} for judge, (p, why) in found.items()}, "write": write})
-    lines += [""] + [f"- {e['kind']} {e['opponent']}：" + "，".join(
+    lines += [""] + [f"- {e['kind']}{'（参照）' if e['reference'] else ''} {e['opponent']}：" + "，".join(
         f"{JUDGE_NAMES[judge]} {'—' if v['passed'] is None else '过' if v['passed'] else '不过'}（{v['why']}）"
         for judge, v in e["verdicts"].items() if not (e["kind"] == "④" and judge == "true")) + f" → {e['write']}"
         for e in entries]
@@ -603,7 +612,7 @@ def report_rows(settings):
     then those of the comparisons."""
     names = [settings["baseline"], settings["reference"]] + [name for names in settings["systems"].values() for name in names]
     names += settings["also"]
-    for _, _, pairs in comparison_specs(settings):
+    for _, _, pairs, _ in comparison_specs(settings):
         names += [row for judge_pairs in pairs.values() for pair in judge_pairs for row in pair if row]
     return list(dict.fromkeys(names))
 

@@ -172,7 +172,8 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
   also: [ta-repro-b192, evidence, evidence-seed43, align, align-seed43]   # 只进表，不判：原样的行
   compare:                        # 对比行的判法（计划"11-03 对比行"，结果出来以前定）：TRUE 和 MiniCheck 都过才写结论（④ 只看 MiniCheck）
     ours: [dpo-evidence+gated, dpo-evidence-seed43+gated]   # 两次 DPO 训练加闸门，两次都过才算过
-    generators: [prompt-base, prompt-qwen, selfrag, thinkcite]   # ①③④ 的 X（原样的行；加闸门的是 <X>+gated）；还没跑的行报"还没有结果"
+    generators: [prompt-base, selfrag, thinkcite]   # ①③④ 的 X（原样的行；加闸门的是 <X>+gated）；还没跑的行报"还没有结果"
+    references: [prompt-qwen]     # 参照行（11-03 改）：别的规模的生成模型，①③ 只报数、不判（写法里照列原判定），④ 照常判
     public: trustalign            # ④ 也判它；③ 另比它加 SC
     sc: {}                        # ②③ 的 SC 行，做 SC 时填：判官（true / minicheck）-> {起点行（dpo-evidence、dpo-evidence-seed43、trustalign）: SC 的行}
   resamples: 1000

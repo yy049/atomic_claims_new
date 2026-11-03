@@ -5380,14 +5380,30 @@ class PosthocTest(unittest.TestCase):
 
     def test_the_comparison_rows_follow_the_plan(self):
         settings = {"compare": {"ours": ["dpo-evidence+gated", "dpo-evidence-seed43+gated"], "generators": ["prompt-base"],
-                                "public": "trustalign", "sc": {"minicheck": {"dpo-evidence": "dpo-evidence+sc-mc", "trustalign": "trustalign+sc-mc"}}}}
-        specs = {(kind, opponent): pairs for kind, opponent, pairs in posthoc.comparison_specs(settings)}
+                                "references": ["prompt-qwen"], "public": "trustalign",
+                                "sc": {"minicheck": {"dpo-evidence": "dpo-evidence+sc-mc", "trustalign": "trustalign+sc-mc"}}}}
+        found = posthoc.comparison_specs(settings)
+        specs = {(kind, opponent): pairs for kind, opponent, pairs, _ in found}
         self.assertEqual(specs["①", "prompt-base"]["minicheck"], [("dpo-evidence+gated", "prompt-base+gated"), ("dpo-evidence-seed43+gated", "prompt-base+gated")])
         self.assertEqual(specs["②", "SC"]["minicheck"], [("dpo-evidence+gated", "dpo-evidence+sc-mc"), ("dpo-evidence-seed43+gated", None)])
         self.assertEqual(specs["②", "SC"]["true"], [("dpo-evidence+gated", None), ("dpo-evidence-seed43+gated", None)])
         self.assertEqual(specs["③", "prompt-base"]["true"][0], ("dpo-evidence+gated", "prompt-base"))
         self.assertEqual(specs["③", "trustalign 加 SC"]["minicheck"][0], ("dpo-evidence+gated", "trustalign+sc-mc"))
         self.assertEqual(specs["④", "trustalign"]["true"], [("trustalign+gated", "trustalign")])
+        # a generator of another size: shown in ① ③ without a verdict, judged in ④
+        self.assertEqual(sorted(kind for kind, opponent, _, reference in found if opponent == "prompt-qwen" and reference), ["①", "③"])
+        self.assertEqual(specs["④", "prompt-qwen"]["minicheck"], [("prompt-qwen+gated", "prompt-qwen")])
+        self.assertIn("prompt-qwen+gated", posthoc.report_rows({"baseline": "trustalign", "reference": "trustalign+gated", "systems": {},
+                                                                "also": [], **settings}))
+
+    def test_a_reference_row_is_shown_with_what_the_line_would_say(self):
+        def t(coverage, risk, other):
+            return {"coverage": {"span": coverage}, "risk": {"span": risk}, "risk_minicheck": {"span": other}}
+        lower = t([-30, -25], [-5, -2], [-4, -1])
+        found, write = posthoc.comparison_verdict("①", {"true": [lower], "minicheck": [lower]}, reference=True)
+        self.assertEqual(found["true"], (False, "覆盖度没有可靠地更高"))
+        self.assertEqual(write, "参照，不判（照 ① 的线：不过，如实写）")
+        self.assertEqual(posthoc.comparison_verdict("①", {"true": None, "minicheck": None}, reference=True)[1], "还没有结果")
 
     def test_the_report_judges_a_system_against_the_baseline(self):
         split = lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s]

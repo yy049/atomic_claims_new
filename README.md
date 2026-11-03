@@ -1018,6 +1018,7 @@ python scripts/evaluation/posthoc.py report    # 不用卡：outputs_posthoc/rep
   - ① 相同核验比生成模型，② 相同生成模型比核验（SC），③ 端到端，④ 闸门对别的生成模型是否也降风险；
   - 两次 DPO 训练都过才算过，两个判官都过才写结论；④ 只看 MiniCheck；
   - 还没跑的行报"还没有结果"；缺部分证据题的对比行不进比较，目标一的题不变。
+  - 别的规模的生成模型（`posthoc.compare.references`，现在是 `prompt-qwen`）在 ① ③ 只报数、不判，写法里照列原来的线会怎么判；④ 照常判。
 
 ### 风险的第二个判官：MiniCheck
 
