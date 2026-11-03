@@ -1214,6 +1214,26 @@ python scripts/annotation/export_annotation.py --score annotation/marks_check
     评分报部分作答里两种问点"文档不能回答"的比例之差（同一条回答配对，带区间，只作描述、不设判法：
     部分作答太少，见计划第 31 节）和拒答里的这一比例。
 
+标注任务九、十、十一（完整系统的人工核对，计划 11-03）。读 `posthoc.py build` 做出、打过分的行（`--trust`，前面的
+目录优先）和它们来自的第 16 步记录（`run_dir`），两者核验出的回答必须一样；一道题在三张表里只出现一次：
+
+```bash
+python scripts/annotation/export_annotation.py outputs_label_models --system --trust outputs_trust \
+    --from outputs_label_eval outputs_label_eval_full61 \
+    --avoid annotation/eval_records annotation/models_compare annotation/marks_check --out-dir annotation/system_check
+python scripts/annotation/export_annotation.py --score annotation/system_check
+```
+
+- **任务九**（`system.csv`）：evidence DPO 加闸门的两次训练（`SYSTEM_ROWS`）对 TA 公开模型，只抽部分证据的题，列和任务七
+  相同，回答都去掉标记。对 TA 原样（11-02 的主线）每集每次训练"两边都答" 10 题、"只有一边答" 10 题；对 TA 加闸门
+  （`THEIRS`）每集每次训练 10 题，先抽闸门改了 TA 回答的题，不够的从没改的题补（两个对手的回答一样）。评分时对 TA
+  加闸门的比较用闸门改了的题的这一臂、没改的题的所有行；某层只有一次训练有标注时借另一次的行（`folded_weights`）。
+  判法：长答案三集的平均和 QAMPARI 分开，人工偏好差的区间在 0 以上，且含无据内容的回答差的区间下限不在 0 以上。
+- **任务十**（`system_sentences.csv`）：闸门留下的句子，每集带标记、不带标记各 25 句，从所有作答的题里抽，列和任务八的
+  `sentences.csv` 相同。判法（命题 1，按区间）：不带标记的完全有据比例区间下限 ≥ 0.7，带标记的区间整个在 [0.3, 0.7) 里。
+- **任务十一**（`no_evidence.csv`）：两种口径都判没证据、主系统仍作答的题，每集每次训练 5 题，列和任务三相同。判法：
+  四集合在一起，文档能答（能或部分）和回答没有无据内容且切题的比例，区间下限都 ≥ 0.5。
+
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 
 ```bash

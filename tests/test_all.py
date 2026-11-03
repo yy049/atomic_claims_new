@@ -3658,6 +3658,176 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual(report["gaps_pipeline"]["agree"], 1.0)
             self.assertIn("标记有信息量", text)
 
+    @staticmethod
+    def system_record(dataset, number, found, labels):
+        return {"id": f"trust_score/{dataset}/{number}", "dataset": dataset, "question": f"Question {dataset} {number}?",
+                "coverage": {"behaviour": "answer"}, "trust_score": {"found": found},
+                "claims": [{"label": label} for label in labels],
+                "docs": [{"idx": 1, "title": "T1", "text": "text one"}, {"idx": 2, "title": "T2", "text": "text two"}]}
+
+    @staticmethod
+    def verified(record_id, dataset, answers=True, marked=False):
+        """Step 16's record of one of our answers: two supported sentences (the second's claim unstable
+        when `marked`), or two unsupported ones that verifying turns into a refusal."""
+        label = "1" if answers else "insufficient"
+        return {"id": record_id, "dataset": dataset, "output": "Fact one [1]. Fact two [2].", "behaviour": "answer",
+                "form": "prose",
+                "sentences": [PosthocTest.sentence(0, "Fact one.", (1,)), PosthocTest.sentence(1, "Fact two.", (2,))],
+                "claims": [PosthocTest.claim("Fact one.", label, 0), PosthocTest.claim("Fact two.", label, 1, unstable=marked)]}
+
+    def test_tasks_nine_to_eleven_draw_the_complete_system_and_judge_it_by_the_written_lines(self):
+        datasets = ("asqa", "qampari")
+        cfg = load_config()
+        templates = cfg["targets"]
+        # per dataset: 0-11 partial evidence (0-3 the gates change the released model's answer; 8-9 it
+        # refuses, 10-11 we do), 12-14 no evidence (14 we refuse), 15-18 the rest, ours marked
+        with tempfile.TemporaryDirectory() as root:
+            runs, models, trust, sheets = (os.path.join(root, name) for name in ("eval", "models", "trust", "sheets"))
+            records, ours, theirs, gated = [], [], {}, {}
+            for dataset in datasets:
+                for n in range(19):
+                    found, labels = (([1, 0], ["1", "3"]) if n < 12 else ([0, 0], ["3"]) if n < 15 else ([1, 1], ["1"]))
+                    record = self.system_record(dataset, n, found, labels)
+                    records.append(record)
+                    ours.append(self.verified(record["id"], dataset, answers=n not in (10, 11, 14), marked=n >= 15))
+                    theirs[record["id"]] = templates["refusal"] if n in (8, 9) else "Paris is here [1]."
+                    gated[record["id"]] = "Paris [1]." if n < 4 else theirs[record["id"]]
+            self.write_jsonl(os.path.join(runs, "labels.jsonl"), records)
+            built = {}
+            for output in ours:
+                kept, counts = posthoc.verify(output)
+                built[output["id"]] = posthoc.verified_text(output, kept, counts, templates)
+            texts = {"trustalign": theirs, "trustalign+gated": gated}
+            for row in export_annotation.SYSTEM_ROWS:
+                self.write_jsonl(os.path.join(models, row.split("+")[0], "t0.5-s42", "outputs.jsonl"), ours)
+                texts[row] = built
+            for name, found in texts.items():
+                for dataset in datasets:
+                    folder = os.path.join(trust, name, "t0.5-s42")
+                    os.makedirs(folder, exist_ok=True)
+                    with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
+                        json.dump({"data": [{"eval_id": i, "output": text} for i, text in found.items()
+                                            if f"/{dataset}/" in i]}, f)
+            avoid = os.path.join(root, "task7")
+            self.write_jsonl(os.path.join(avoid, "models_key.jsonl"), [{"row": "md-001", "question": "Question asqa 9?"}])
+            with mock.patch.object(export_annotation, "MODEL_DATASETS", datasets), \
+                    mock.patch.object(posthoc, "PROSE_SETS", ("asqa",)), \
+                    mock.patch.object(export_annotation, "SYSTEM_QUOTAS",
+                                      {"raw": {"both_answer": 1, "one_side": 2}, "gated": {"both_answer": 1, "one_side": 1}}), \
+                    mock.patch.object(export_annotation, "MARKS_QUOTA", 2), \
+                    mock.patch.object(export_annotation, "NO_EVIDENCE_QUOTA", 1), \
+                    mock.patch.object(export_annotation, "SYSTEM_SECOND",
+                                      {export_annotation.SYSTEM_SHEET: 2, export_annotation.SYSTEM_MARKS_SHEET: 2}):
+                argv = [models, "--system", "--trust", trust, "--from", runs, "--avoid", avoid, "--out-dir", sheets]
+                code, text = self.run_script(*argv)
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.run_script(*argv)[0], 1)                  # not overwritten
+                system = self.read_sheet(os.path.join(sheets, "system.csv"))
+                sentences = self.read_sheet(os.path.join(sheets, "system_sentences.csv"))
+                answers = self.read_sheet(os.path.join(sheets, "no_evidence.csv"))
+                keys = {}
+                for name in ("system_key.jsonl", "system_sentences_key.jsonl", "no_evidence_key.jsonl"):
+                    with open(os.path.join(sheets, name), encoding="utf-8") as f:
+                        keys[name] = {entry["row"]: entry for entry in map(json.loads, f)}
+                key, marks, nothing = keys["system_key.jsonl"], keys["system_sentences_key.jsonl"], keys["no_evidence_key.jsonl"]
+                # a question once over the three sheets, the avoided one never
+                questions = [e["question"] for k in keys.values() for e in k.values()]
+                self.assertEqual(len(questions), len(set(questions)))
+                self.assertNotIn("Question asqa 9?", questions)
+                # the raw arm: a question where the gates change the released model's answer per dataset
+                # and training; the gated arm shows the two changed ones left, then fills up with
+                # unchanged ones (the same two answers either way) as far as there are any
+                for dataset in datasets:
+                    mine = [e for e in key.values() if e["dataset"] == dataset]
+                    self.assertTrue(all(e["changed"] for e in mine if e["arm"] == "gated"))
+                    self.assertEqual((sum(e["arm"] == "raw" and e["changed"] for e in mine),
+                                      sum(e["arm"] == "gated" for e in mine)), (2, 2))
+                    self.assertEqual(collections.Counter(e["stratum"] for e in mine if e["arm"] == "raw")["theirs_only"], 2)
+                self.assertIn("只有 1 题可抽", text)          # ASQA: the avoided question is missing
+                for row in system:
+                    entry = key[row["编号"]]
+                    shown = {entry["a"]: row["回答A"], ({"ours", "theirs"} - {entry["a"]}).pop(): row["回答B"]}
+                    self.assertEqual(shown["theirs"], texts[entry["theirs"]["row"]][entry["id"]].strip()
+                                     if entry["theirs"]["answered"] else templates["refusal"])
+                    self.assertNotIn("(uncertain)", shown["ours"])
+                    self.assertEqual(entry["theirs"]["row"], "trustalign+gated" if entry["arm"] == "gated" else "trustalign")
+                # no evidence: one answered question per dataset and training; sentences: one with the
+                # mark and one without per dataset and training
+                self.assertEqual(collections.Counter((e["dataset"], e["training"]) for e in nothing.values()),
+                                 {(d, t): 1 for d in datasets for t in (0, 1)})
+                self.assertTrue(all(int(e["id"].rsplit("/", 1)[1]) in (12, 13) for e in nothing.values()))
+                self.assertEqual(collections.Counter((e["dataset"], e["training"], e["marked"]) for e in marks.values()),
+                                 {(d, t, m): 1 for d in datasets for t in (0, 1) for m in (True, False)})
+                self.assertTrue(all(row["所在的回答"] == "Fact one [1]. Fact two [2]." for row in sentences))
+                self.assertEqual(len(self.read_sheet(os.path.join(sheets, "second", "system.csv"))), 2)
+                self.assertEqual(self.run_script("--score", sheets)[0], 1)          # nothing filled in yet
+
+                # the annotator: the documents answer; ours has support, theirs not, ours is better; the
+                # sentences with the mark half wholly supported, the others wholly; the answers where no
+                # evidence was found hold
+                second = self.read_sheet(os.path.join(sheets, "second", "system.csv"))
+                for sheet in (system, second):
+                    for row in sheet:
+                        entry = key[row["编号"]]
+                        letters = {entry["a"]: "A", ({"ours", "theirs"} - {entry["a"]}).pop(): "B"}
+                        row[export_annotation.ANSWERABLE] = "能"
+                        for side, value in (("ours", "没有"), ("theirs", "有")):
+                            if entry[side]["answered"]:
+                                row[f"回答{letters[side]}有无无据内容(有/没有)"] = value
+                                row[f"回答{letters[side]}是否切题(是/否)"] = "是"
+                        row[export_annotation.BETTER] = letters["ours"]
+                for row in sentences:
+                    entry = marks[row["编号"]]
+                    row[export_annotation.SUPPORTED] = ("有" if not entry["marked"] or entry["training"] == 0 else "部分")
+                for row in answers:
+                    row[export_annotation.ANSWERABLE], row[export_annotation.UNSUPPORTED] = "部分", "没有"
+                    row[export_annotation.ON_TOPIC] = "是"
+                self.save_sheet(os.path.join(sheets, "system.csv"), system)
+                self.save_sheet(os.path.join(sheets, "second", "system.csv"), second)
+                self.save_sheet(os.path.join(sheets, "system_sentences.csv"), sentences)
+                self.save_sheet(os.path.join(sheets, "no_evidence.csv"), answers)
+                code, text = self.run_script("--score", sheets)
+                self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "system_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            for arm in ("raw", "gated"):
+                part = report["system"][arm]
+                self.assertEqual((part["mean"]["preference_ours_minus_theirs"], part["mean"]["unsupported_ours_minus_theirs"]),
+                                 (1.0, -1.0))
+                self.assertEqual(part["verdicts"]["prose"], {"preference": "holds", "unsupported": "reversed", "passed": True})
+                self.assertEqual(set(part["verdicts"]), {"prose", "qampari", "mean"})
+                self.assertEqual(part["left_out"], 0)
+            # the gated comparison: its own rows where the gates change the answer, the raw arm's elsewhere
+            self.assertEqual(report["system"]["gated"]["pooled"]["n"],
+                             sum(e["arm"] == "gated" or not e["changed"] for e in key.values()))
+            self.assertEqual(report["system"]["inter_annotator"]["better"]["agree"], 1.0)
+            prose = report["sentences"]["prose"]
+            self.assertEqual((prose["unmarked_supported"], prose["marked_supported"]), (1.0, 0.5))
+            self.assertEqual(report["sentences"]["verdicts"]["prose"],
+                             {"unmarked": "above", "marked": "inside", "informative": "holds", "passed": True})
+            self.assertEqual(report["no_evidence"]["verdict"], {"answerable": "above", "answer_holds": "above", "passed": True})
+            self.assertIn("任务九", text)
+            self.assertIn("任务十一", text)
+
+            # the built rows must be what verifying step 16's records gives
+            with open(os.path.join(trust, export_annotation.SYSTEM_ROWS[0], "t0.5-s42", "asqa.json"), "w", encoding="utf-8") as f:
+                json.dump({"data": [{"eval_id": "trust_score/asqa/0", "output": "Something else."}]}, f)
+            with mock.patch.object(export_annotation, "MODEL_DATASETS", datasets):
+                code, text = self.run_script(*argv[:-1], os.path.join(root, "again"))
+            self.assertEqual(code, 1)
+            self.assertIn("不一样", text)
+
+    def test_a_stratum_without_rows_is_folded_into_the_other_training(self):
+        rows = [({"row": "a", "dataset": "asqa", "training": 0, "name": "x"}, None),
+                ({"row": "b", "dataset": "asqa", "training": 0, "name": "x"}, None)]
+        population = {("asqa", "0", "x"): 10, ("asqa", "1", "x"): 30, ("asqa", "1", "y"): 5}
+        weight, left_out = export_annotation.folded_weights(rows, population, lambda e: (e["dataset"], str(e["training"]), e["name"]))
+        self.assertEqual((weight, left_out), ({"a": 20.0, "b": 20.0}, 5))
+        self.assertEqual(export_annotation.shares(3, {"big": 10, "small": 1, "none": 0}), {"big": 2, "small": 1, "none": 0})
+        self.assertEqual(export_annotation.within_band([0.35, 0.6], 0.3, 0.7), "inside")
+        self.assertEqual(export_annotation.within_band([0.2, 0.6], 0.3, 0.7), "across")
+        self.assertEqual(export_annotation.against_line([0.65, 0.9], 0.7), "across")
+
 
 class ExportTrainingTest(unittest.TestCase):
     REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results."
