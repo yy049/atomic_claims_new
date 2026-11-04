@@ -3058,6 +3058,10 @@ def score_system_sentences(sheet_dir, sampling, unknown):
     return part
 
 
+def _answer_holds(human):
+    return None if human["unsupported"] is None or human["on_topic"] is None else not human["unsupported"] and human["on_topic"]
+
+
 def no_evidence_figures(rows, weight):
     """Over [(entry, annotation)] of no_evidence.csv: the share of the questions the documents
     answer at least in part; of the answers that say nothing the documents do not and answer the
@@ -3065,8 +3069,7 @@ def no_evidence_figures(rows, weight):
     def share(test):
         return _weighted_share([(e, test(h)) for e, h in rows], weight)
     return {"answerable": share(lambda h: None if h["answerable"] is None else h["answerable"] != "no"),
-            "answer_holds": share(lambda h: None if h["unsupported"] is None or h["on_topic"] is None
-                                  else not h["unsupported"] and h["on_topic"]),
+            "answer_holds": share(_answer_holds),
             "unsupported": share(lambda h: h["unsupported"]),
             "off_topic": share(lambda h: None if h["on_topic"] is None else not h["on_topic"])}
 
@@ -3074,24 +3077,49 @@ def no_evidence_figures(rows, weight):
 def score_no_evidence(sheet_dir, sampling, unknown):
     """Task eleven: no_evidence_figures per dataset and over all four pooled by the answers of each
     training, with the verdict by the interval of the pooled shares: both the documents answer and
-    the answer holds at least BREAK_EVEN of the time."""
+    the answer holds at least BREAK_EVEN of the time. With a second annotator's sheet (second/, added
+    on 11-04 after the first one's results: 18 of the 40 were borderline), the same line judges
+    each annotator's labels, how the two agree is reported, and the finding is written as passed
+    only when it passes for both (user, 11-04)."""
     key = {entry["row"]: entry for entry in _jsonl(os.path.join(sheet_dir, NO_EVIDENCE_KEY))}
-    humans, found = read_record_annotations(os.path.join(sheet_dir, NO_EVIDENCE_SHEET))
-    unknown.update(found)
-    rows = [(key[row], human) for row, human in humans.items() if row in key
-            and (human["answerable"] or human["unsupported"] is not None or human["on_topic"] is not None)]
-    if not rows:
-        return None
+
     def stratum(entry):
         return entry["dataset"], str(entry["training"]), "answered"
-    weight, left_out = folded_weights(rows, _population(sampling["no_evidence"]), stratum)
-    part = summary_with_intervals(rows, weight, no_evidence_figures, stratum, summary=scope_summary)
-    part["left_out"] = left_out
-    if "pooled" in part:
-        answerable = against_line(part["pooled"]["intervals"].get("answerable"), BREAK_EVEN)
-        holds = against_line(part["pooled"]["intervals"].get("answer_holds"), BREAK_EVEN)
-        part["verdict"] = {"answerable": answerable, "answer_holds": holds,
-                           "passed": answerable == "above" and holds == "above"}
+
+    def scored(path):
+        humans, found = read_record_annotations(path)
+        unknown.update(found)
+        rows = [(key[row], human) for row, human in humans.items() if row in key
+                and (human["answerable"] or human["unsupported"] is not None or human["on_topic"] is not None)]
+        if not rows:
+            return None, humans
+        weight, left_out = folded_weights(rows, _population(sampling["no_evidence"]), stratum)
+        part = summary_with_intervals(rows, weight, no_evidence_figures, stratum, summary=scope_summary)
+        part["left_out"] = left_out
+        if "pooled" in part:
+            answerable = against_line(part["pooled"]["intervals"].get("answerable"), BREAK_EVEN)
+            holds = against_line(part["pooled"]["intervals"].get("answer_holds"), BREAK_EVEN)
+            part["verdict"] = {"answerable": answerable, "answer_holds": holds,
+                               "passed": answerable == "above" and holds == "above"}
+        return part, humans
+
+    part, first = scored(os.path.join(sheet_dir, NO_EVIDENCE_SHEET))
+    second_path = os.path.join(sheet_dir, SECOND, NO_EVIDENCE_SHEET)
+    if part is None or not os.path.exists(second_path):
+        return part
+    other, second = scored(second_path)
+    if other is None:
+        return part
+    both = [row for row in second if row in first and row in key]
+    part["second"] = other
+    part["inter_annotator"] = {
+        "answerable": agreement([(first[r]["answerable"], second[r]["answerable"]) for r in both]),
+        "answerable_or_not": agreement([(None if first[r]["answerable"] is None else first[r]["answerable"] != "no",
+                                         None if second[r]["answerable"] is None else second[r]["answerable"] != "no") for r in both]),
+        "unsupported": agreement([(first[r]["unsupported"], second[r]["unsupported"]) for r in both]),
+        "answer_holds": agreement([(_answer_holds(first[r]), _answer_holds(second[r])) for r in both])}
+    passed = [p.get("verdict", {}).get("passed") for p in (part, other)]
+    part["write"] = "过" if all(passed) else "只在一位标注者下过" if any(passed) else "不过"
     return part
 
 
@@ -3175,10 +3203,21 @@ def score_system(sheet_dir):
             print(f"  {label}（{figures['n']} 题）：文档能答（能或部分）{_share_text(figures, 'answerable')}；回答没有无据内容"
                   f"且切题 {_share_text(figures, 'answer_holds')}；含无据内容 {_share_text(figures, 'unsupported')}，不切题 "
                   f"{_share_text(figures, 'off_topic')}")
-        if part.get("verdict"):
-            value = part["verdict"]
-            print(f"  判定（合在一起，区间对 {BREAK_EVEN:.0%}，两条都要过）：文档能答 {LINE_NAMES.get(value['answerable'], '—')}；"
-                  f"回答本身 {LINE_NAMES.get(value['answer_holds'], '—')} → {'过' if value['passed'] else '不过'}")
+        for who, mine in (("", part), ("第二位标注者：", part.get("second"))):
+            if mine and mine.get("verdict"):
+                if who:
+                    figures = mine["pooled"]
+                    print(f"  {who}合在一起（{figures['n']} 题）：文档能答 {_share_text(figures, 'answerable')}；回答没有无据内容且切题 "
+                          f"{_share_text(figures, 'answer_holds')}")
+                value = mine["verdict"]
+                print(f"  {who}判定（合在一起，区间对 {BREAK_EVEN:.0%}，两条都要过）：文档能答 {LINE_NAMES.get(value['answerable'], '—')}；"
+                      f"回答本身 {LINE_NAMES.get(value['answer_holds'], '—')} → {'过' if value['passed'] else '不过'}")
+        if part.get("inter_annotator"):
+            names = {"answerable": "文档能否回答（能 / 部分 / 不能）", "answerable_or_not": "文档能不能答（能或部分 / 不能）",
+                     "unsupported": "有无无据内容", "answer_holds": "回答是否站得住"}
+            print("  两位标注者：" + "；".join(f"{names[field]}一致 {value['agree']:.1%}（κ={_number(value['kappa'])}，{value['n']} 条）"
+                                         for field, value in part["inter_annotator"].items() if value))
+            print(f"  写法（11-04 定：两人各判，都过才写过）：{part['write']}")
         if part["left_out"]:
             print(f"  有 {part['left_out']} 道题所在的层两次训练都没有标注，没算进去")
     print(f"\n详细结果 -> {os.path.join(sheet_dir, 'system_score.json')}")

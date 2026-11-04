@@ -1,0 +1,18 @@
+# The packages Self-RAG's long-form script (retrieval_lm/run_long_form_static.py at commit 1fcdc420 of
+# github.com/AkariAsai/self-rag) needs, at the versions its requirements.txt pins where it pins them; the rest of
+# that file (deepspeed, peft, flash-attn, openai, ...) serves training and other evaluations. vLLM 0.2.6 brings
+# torch 2.1.2 (CUDA 12.1), which needs numpy 1. bin_to_safetensors.py runs here too (torch, safetensors).
+# Into a Python 3.10 environment of its own:
+#
+#   conda create -n selfrag python=3.10 -y
+#   conda activate selfrag
+#   pip install -r scripts/evaluation/requirements-selfrag.txt
+#   python -c "import vllm, torch, transformers; print(vllm.__version__, torch.__version__, transformers.__version__, torch.cuda.is_available())"
+vllm==0.2.6
+transformers==4.36.2
+tokenizers==0.15.0
+jsonlines
+numpy<2
+sentencepiece
+protobuf
+safetensors

@@ -8,6 +8,7 @@ import io
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -32,8 +33,9 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (download_model, eval_overlap, gap_pilot, main_table, minicheck_judge, pick_ta_checkpoint,
-                                 posthoc, refusal_auroc, select_checkpoint, sufficient_context, trust_score)
+from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
+                                 pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, sufficient_context,
+                                 trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -3787,6 +3789,9 @@ class ExportAnnotationTest(unittest.TestCase):
                 self.save_sheet(os.path.join(sheets, "second", "system.csv"), second)
                 self.save_sheet(os.path.join(sheets, "system_sentences.csv"), sentences)
                 self.save_sheet(os.path.join(sheets, "no_evidence.csv"), answers)
+                # task eleven's second annotator (11-04) finds something unsupported in every answer
+                self.save_sheet(os.path.join(sheets, "second", "no_evidence.csv"),
+                                [{**row, export_annotation.UNSUPPORTED: "有"} for row in answers])
                 code, text = self.run_script("--score", sheets)
                 self.assertEqual(code, 0, text)
             with open(os.path.join(sheets, "system_score.json"), encoding="utf-8") as f:
@@ -3807,6 +3812,12 @@ class ExportAnnotationTest(unittest.TestCase):
             self.assertEqual(report["sentences"]["verdicts"]["prose"],
                              {"unmarked": "above", "marked": "inside", "informative": "holds", "passed": True})
             self.assertEqual(report["no_evidence"]["verdict"], {"answerable": "above", "answer_holds": "above", "passed": True})
+            # the same line judges each annotator; written as passed only when both pass
+            self.assertEqual(report["no_evidence"]["second"]["verdict"]["passed"], False)
+            self.assertEqual(report["no_evidence"]["write"], "只在一位标注者下过")
+            self.assertEqual((report["no_evidence"]["inter_annotator"]["answerable"]["agree"],
+                              report["no_evidence"]["inter_annotator"]["answer_holds"]["agree"]), (1.0, 0.0))
+            self.assertIn("只在一位标注者下过", text)
             self.assertIn("任务九", text)
             self.assertIn("任务十一", text)
 
@@ -5793,6 +5804,207 @@ class SufficientContextTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(sufficient_context.main(argv + ["--force"], split=split), 1)
             self.assertIn("读不出标签", err.getvalue())
+
+
+class SelfRagTest(unittest.TestCase):
+    SPLIT = staticmethod(lambda text: [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()])
+    A, B, C = ({"title": t, "text": f"{t} text."} for t in ("Lake", "Hill", "Wood"))
+
+    @staticmethod
+    def _load(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_segments_are_rebuilt_as_its_script_writes_them_and_every_sentence_cites(self):
+        intermediate = ["[Retrieval]",                      # the root: no text
+                        "[Relevant]Paris is the capital.It has the Louvre.[Fully supported][Utility:5]",
+                        "[Relevant]Paris is the capital.It has the Louvre.[Fully supported][Utility:5]",   # repeated: skipped
+                        "[Irrelevant][Retrieval]<paragraph>x</paragraph>",   # empty once postprocessed: kept, takes a document
+                        "[Relevant] Lyon is second[Partially supported][Continue to Use Evidence] too.[Retrieval]more"]
+        self.assertEqual(selfrag.segments(intermediate),
+                         ["Paris is the capital.It has the Louvre.", "", "Lyon is second[Continue to Use Evidence] too."])
+        result = {"intermediate": intermediate, "docs": [self.B, self.A, self.C], "output": "ignored [1]."}
+        output, found = selfrag.convert_answer(result, [self.A, self.B, self.C], "asqa", self.SPLIT)
+        self.assertEqual(output, "Paris is the capital [2]. It has the Louvre [2]. Lyon is second too [3].")
+        self.assertEqual((found["segments"], found["several"], found["empty_segments"], found["no_document"],
+                          found["read_from_output"], found["empty_answers"]), (2, 1, 1, 0, 0, 0))
+        # every sentence trust_eval splits off has its citation
+        self.assertTrue(all(re.search(r"\[\d+\]", s) for s in self.SPLIT(output)))
+
+    def test_in_qampari_every_item_cites_its_segment(self):
+        result = {"intermediate": ["[Retrieval]", "[Relevant]Amelie, Delicatessen[Fully supported]",
+                                   "[Relevant]and Alien Resurrection.[Fully supported]"], "docs": [self.C, self.A]}
+        output, found = selfrag.convert_answer(result, [self.A, self.B, self.C], "qampari", self.SPLIT)
+        self.assertEqual(output, "Amelie [3], Delicatessen [3], and Alien Resurrection [1].")
+        items = main_table._qampari_items(output)                # as Trust-Score and the risk split it
+        self.assertEqual(len(items), 3)
+        self.assertTrue(all(re.search(r"\[\d+\]", x) for x in items))
+        self.assertEqual(found["several"], 1)
+
+    def test_its_output_is_read_when_the_segments_do_not_match_its_documents(self):
+        result = {"intermediate": [], "docs": [self.B, {"title": "Elsewhere", "text": "?"}],
+                  "output": "Paris is here [1]. Lyon is there [2]."}
+        output, found = selfrag.convert_answer(result, [self.A, self.B], "eli5", self.SPLIT)
+        self.assertEqual(output, "Paris is here [2]. Lyon is there.")    # a document not among the question's: no citation
+        self.assertEqual((found["read_from_output"], found["no_document"]), (1, 1))
+        self.assertEqual(selfrag.convert_answer({"intermediate": ["[Retrieval]"], "docs": []}, [self.A], "asqa", self.SPLIT)[0], "")
+        self.assertEqual(selfrag.postprocess(" [Relevant]A.</s>"), "A.")
+        self.assertEqual(selfrag.fix_spacing("A.B 3.5"), "A. B 3. 5")    # its own spacing, kept
+
+    def _setup(self, root, chunk=3):
+        evals, code, model = (os.path.join(root, n) for n in ("eval", "code", "model"))
+        for folder in (evals, os.path.join(code, "retrieval_lm"), model):
+            os.makedirs(folder)
+        files = {}
+        for rel in ("retrieval_lm/run_long_form_static.py", "retrieval_lm/utils.py"):
+            with open(os.path.join(code, rel), "w", encoding="utf-8") as f:
+                f.write(f"# {rel}\n")
+            files[rel] = selfrag._sha256(os.path.join(code, rel))
+        docs = [{"title": f"T{i}", "text": f"Text {i}.", "answers_found": [1, 0]} for i in range(6)]
+        for dataset in main_table.DATASETS:
+            with open(os.path.join(evals, f"{dataset}_eval_top100_calibrated.json"), "w", encoding="utf-8") as f:
+                json.dump([{"question": f"{dataset} question {n}?", "answers": [["x"]], "docs": docs} for n in range(5)], f)
+        labels = os.path.join(root, "labels")
+        os.makedirs(labels)
+        with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+            for dataset in main_table.DATASETS:
+                for n in range(5):                             # questions 1 and 3 are the partial-evidence ones
+                    found = [1, 0] if n in (1, 3) else [0, 0]
+                    f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": found},
+                                        "claims": [{"label": "1"}, {"label": "3"}] if n in (1, 3) else [{"label": "3"}]}) + "\n")
+        cfg = os.path.join(root, "cfg.yaml")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"paths": {"evidence": {"trust_score": evals}},
+                       "selfrag": {"code": code, "model": model, "files": files, "chunk": chunk, "trial": 2,
+                                   "out_dir": os.path.join(root, "out")}}, f)      # JSON is YAML
+        return cfg, labels, code
+
+    @staticmethod
+    def _fake_launch(calls, fail=()):
+        def launch(cmd, env, log):
+            calls.append((cmd, env["CUDA_VISIBLE_DEVICES"]))
+            inputs = SelfRagTest._load(cmd[cmd.index("--input_file") + 1])
+            if os.path.basename(cmd[cmd.index("--input_file") + 1]) in fail:
+                return 1
+            data = []
+            for item in inputs:                                # as run_long_form_static.py saves a result
+                data.append({**item, "docs": [item["docs"][1]], "output": "It is so [1].",
+                             "intermediate": ["[Retrieval]", "[Relevant]It is so.[Fully supported][Utility:5]"]})
+            with open(cmd[cmd.index("--output_file") + 1], "w", encoding="utf-8") as f:
+                json.dump({"data": data, "args": []}, f)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("selfrag_shim: model loaded in 2.0 s (vLLM 0.2.6, gpu_memory_utilization 0.3)\n")
+            return 0
+        return launch
+
+    def test_run_shares_chunks_resumes_and_converts_into_a_row(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg, labels, code = self._setup(root)
+            base = ["--config", cfg, "--eval-labels", labels]
+            calls = []
+            command = ["run", "--stage", "full", "--gpus", "0,3", "--python", "/env/python"] + base
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                with mock.patch.object(selfrag, "_launch", self._fake_launch(calls, fail={"001.json"})):
+                    self.assertEqual(selfrag.main(command), 1)
+                self.assertIn("失败的块", err.getvalue())
+                done = len(calls)
+                with mock.patch.object(selfrag, "_launch", self._fake_launch(calls)):
+                    self.assertEqual(selfrag.main(command), 0)
+            self.assertEqual(done, 8)                             # 4 sets x 2 chunks of 3 and 2 questions
+            self.assertEqual(len(calls) - done, 4)                # then only the chunks that failed
+            self.assertEqual({gpu for _, gpu in calls}, {"0", "3"})
+            cmd = next(c for c, _ in calls if "/qampari/" in c[c.index("--input_file") + 1])
+            self.assertEqual(cmd[:4], ["/env/python", selfrag.SHIM, "0.3", os.path.join(code, "retrieval_lm", "run_long_form_static.py")])
+            self.assertEqual(cmd[cmd.index("--task") + 1], "asqa")          # QAMPARI borrows asqa's instruction
+            self.assertIn("always_retrieve", cmd)
+            asked = SelfRagTest._load(cmd[cmd.index("--input_file") + 1])
+            self.assertEqual(len(asked[0]["docs"]), 5)            # trust.ndoc
+            out = os.path.join(root, "trust")
+            argv = ["convert", "--stage", "full", "--trust-dir", out] + base
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(selfrag.main(argv, split=self.SPLIT), 0)
+            written = self._load(os.path.join(out, "selfrag", "t0.5-s42", "qampari.json"))
+            self.assertEqual([i["eval_id"] for i in written["data"]], [f"trust_score/qampari/{n}" for n in range(5)])
+            first = written["data"][0]
+            self.assertEqual((first["output"], first["output_selfrag"], first["answers"], len(first["docs"])),
+                             ("It is so [2].", "It is so [1].", [["x"]], 5))
+            self.assertEqual(written["config"]["task"], "asqa")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(selfrag.main(argv, split=self.SPLIT), 1)          # no writing over without --force
+                self.assertIn("--force", err.getvalue())
+                self.assertEqual(selfrag.main(argv + ["--force"], split=self.SPLIT), 0)
+                # inputs made under other settings are not mixed with these
+                self.assertEqual(selfrag.main(["run", "--stage", "full", "--gpus", "0", "--set", "selfrag.chunk=4"] + base), 1)
+                self.assertIn("chunk", err.getvalue())
+
+    def test_the_trial_estimates_card_days_and_the_rule_picks_the_stage(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg, labels, code = self._setup(root, chunk=100)
+            base = ["--config", cfg, "--eval-labels", labels]
+            calls = []
+            with mock.patch.object(selfrag, "_launch", self._fake_launch(calls)), contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(selfrag.main(["run", "--stage", "trial", "--gpus", "1"] + base), 0)
+                self.assertEqual(len(calls), 4)                   # one chunk of selfrag.trial questions per set
+                folder = os.path.join(root, "out", "trial")
+                for (d, k) in [(d, "000") for d in main_table.DATASETS]:   # 2 questions in 2 + 2 * 20 seconds
+                    path = selfrag.meta_path(folder, d, k)
+                    meta = self._load(path)
+                    self.assertEqual((meta["questions"], meta["load_seconds"]), (2, 2.0))
+                    meta["seconds"] = 42.0
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(meta, f)
+                self.assertEqual(selfrag.main(["estimate"] + base), 0)
+                found = self._load(os.path.join(folder, "estimate.json"))
+                self.assertEqual(found["rates"]["asqa"], 20.0)
+                self.assertAlmostEqual(found["card_days"]["full"], 4 * (20 * 5 + 2) / 86400)
+                self.assertAlmostEqual(found["card_days"]["partial"], 4 * (20 * 2 + 2) / 86400)
+                self.assertEqual(found["choice"], "full")
+                self.assertEqual(selfrag.main(["estimate", "--set", "selfrag.budget_card_days=0.003"] + base), 0)
+                self.assertIn("跑 partial", printed.getvalue())
+                self.assertEqual(selfrag.main(["run", "--stage", "partial", "--gpus", "1"] + base), 0)
+            asked = self._load(os.path.join(root, "out", "partial", "inputs", "eli5", "000.json"))
+            self.assertEqual([a["eval_id"] for a in asked], ["trust_score/eli5/1", "trust_score/eli5/3"])
+            with open(os.path.join(code, "retrieval_lm", "utils.py"), "a", encoding="utf-8") as f:
+                f.write("# changed\n")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(selfrag.main(["run", "--stage", "partial", "--gpus", "1"] + base), 1)
+            self.assertIn("不一样", err.getvalue())                # a changed checkout does not run
+
+    def test_the_shim_sets_the_memory_share_and_runs_the_script_as_main(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "fake", "vllm"))
+            os.makedirs(os.path.join(root, "theirs"))
+            with open(os.path.join(root, "fake", "vllm", "__init__.py"), "w", encoding="utf-8") as f:
+                f.write("__version__ = '0.2.6'\nclass LLM:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n")
+            with open(os.path.join(root, "theirs", "helper.py"), "w", encoding="utf-8") as f:
+                f.write("NAME = 'theirs'\n")
+            with open(os.path.join(root, "theirs", "script.py"), "w", encoding="utf-8") as f:
+                f.write("import json, sys\nfrom vllm import LLM\nfrom helper import NAME\n"
+                        "if __name__ == '__main__':\n    print(json.dumps([LLM(model='m', dtype='half').kwargs, NAME, sys.argv[1:]]))\n")
+            done = subprocess.run([sys.executable, selfrag.SHIM, "0.3", os.path.join(root, "theirs", "script.py"), "--task", "asqa"],
+                                  capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.join(root, "fake")})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            lines = done.stdout.strip().splitlines()
+            self.assertRegex(lines[0], r"selfrag_shim: model loaded in [\d.]+ s \(vLLM 0\.2\.6, gpu_memory_utilization 0\.3\)")
+            self.assertEqual(json.loads(lines[1]), [{"model": "m", "dtype": "half", "gpu_memory_utilization": 0.3}, "theirs",
+                                                    ["--task", "asqa"]])
+
+    def test_pickled_weights_get_safetensors_names_and_the_config_holds(self):
+        self.assertEqual(bin_to_safetensors.safetensors_name("pytorch_model-00001-of-00002.bin"), "model-00001-of-00002.safetensors")
+        self.assertEqual(bin_to_safetensors.safetensors_name("pytorch_model.bin"), "model.safetensors")
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(bin_to_safetensors.main([root, root]), 1)        # an existing directory is not written into
+        self.assertIn("不覆盖", err.getvalue())
+        cfg = load_config()
+        s = cfg["selfrag"]
+        self.assertEqual(set(s["tasks"]), set(cfg["trust"]["datasets"]))
+        self.assertTrue(set(s["tasks"].values()) <= {"asqa", "eli5"})        # the two long-form tasks its script knows
+        args = [str(a) for a in s["args"]]
+        self.assertEqual(int(args[args.index("--ndocs") + 1]), cfg["trust"]["ndoc"])
+        self.assertEqual(args[args.index("--mode") + 1], "always_retrieve")
+        self.assertEqual(set(s["files"]), {"retrieval_lm/run_long_form_static.py", "retrieval_lm/utils.py"})
+        self.assertIn("selfrag", cfg["posthoc"]["compare"]["generators"])
+        self.assertEqual(cfg["posthoc"]["rows"]["selfrag"], ["gated"])
 
 
 class GapPilotTest(unittest.TestCase):

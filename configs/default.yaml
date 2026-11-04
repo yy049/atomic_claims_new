@@ -155,6 +155,7 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
     trustalign: [delete, gated, light]
     prompt-base: [gated]          # 对比行（11-03）：相同核验比生成模型
     prompt-qwen: [gated]
+    selfrag: [gated]              # 对比行（11-04）：Self-RAG（scripts/evaluation/selfrag.py convert 写原样的行）
   light_rows: [dpo-evidence, dpo-evidence-seed43, trustalign]   # 轻量版要先跑 DeBERTa 的行
   light:
     support_line: 0.5             # DeBERTa 到这个分才算支持（和离线核算一样，没有调）
@@ -215,6 +216,24 @@ sufficient_context:               # 对比行 Sufficient Context 的完整版（
   logprobs: 20                    # 读第一个 token 的前这么多个 log 概率
   gpu_memory_utilization: 0.5     # P(True) 的 8B 评分模型
   penalty: 1.0                    # 逻辑回归的 L2，同 sklearn 默认的 C = 1
+
+selfrag:                          # 对比行 Self-RAG（计划 11-03、11-04；scripts/evaluation/selfrag.py）
+  download: /data/t_2014041/models/selfrag_llama2_7b   # download_model.py 下载 selfrag/selfrag_llama2_7b（MIT）的这个提交；权重只有 pickle
+  revision: 190261383b0779ff66d2f95a73c7ad267d94b820
+  model: /data/t_2014041/models/selfrag_llama2_7b-safetensors   # bin_to_safetensors.py 从 download 转出来的（只反序列化张量），跑的是这个
+  code: /data/t_2014041/25_yy/projects/self-rag   # github.com/AkariAsai/self-rag（MIT）在这个提交的检出，只读，不改
+  commit: 1fcdc420e48f50a7d7ab1ece5494221b93252e99
+  files:                          # 用到的两个文件在这个提交的 sha256，每次跑以前核对
+    retrieval_lm/run_long_form_static.py: 3bdaecd4dfc92b40b8541ade08ed1c053e22e965738e14ac5069ced851cc3acc
+    retrieval_lm/utils.py: 1d0c2cf9043d725cba2ac21c399b264dbd5e4d58935068284d69cbb291401d5c
+  tasks: {asqa: asqa, eli5: eli5, qampari: asqa, expertqa: eli5}   # 脚本只认 asqa、eli5 两个长答案任务；另两个借用现成的说明（11-04 用户定）
+  args: [--ndocs, "5", --max_new_tokens, "300", --threshold, "0.2", --use_grounding, --use_utility, --use_seqscore,
+         --max_depth, "7", --mode, always_retrieve]   # 它 README 里 ASQA 的命令；--ndocs 要和 trust.ndoc 相同
+  gpu_memory_utilization: 0.3     # 7B 半精度约 13.5 GB；脚本不设，vLLM 默认要整卡的 0.9
+  chunk: 100                      # 每个集按这么多题切块，一块跑一次脚本：停了接着跑，几张卡分着跑
+  trial: 20                       # 测时间：每个集的前 20 题
+  budget_card_days: 3             # 全量估出来超过这么多卡天，就只跑部分证据题（11-04 用户定，同 Think&Cite）
+  out_dir: outputs_selfrag
 
 dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo/dpo_pairs.py export）
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）

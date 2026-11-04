@@ -1061,6 +1061,26 @@ python scripts/evaluation/trust_score.py score <那些行>      # TRUE；再跑 
 - **行：** `posthoc.compare.sc` 每行写明加 SC 的行、定阈值的判官和对齐的行，共 8 行：两次 DPO 训练各两个判官（②），TA 公开对两次训练各两个判官（③）。行写到 `outputs_trust/<行>/t0.5-s42/`，旁边的 `sc.json` 记阈值、两种评法的结果和回归系数；`outputs_sc/build.md` 汇总。
 - 已有的文件都跳过，断了重跑同一条命令；`build` 不覆盖已有的行，要重做加 `--force`。
 
+### 对比行：Self-RAG
+
+比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。
+
+```bash
+python scripts/evaluation/download_model.py selfrag/selfrag_llama2_7b <selfrag.download> --revision <selfrag.revision>
+python scripts/evaluation/bin_to_safetensors.py <selfrag.download> <selfrag.model>   # selfrag 环境：pickle 权重只按张量读，转成 safetensors
+bash scripts/evaluation/run_selfrag.sh trial                # 每集前 20 题测时间（4 张卡）
+python scripts/evaluation/selfrag.py estimate               # 估卡天；超过 3 卡天就只跑部分证据题
+bash scripts/evaluation/run_selfrag.sh full 6               # 或 partial；卡数自定
+python scripts/evaluation/selfrag.py convert --stage full   # trust_eval 环境（要 nltk）-> outputs_trust/selfrag/t0.5-s42/
+```
+
+- **脚本原样跑：** `AkariAsai/self-rag`（MIT）提交 `1fcdc420` 的 `retrieval_lm/run_long_form_static.py`，单独检出（`selfrag.code`），用到的两个文件每次跑以前核对 sha256（`selfrag.files`）。参数照它 README 里 ASQA 的命令（`selfrag.args`：5 篇文档、always_retrieve、深度 7、束宽 2）。贪心解码加束搜索，结果确定，只跑一次。它不写 TA 的拒答句。
+- **环境：** 单独一个（`scripts/evaluation/requirements-selfrag.txt`：vLLM 0.2.6、transformers 4.36.2）。它每个 token 要 32000 个 log 概率，后来的 vLLM 不让要这么多。`selfrag_shim.py` 只把 vLLM 的显存比例设成 `selfrag.gpu_memory_utilization`（脚本不设，vLLM 默认要整卡的 0.9），别的不动。
+- **任务说明：** 脚本只认 `asqa`、`eli5` 两个长答案任务。QAMPARI 借用 `asqa` 的说明，ExpertQA 借用 `eli5` 的（`selfrag.tasks`，11-04 用户定）。
+- **切块：** 每集按 `selfrag.chunk` 题一块，一块跑一次脚本，几张卡分着跑；断了重跑同一条命令，只跑没做完的块。做完一块会写 `.meta.json`，记秒数和载入模型的时间。`outputs_selfrag/<阶段>/inputs/manifest.json` 记下切块时的设置，设置变了就不接着跑。
+- **转换：** 按它保存的 `intermediate` 重建每一段（它自己拼输出也是这么做的），每段对上它所用的文档。段里每一句（QAMPARI 是每个逗号分开的项）都带这段的引用，编号改成题目 5 篇文档里的编号（11-04 用户定，对它有利）。QAMPARI 的段之间用逗号接，免得一项跨两段。文字照它的，只去掉它留下的控制符。重建的段和文档对不上时，改读它输出里的引用。`convert` 打印各集的段数、不止一句的段、空回答等。
+- `convert` 不覆盖已有的行，要重写加 `--force`。
+
 ### v2 的 SFT 数据
 
 在原来的导出后面，加 `SFT_Cited_Text` 里 SFT 没见过的 QAMPARI 记录，目标的写法不变（第二阶段计划 11-02）。
