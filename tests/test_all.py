@@ -5827,7 +5827,7 @@ class SelfRagTest(unittest.TestCase):
         output, found = selfrag.convert_answer(result, [self.A, self.B, self.C], "asqa", self.SPLIT)
         self.assertEqual(output, "Paris is the capital [2]. It has the Louvre [2]. Lyon is second too [3].")
         self.assertEqual((found["segments"], found["several"], found["empty_segments"], found["no_document"],
-                          found["read_from_output"], found["empty_answers"]), (2, 1, 1, 0, 0, 0))
+                          found["read_from_output"], found["empty_answers"], found["with_control_tokens"]), (2, 1, 1, 0, 0, 0, 1))
         # every sentence trust_eval splits off has its citation
         self.assertTrue(all(re.search(r"\[\d+\]", s) for s in self.SPLIT(output)))
 
@@ -5914,7 +5914,8 @@ class SelfRagTest(unittest.TestCase):
             self.assertEqual(len(calls) - done, 4)                # then only the chunks that failed
             self.assertEqual({gpu for _, gpu in calls}, {"0", "3"})
             cmd = next(c for c, _ in calls if "/qampari/" in c[c.index("--input_file") + 1])
-            self.assertEqual(cmd[:4], ["/env/python", selfrag.SHIM, "30", os.path.join(code, "retrieval_lm", "run_long_form_static.py")])
+            self.assertEqual(cmd[:5], ["/env/python", selfrag.SHIM, "--keep-special-tokens", "30",
+                                      os.path.join(code, "retrieval_lm", "run_long_form_static.py")])
             self.assertEqual(cmd[cmd.index("--task") + 1], "asqa")          # QAMPARI borrows asqa's instruction
             self.assertIn("always_retrieve", cmd)
             asked = SelfRagTest._load(cmd[cmd.index("--input_file") + 1])
@@ -5936,6 +5937,14 @@ class SelfRagTest(unittest.TestCase):
                 # inputs made under other settings are not mixed with these
                 self.assertEqual(selfrag.main(["run", "--stage", "full", "--gpus", "0", "--set", "selfrag.chunk=4"] + base), 1)
                 self.assertIn("chunk", err.getvalue())
+                manifest = os.path.join(root, "out", "full", "inputs", "manifest.json")
+                made = self._load(manifest)
+                del made["settings"]["skip_special_tokens"]        # answers written with the reflection tokens left out
+                with open(manifest, "w", encoding="utf-8") as f:
+                    json.dump(made, f)
+                self.assertEqual(selfrag.main(["run", "--stage", "full", "--gpus", "0"] + base), 1)
+                self.assertIn("skip_special_tokens", err.getvalue())
+                self.assertEqual(selfrag.main(argv + ["--force"], split=self.SPLIT), 1)
 
     def test_the_trial_estimates_card_days_and_the_rule_picks_the_stage(self):
         with tempfile.TemporaryDirectory() as root:
@@ -5988,28 +5997,34 @@ class SelfRagTest(unittest.TestCase):
                 os.makedirs(os.path.join(root, "fake", package))
             os.makedirs(os.path.join(root, "theirs"))
             with open(os.path.join(root, "fake", "vllm", "__init__.py"), "w", encoding="utf-8") as f:
-                f.write("__version__ = '0.2.6'\nclass LLM:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n")
+                f.write("__version__ = '0.2.6'\nclass LLM:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n"
+                        "class SamplingParams:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n")
             with open(os.path.join(root, "fake", "torch", "__init__.py"), "w", encoding="utf-8") as f:
                 f.write("import os\nclass cuda:\n    @staticmethod\n    def mem_get_info():\n"
                         "        return int(os.environ['FREE_GIB']) * 2 ** 30, 140 * 2 ** 30\n")
             with open(os.path.join(root, "theirs", "helper.py"), "w", encoding="utf-8") as f:
                 f.write("NAME = 'theirs'\n")
             with open(os.path.join(root, "theirs", "script.py"), "w", encoding="utf-8") as f:
-                f.write("import json, sys\nfrom vllm import LLM\nfrom helper import NAME\n"
-                        "if __name__ == '__main__':\n    print(json.dumps([LLM(model='m', dtype='half').kwargs, NAME, sys.argv[1:]]))\n")
+                f.write("import json, sys\nfrom vllm import LLM, SamplingParams\nfrom helper import NAME\n"
+                        "if __name__ == '__main__':\n    print(json.dumps([LLM(model='m', dtype='half').kwargs, NAME, sys.argv[1:],\n"
+                        "                      SamplingParams(temperature=0.0, logprobs=32000).kwargs]))\n")
 
-            def shim(free):
-                return subprocess.run([sys.executable, selfrag.SHIM, "30", os.path.join(root, "theirs", "script.py"), "--task", "asqa"],
+            def shim(free, *flags):
+                return subprocess.run([sys.executable, selfrag.SHIM, *flags, "30", os.path.join(root, "theirs", "script.py"), "--task", "asqa"],
                                       capture_output=True, text=True,
                                       env={**os.environ, "PYTHONPATH": os.path.join(root, "fake"), "FREE_GIB": str(free)})
 
-            done = shim(60)
+            done = shim(60, "--keep-special-tokens")
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = done.stdout.strip().splitlines()
-            self.assertRegex(lines[0], r"selfrag_shim: model loaded in [\d.]+ s \(vLLM 0\.2\.6, gpu_memory_utilization 0\.786, 60\.0 of 140\.0 GiB free\)")
-            kwargs, name, rest = json.loads(lines[1])
+            self.assertRegex(lines[0], r"selfrag_shim: model loaded in [\d.]+ s \(vLLM 0\.2\.6, gpu_memory_utilization 0\.786, "
+                                       r"60\.0 of 140\.0 GiB free, skip_special_tokens False\)")
+            kwargs, name, rest, sampling = json.loads(lines[1])
             self.assertEqual((kwargs["model"], kwargs["dtype"], name, rest), ("m", "half", "theirs", ["--task", "asqa"]))
             self.assertAlmostEqual(kwargs["gpu_memory_utilization"], 110 / 140)
+            self.assertEqual(sampling, {"temperature": 0.0, "logprobs": 32000, "skip_special_tokens": False})   # as its README decodes
+            done = shim(60)                                   # without the flag its sampling is left as it is
+            self.assertEqual(json.loads(done.stdout.strip().splitlines()[1])[3], {"temperature": 0.0, "logprobs": 32000})
             done = shim(20)                                   # less free than the run takes: it does not start
             self.assertEqual((done.returncode, done.stdout), (3, ""))
             self.assertIn("不够 30 GiB", done.stderr)

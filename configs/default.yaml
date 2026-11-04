@@ -229,6 +229,8 @@ selfrag:                          # 对比行 Self-RAG（计划 11-03、11-04；
   tasks: {asqa: asqa, eli5: eli5, qampari: asqa, expertqa: eli5}   # 脚本只认 asqa、eli5 两个长答案任务；另两个借用现成的说明（11-04 用户定）
   args: [--ndocs, "5", --max_new_tokens, "300", --threshold, "0.2", --use_grounding, --use_utility, --use_seqscore,
          --max_depth, "7", --mode, always_retrieve]   # 它 README 里 ASQA 的命令；--ndocs 要和 trust.ndoc 相同
+  skip_special_tokens: false      # 照它 README 的用法保留特殊符号：反思标记是特殊符号，vLLM 默认从文字里删掉，长答案脚本就看不到
+                                  # [Retrieval]、每题只写一段（脚本没设这个参数；11-04 测时间时发现，改）
   gpu_memory_gib: 30              # 一次跑自己要的显存：权重约 13.5 GB、激活、KV 缓存。vLLM 0.2.6 把卡上别人用的也算进比例里，
                                   # selfrag_shim.py 起模型前量空余，比例设成"别人已用的 + 这么多"；空的不够就不跑（11-04 改）
   chunk: 100                      # 每个集按这么多题切块，一块跑一次脚本：停了接着跑，几张卡分着跑

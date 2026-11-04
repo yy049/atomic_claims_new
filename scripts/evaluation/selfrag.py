@@ -12,11 +12,14 @@ then step 16, posthoc.py build, trust_score.py score, minicheck_judge.py judge a
 The script: retrieval_lm/run_long_form_static.py of github.com/AkariAsai/self-rag (MIT licence) at selfrag.commit,
 in a checkout of its own (selfrag.code; the files it uses are checked against selfrag.files before a run), run in
 an environment of its own (vLLM 0.2.6: it asks for the log probability of each of 32,000 tokens, which later vLLM
-versions refuse) through selfrag_shim.py, which only sets how much of the card vLLM takes (selfrag.gpu_memory_gib for
-this run; the script leaves vLLM's default share, 0.9 of the card, and vLLM 0.2.6 counts other processes' memory
-in it). The weights are the Hub's pickles turned into safetensors by bin_to_safetensors.py, which
-unpickles tensors only. Its settings are those its README gives for ASQA (selfrag.args: the first 5 documents,
-always retrieve, depth 7, beam 2). It knows two long-form tasks, each with an instruction of its own: QAMPARI takes
+versions refuse) through selfrag_shim.py, which changes two things only. It sets how much of the card vLLM takes
+(selfrag.gpu_memory_gib for this run; the script leaves vLLM's default share, 0.9 of the card, and vLLM 0.2.6 counts
+other processes' memory in it). And it decodes as Self-RAG's README does, its special tokens kept in the text
+(selfrag.skip_special_tokens: false): the long-form script does not say, and vLLM's default leaves out the
+reflection tokens the script reads, [Retrieval] among them, so it would write one segment (plan, 11-04). The
+weights are the Hub's pickles turned into safetensors by bin_to_safetensors.py, which unpickles tensors only.
+Its settings are those its README gives for ASQA (selfrag.args: the first 5 documents, always retrieve, depth 7,
+beam 2). It knows two long-form tasks, each with an instruction of its own: QAMPARI takes
 asqa's and ExpertQA eli5's (selfrag.tasks; user, 11-04). It decodes greedily and keeps the best of a beam, so one
 run is its answer, in a folder named posthoc.run like the other rows'. It never writes Trust-Score's refusal.
 
@@ -145,6 +148,7 @@ def convert_answer(result, docs, dataset, split):
     """(the answer as trust_eval reads it, what converting found) of one of the script's results ("intermediate",
     "docs": one per segment, "output"); `docs` are the question's documents."""
     found = collections.Counter()
+    found["with_control_tokens"] += any(t in p for p in result.get("intermediate") or [] for t in CONTROL + LEFT_IN)
     kept, used = segments(result.get("intermediate") or []), result.get("docs") or []
     if len(kept) == len(used):
         pairs = [(clean(text), doc_number(doc, docs)) for text, doc in zip(kept, used)]
@@ -191,7 +195,8 @@ def settings_of(cfg, stage):
     """What a stage's inputs and answers depend on, kept in its manifest (not the memory, which sizes the cache)."""
     s = cfg["selfrag"]
     return {"stage": stage, "chunk": s["chunk"], "trial": s["trial"] if stage == "trial" else None, "tasks": s["tasks"],
-            "args": [str(a) for a in s["args"]], "model": s["model"], "commit": s["commit"], "ndoc": cfg["trust"]["ndoc"]}
+            "args": [str(a) for a in s["args"]], "model": s["model"], "commit": s["commit"], "ndoc": cfg["trust"]["ndoc"],
+            "skip_special_tokens": s["skip_special_tokens"]}
 
 
 def changed_settings(made, settings):
@@ -258,7 +263,8 @@ def check_code(cfg):
 
 def command(cfg, python, dataset, inputs, output, cache):
     s = cfg["selfrag"]
-    return [python, SHIM, str(s["gpu_memory_gib"]), os.path.join(s["code"], SCRIPT),
+    keep = [] if s["skip_special_tokens"] else ["--keep-special-tokens"]
+    return [python, SHIM, *keep, str(s["gpu_memory_gib"]), os.path.join(s["code"], SCRIPT),
             "--model_name", s["model"], "--task", s["tasks"][dataset], "--input_file", inputs, "--output_file", output,
             "--download_dir", cache, *[str(a) for a in s["args"]]]
 
@@ -432,7 +438,8 @@ def convert(args, cfg, split=None):
         # ASCII JSON: trust_eval opens the file with the locale's encoding
         _save(os.path.join(out, f"{dataset}.json"), json.dumps({"data": items, "config": meta}))
         print(f"{dataset}：{len(items)} 题，{found['segments']} 段（不止一句或一项的 {found['several']}），"
-              f"空回答 {found['empty_answers']}，找不到文档的段 {found['no_document']}，按它的输出读引用的 {found['read_from_output']}", flush=True)
+              f"空回答 {found['empty_answers']}，找不到文档的段 {found['no_document']}，按它的输出读引用的 {found['read_from_output']}，"
+              f"文字里有反思标记的 {found['with_control_tokens']}", flush=True)
     print(f"-> {out}；接着第 16 步、posthoc.py build、trust_score.py score {ROW} {ROW}+gated。")
     return 0
 
