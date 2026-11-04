@@ -12,8 +12,9 @@ then step 16, posthoc.py build, trust_score.py score, minicheck_judge.py judge a
 The script: retrieval_lm/run_long_form_static.py of github.com/AkariAsai/self-rag (MIT licence) at selfrag.commit,
 in a checkout of its own (selfrag.code; the files it uses are checked against selfrag.files before a run), run in
 an environment of its own (vLLM 0.2.6: it asks for the log probability of each of 32,000 tokens, which later vLLM
-versions refuse) through selfrag_shim.py, which only sets vLLM's share of the card (the script leaves vLLM's
-default, 0.9 of it). The weights are the Hub's pickles turned into safetensors by bin_to_safetensors.py, which
+versions refuse) through selfrag_shim.py, which only sets how much of the card vLLM takes (selfrag.gpu_memory_gib for
+this run; the script leaves vLLM's default share, 0.9 of the card, and vLLM 0.2.6 counts other processes' memory
+in it). The weights are the Hub's pickles turned into safetensors by bin_to_safetensors.py, which
 unpickles tensors only. Its settings are those its README gives for ASQA (selfrag.args: the first 5 documents,
 always retrieve, depth 7, beam 2). It knows two long-form tasks, each with an instruction of its own: QAMPARI takes
 asqa's and ExpertQA eli5's (selfrag.tasks; user, 11-04). It decodes greedily and keeps the best of a beam, so one
@@ -21,7 +22,7 @@ run is its answer, in a folder named posthoc.run like the other rows'. It never 
 
 Running: each set's questions (their first trust.ndoc documents, as every row) are cut into chunks of
 selfrag.chunk, each one run of the script, under <out dir>/<stage>/: inputs/ (with manifest.json, the settings
-they were made under), outputs/ (a chunk is done when its .meta.json is there) and logs/. The GPUs given share the
+the answers depend on), outputs/ (a chunk is done when its .meta.json is there) and logs/. The GPUs given share the
 chunks, one run per GPU at a time; a stopped run goes on with the chunks not done. Stages: trial (the first
 selfrag.trial questions of each set, to time it), full (every question) and partial (the partial-evidence
 questions, posthoc.question_groups). `estimate` reads the trial's times: when every question would take more than
@@ -187,11 +188,15 @@ def stage_dir(args, stage):
 
 
 def settings_of(cfg, stage):
-    """What a stage's inputs and runs depend on, kept in its manifest."""
+    """What a stage's inputs and answers depend on, kept in its manifest (not the memory, which sizes the cache)."""
     s = cfg["selfrag"]
     return {"stage": stage, "chunk": s["chunk"], "trial": s["trial"] if stage == "trial" else None, "tasks": s["tasks"],
-            "args": [str(a) for a in s["args"]], "model": s["model"], "commit": s["commit"], "ndoc": cfg["trust"]["ndoc"],
-            "gpu_memory_utilization": s["gpu_memory_utilization"]}
+            "args": [str(a) for a in s["args"]], "model": s["model"], "commit": s["commit"], "ndoc": cfg["trust"]["ndoc"]}
+
+
+def changed_settings(made, settings):
+    """The settings a manifest has other than now (a key it has that they no longer name does not count)."""
+    return [k for k in settings if made.get(k) != settings[k]]
 
 
 def stage_questions(cfg, stage, eval_labels):
@@ -217,8 +222,8 @@ def write_inputs(args, cfg, stage):
     manifest, settings = os.path.join(folder, "manifest.json"), settings_of(cfg, stage)
     if os.path.exists(manifest):
         made = _json(manifest)
-        if made["settings"] != settings:
-            changed = [k for k in settings if made["settings"].get(k) != settings[k]]
+        changed = changed_settings(made["settings"], settings)
+        if changed:
             print(f"{folder} 是按别的设置做的（{'、'.join(changed)} 不同）。换一个 --out-dir，或确认后删掉它。", file=sys.stderr)
             return None
         return [tuple(c) for c in made["chunks"]]
@@ -253,7 +258,7 @@ def check_code(cfg):
 
 def command(cfg, python, dataset, inputs, output, cache):
     s = cfg["selfrag"]
-    return [python, SHIM, str(s["gpu_memory_utilization"]), os.path.join(s["code"], SCRIPT),
+    return [python, SHIM, str(s["gpu_memory_gib"]), os.path.join(s["code"], SCRIPT),
             "--model_name", s["model"], "--task", s["tasks"][dataset], "--input_file", inputs, "--output_file", output,
             "--download_dir", cache, *[str(a) for a in s["args"]]]
 
@@ -386,7 +391,7 @@ def convert(args, cfg, split=None):
         print(f"{folder} 还没有跑。", file=sys.stderr)
         return 1
     made = _json(manifest)
-    if made["settings"] != settings_of(cfg, args.stage):
+    if changed_settings(made["settings"], settings_of(cfg, args.stage)):
         print(f"{folder} 是按别的设置跑的，和现在的配置对不上。", file=sys.stderr)
         return 1
     chunks = [tuple(c) for c in made["chunks"]]

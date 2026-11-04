@@ -11,8 +11,8 @@
 # runner in CONDA_ENV_RUNNER (default trust_eval; it needs PyYAML) and Self-RAG's script in SELFRAG_ENV (default
 # selfrag, vLLM 0.2.6: scripts/evaluation/requirements-selfrag.txt).
 # GPUs: SELFRAG_GPUS=2,5 names them. Without it, the N with the most free memory, each with at least
-# MIN_FREE_MIB free (default 50000: selfrag.gpu_memory_utilization = 0.3 of an H200 is about 42 GB), are picked
-# here at once (scripts/common/pick_gpus.sh).
+# MIN_FREE_MIB free (default 36000: a run takes selfrag.gpu_memory_gib = 30 GiB, and selfrag_shim.py stops one
+# on a card with less free when it starts), are picked here at once (scripts/common/pick_gpus.sh).
 # A run stopped half-way goes on where it left off: chunks already done are skipped.
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid>
 
@@ -37,7 +37,7 @@ source scripts/common/find_env.sh
     || { echo "ERROR: no PyYAML in $ENV_BIN on $(hostname) - set CONDA_ENV_RUNNER"; exit 1; }
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export CUDA_DEVICE_ORDER=PCI_BUS_ID              # make CUDA indices match nvidia-smi
-MIN_FREE_MIB=${MIN_FREE_MIB:-50000}
+MIN_FREE_MIB=${MIN_FREE_MIB:-36000}
 source scripts/common/pick_gpus.sh
 if [ -n "${SELFRAG_GPUS:-}" ]; then
     GPUS=$(tr -d ' ' <<< "$SELFRAG_GPUS")

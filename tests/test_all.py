@@ -34,8 +34,8 @@ from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
-                                 pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, sufficient_context,
-                                 trust_score)
+                                 pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim,
+                                 sufficient_context, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -5914,7 +5914,7 @@ class SelfRagTest(unittest.TestCase):
             self.assertEqual(len(calls) - done, 4)                # then only the chunks that failed
             self.assertEqual({gpu for _, gpu in calls}, {"0", "3"})
             cmd = next(c for c, _ in calls if "/qampari/" in c[c.index("--input_file") + 1])
-            self.assertEqual(cmd[:4], ["/env/python", selfrag.SHIM, "0.3", os.path.join(code, "retrieval_lm", "run_long_form_static.py")])
+            self.assertEqual(cmd[:4], ["/env/python", selfrag.SHIM, "30", os.path.join(code, "retrieval_lm", "run_long_form_static.py")])
             self.assertEqual(cmd[cmd.index("--task") + 1], "asqa")          # QAMPARI borrows asqa's instruction
             self.assertIn("always_retrieve", cmd)
             asked = SelfRagTest._load(cmd[cmd.index("--input_file") + 1])
@@ -5942,6 +5942,16 @@ class SelfRagTest(unittest.TestCase):
             cfg, labels, code = self._setup(root, chunk=100)
             base = ["--config", cfg, "--eval-labels", labels]
             calls = []
+            with mock.patch.object(selfrag, "_launch", self._fake_launch(calls, fail={"000.json"})), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(selfrag.main(["run", "--stage", "trial", "--gpus", "1"] + base), 1)
+            # a manifest written before the memory setting left it (11-04) goes on as it is
+            manifest = os.path.join(root, "out", "trial", "inputs", "manifest.json")
+            made = self._load(manifest)
+            made["settings"]["gpu_memory_utilization"] = 0.3
+            with open(manifest, "w", encoding="utf-8") as f:
+                json.dump(made, f)
+            calls.clear()
             with mock.patch.object(selfrag, "_launch", self._fake_launch(calls)), contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(selfrag.main(["run", "--stage", "trial", "--gpus", "1"] + base), 0)
                 self.assertEqual(len(calls), 4)                   # one chunk of selfrag.trial questions per set
@@ -5970,24 +5980,39 @@ class SelfRagTest(unittest.TestCase):
                 self.assertEqual(selfrag.main(["run", "--stage", "partial", "--gpus", "1"] + base), 1)
             self.assertIn("不一样", err.getvalue())                # a changed checkout does not run
 
-    def test_the_shim_sets_the_memory_share_and_runs_the_script_as_main(self):
+    def test_the_shim_leaves_the_run_its_memory_and_runs_the_script_as_main(self):
+        gib = selfrag_shim.GIB
+        self.assertAlmostEqual(selfrag_shim.share(30, 60 * gib, 140 * gib), 110 / 140)   # others use 80 GiB, this run 30
         with tempfile.TemporaryDirectory() as root:
-            os.makedirs(os.path.join(root, "fake", "vllm"))
+            for package in ("vllm", "torch"):
+                os.makedirs(os.path.join(root, "fake", package))
             os.makedirs(os.path.join(root, "theirs"))
             with open(os.path.join(root, "fake", "vllm", "__init__.py"), "w", encoding="utf-8") as f:
                 f.write("__version__ = '0.2.6'\nclass LLM:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n")
+            with open(os.path.join(root, "fake", "torch", "__init__.py"), "w", encoding="utf-8") as f:
+                f.write("import os\nclass cuda:\n    @staticmethod\n    def mem_get_info():\n"
+                        "        return int(os.environ['FREE_GIB']) * 2 ** 30, 140 * 2 ** 30\n")
             with open(os.path.join(root, "theirs", "helper.py"), "w", encoding="utf-8") as f:
                 f.write("NAME = 'theirs'\n")
             with open(os.path.join(root, "theirs", "script.py"), "w", encoding="utf-8") as f:
                 f.write("import json, sys\nfrom vllm import LLM\nfrom helper import NAME\n"
                         "if __name__ == '__main__':\n    print(json.dumps([LLM(model='m', dtype='half').kwargs, NAME, sys.argv[1:]]))\n")
-            done = subprocess.run([sys.executable, selfrag.SHIM, "0.3", os.path.join(root, "theirs", "script.py"), "--task", "asqa"],
-                                  capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.join(root, "fake")})
+
+            def shim(free):
+                return subprocess.run([sys.executable, selfrag.SHIM, "30", os.path.join(root, "theirs", "script.py"), "--task", "asqa"],
+                                      capture_output=True, text=True,
+                                      env={**os.environ, "PYTHONPATH": os.path.join(root, "fake"), "FREE_GIB": str(free)})
+
+            done = shim(60)
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = done.stdout.strip().splitlines()
-            self.assertRegex(lines[0], r"selfrag_shim: model loaded in [\d.]+ s \(vLLM 0\.2\.6, gpu_memory_utilization 0\.3\)")
-            self.assertEqual(json.loads(lines[1]), [{"model": "m", "dtype": "half", "gpu_memory_utilization": 0.3}, "theirs",
-                                                    ["--task", "asqa"]])
+            self.assertRegex(lines[0], r"selfrag_shim: model loaded in [\d.]+ s \(vLLM 0\.2\.6, gpu_memory_utilization 0\.786, 60\.0 of 140\.0 GiB free\)")
+            kwargs, name, rest = json.loads(lines[1])
+            self.assertEqual((kwargs["model"], kwargs["dtype"], name, rest), ("m", "half", "theirs", ["--task", "asqa"]))
+            self.assertAlmostEqual(kwargs["gpu_memory_utilization"], 110 / 140)
+            done = shim(20)                                   # less free than the run takes: it does not start
+            self.assertEqual((done.returncode, done.stdout), (3, ""))
+            self.assertIn("不够 30 GiB", done.stderr)
 
     def test_pickled_weights_get_safetensors_names_and_the_config_holds(self):
         self.assertEqual(bin_to_safetensors.safetensors_name("pytorch_model-00001-of-00002.bin"), "model-00001-of-00002.safetensors")
