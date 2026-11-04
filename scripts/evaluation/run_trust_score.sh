@@ -1,13 +1,16 @@
 #!/bin/bash
 # Step 15 on the GPU node (C3-H200) without PBS: scripts/evaluation/trust_score.py generate or score for every
 # row in the background, detached from the terminal (it goes on after you log out), one GPU per
-# row, with its output in logs/trust-<generate|score|auroc>-<row>-<timestamp>.out. auroc runs
-# scripts/evaluation/refusal_auroc.py score (the refusal's log probability, for the AUROC; as generate for the GPUs).
+# row, with its output in logs/trust-<generate|score|auroc|sc-sample|sc-ptrue>-<row>-<timestamp>.out. auroc runs
+# scripts/evaluation/refusal_auroc.py score (the refusal's log probability, for the AUROC; as generate for the GPUs);
+# sc-sample and sc-ptrue run scripts/evaluation/sufficient_context.py sample / ptrue for a start row of
+# Sufficient Context (20 more answers per question; P(True) of each, both raters one after the other).
 #
 #   bash scripts/evaluation/run_trust_score.sh generate base align evidence trustalign align-seed43 evidence-seed43
 #   TEMPERATURE=0.1 SEEDS=42 bash scripts/evaluation/run_trust_score.sh generate trustalign evidence align
 #   bash scripts/evaluation/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
 #   bash scripts/evaluation/run_trust_score.sh auroc align evidence trustalign
+#   bash scripts/evaluation/run_trust_score.sh sc-sample dpo-evidence dpo-evidence-seed43 trustalign
 #   python scripts/evaluation/trust_score.py report             # afterwards, anywhere (the results are small)
 #
 # generate runs every seed of the row (trust.seeds, or SEEDS="42 43") at trust.temperature (or
@@ -22,10 +25,11 @@
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid>
 
 set -euo pipefail
-[ $# -ge 2 ] || { echo "usage: run_trust_score.sh <generate|score|auroc> <row> [more rows]"; exit 1; }
+[ $# -ge 2 ] || { echo "usage: run_trust_score.sh <generate|score|auroc|sc-sample|sc-ptrue> <row> [more rows]"; exit 1; }
 MODE=$1
 shift
-case "$MODE" in generate|score|auroc) ;; *) echo "ERROR: the first argument is generate, score or auroc, not $MODE"; exit 1;; esac
+case "$MODE" in generate|score|auroc|sc-sample|sc-ptrue) ;;
+    *) echo "ERROR: the first argument is generate, score, auroc, sc-sample or sc-ptrue, not $MODE"; exit 1;; esac
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO"
 CONDA_ENV=${CONDA_ENV:-trust_eval}
@@ -66,6 +70,8 @@ for ROW in "$@"; do
     # setsid: a session of its own, so logging out does not stop it and kill -- -<pid> stops all of it
     if [ "$MODE" = auroc ]; then
         COMMAND=(scripts/evaluation/refusal_auroc.py score "$ROW")
+    elif [ "$MODE" = sc-sample ] || [ "$MODE" = sc-ptrue ]; then
+        COMMAND=(scripts/evaluation/sufficient_context.py "${MODE#sc-}" "$ROW")
     else
         COMMAND=(scripts/evaluation/trust_score.py "$MODE" "$ROW" ${EXTRA[@]+"${EXTRA[@]}"})
     fi

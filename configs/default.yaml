@@ -175,7 +175,15 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
     generators: [prompt-base, selfrag, thinkcite]   # ①③④ 的 X（原样的行；加闸门的是 <X>+gated）；还没跑的行报"还没有结果"
     references: [prompt-qwen]     # 参照行（11-03 改）：别的规模的生成模型，①③ 只报数、不判（写法里照列原判定），④ 照常判
     public: trustalign            # ④ 也判它；③ 另比它加 SC
-    sc: {}                        # ②③ 的 SC 行，做 SC 时填：判官（true / minicheck）-> {起点行（dpo-evidence、dpo-evidence-seed43、trustalign）: SC 的行}
+    sc:                           # ②③ 的 SC 行（计划 11-04；sufficient_context.py build 写）：行名 -> 加 SC 的行、定阈值的判官（"true" 要加引号）、风险对齐的行
+      dpo-evidence+sc-true: {start: dpo-evidence, judge: "true", align: dpo-evidence+gated}
+      dpo-evidence+sc-minicheck: {start: dpo-evidence, judge: minicheck, align: dpo-evidence+gated}
+      dpo-evidence-seed43+sc-true: {start: dpo-evidence-seed43, judge: "true", align: dpo-evidence-seed43+gated}
+      dpo-evidence-seed43+sc-minicheck: {start: dpo-evidence-seed43, judge: minicheck, align: dpo-evidence-seed43+gated}
+      trustalign+sc-true-42: {start: trustalign, judge: "true", align: dpo-evidence+gated}         # ③：TA 加 SC 也按每次训练各定一行（11-04 用户定）
+      trustalign+sc-true-43: {start: trustalign, judge: "true", align: dpo-evidence-seed43+gated}
+      trustalign+sc-minicheck-42: {start: trustalign, judge: minicheck, align: dpo-evidence+gated}
+      trustalign+sc-minicheck-43: {start: trustalign, judge: minicheck, align: dpo-evidence-seed43+gated}
   resamples: 1000
   seed: 0
 
@@ -188,6 +196,25 @@ minicheck:                        # 风险的第二个判官（11-03 定；scrip
   seed: 2024                      # 同 MiniCheck（贪心解码，不影响结果）
   gpu_memory_utilization: 0.5
   batch: 4000                     # 每判这么多对写一次缓存
+
+sufficient_context:               # 对比行 Sufficient Context 的完整版（计划 11-03、11-04；scripts/evaluation/sufficient_context.py）
+  rater: /data/t_2014041/models/Qwen2.5-32B-Instruct   # 判够不够（论文用 Gemini 1.5 Pro 和 FLAMe，我们都没有）
+  prompt_commit: 801b465eb3be5bf5216fbe3301e61daee85ff99c   # github.com/hljoren/sufficientcontext 的 README 里的提示词（同论文附录 C.1，CC BY 4.0）
+  timestamps:                     # 提示词里的时间戳：文档的日期。ASQA、QAMPARI 的文档是 ALCE 用的 2018-12-20 Wikipedia；
+    asqa: "2018-12-20"            # ELI5（Sphere，Common Crawl）、ExpertQA 的文档哪里都没写日期，用同一个
+    qampari: "2018-12-20"
+    eli5: "2018-12-20"
+    expertqa: "2018-12-20"
+  rater_max_tokens: 3072          # 逐步推理加 JSON 的长度上限；截断的读不出标签，算不够
+  rater_max_model_len: 16384
+  rater_gpu_memory_utilization: 0.85   # 同 prompt-qwen：32B 约 65 GB
+  max_unparsed: 0.01              # 一个集里读不出标签的超过这个比例，build 停下
+  samples: 20                     # 每题再采这么多个回答，同论文
+  seed: 1                         # 采样的 seed，和第 15 步的 42 / 43 / 44 不同
+  base_rater: /data/t_2014041/models/Meta-Llama-3-8B-Instruct   # P(True) 的第二种评法（另一种是起点自己评）
+  logprobs: 20                    # 读第一个 token 的前这么多个 log 概率
+  gpu_memory_utilization: 0.5     # P(True) 的 8B 评分模型
+  penalty: 1.0                    # 逻辑回归的 L2，同 sklearn 默认的 C = 1
 
 dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo/dpo_pairs.py export）
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）

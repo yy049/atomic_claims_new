@@ -33,7 +33,7 @@ from scripts.annotation import export_annotation, export_csv
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (download_model, eval_overlap, gap_pilot, main_table, minicheck_judge, pick_ta_checkpoint,
-                                 posthoc, refusal_auroc, select_checkpoint, trust_score)
+                                 posthoc, refusal_auroc, select_checkpoint, sufficient_context, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -5379,16 +5379,20 @@ class PosthocTest(unittest.TestCase):
                          "不过，如实写")
 
     def test_the_comparison_rows_follow_the_plan(self):
+        # an SC row is found by its start, judge and the row whose risk it is set at; an unquoted YAML `true` is a boolean
+        sc = {"dpo-evidence+sc-mc": {"start": "dpo-evidence", "judge": "minicheck", "align": "dpo-evidence+gated"},
+              "trustalign+sc-mc-42": {"start": "trustalign", "judge": "minicheck", "align": "dpo-evidence+gated"},
+              "trustalign+sc-true-43": {"start": "trustalign", "judge": True, "align": "dpo-evidence-seed43+gated"}}
         settings = {"compare": {"ours": ["dpo-evidence+gated", "dpo-evidence-seed43+gated"], "generators": ["prompt-base"],
-                                "references": ["prompt-qwen"], "public": "trustalign",
-                                "sc": {"minicheck": {"dpo-evidence": "dpo-evidence+sc-mc", "trustalign": "trustalign+sc-mc"}}}}
+                                "references": ["prompt-qwen"], "public": "trustalign", "sc": sc}}
         found = posthoc.comparison_specs(settings)
         specs = {(kind, opponent): pairs for kind, opponent, pairs, _ in found}
         self.assertEqual(specs["①", "prompt-base"]["minicheck"], [("dpo-evidence+gated", "prompt-base+gated"), ("dpo-evidence-seed43+gated", "prompt-base+gated")])
         self.assertEqual(specs["②", "SC"]["minicheck"], [("dpo-evidence+gated", "dpo-evidence+sc-mc"), ("dpo-evidence-seed43+gated", None)])
         self.assertEqual(specs["②", "SC"]["true"], [("dpo-evidence+gated", None), ("dpo-evidence-seed43+gated", None)])
         self.assertEqual(specs["③", "prompt-base"]["true"][0], ("dpo-evidence+gated", "prompt-base"))
-        self.assertEqual(specs["③", "trustalign 加 SC"]["minicheck"][0], ("dpo-evidence+gated", "trustalign+sc-mc"))
+        self.assertEqual(specs["③", "trustalign 加 SC"]["minicheck"], [("dpo-evidence+gated", "trustalign+sc-mc-42"), ("dpo-evidence-seed43+gated", None)])
+        self.assertEqual(specs["③", "trustalign 加 SC"]["true"], [("dpo-evidence+gated", None), ("dpo-evidence-seed43+gated", "trustalign+sc-true-43")])
         self.assertEqual(specs["④", "trustalign"]["true"], [("trustalign+gated", "trustalign")])
         # a generator of another size: shown in ① ③ without a verdict, judged in ④
         self.assertEqual(sorted(kind for kind, opponent, _, reference in found if opponent == "prompt-qwen" and reference), ["①", "③"])
@@ -5554,6 +5558,241 @@ class MiniCheckJudgeTest(unittest.TestCase):
     def test_judging_needs_the_model_and_its_environment(self):
         cfg = load_config(None, ["minicheck.model=/no/such/model"])
         self.assertTrue(any("download_model.py" in problem for problem in minicheck_judge.check_environment(cfg)))
+
+
+class SufficientContextTest(unittest.TestCase):
+    DOC_PROMPT = "Document [{ID}](Title: {T}): {P}\n"
+    SPLIT = staticmethod(lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s])
+
+    def test_the_autorater_prompt_is_the_papers_filled_in_one_pass(self):
+        import hashlib
+        # the README's prompt at sufficient_context.prompt_commit, unchanged
+        self.assertEqual(hashlib.sha256(sufficient_context.SC_PROMPT.encode("utf-8")).hexdigest(),
+                         "3dc5da5a4edead8da8f6cc13b98986ab370ea983e816986f83da4da757f426ab")
+        documents = sufficient_context.references([{"title": "Lake", "text": "Fact."}, {"title": "Hill", "text": "Other."}], self.DOC_PROMPT)
+        self.assertEqual(documents, "Document [1](Title: Lake): Fact.\nDocument [2](Title: Hill): Other.\n")
+        prompt = sufficient_context.rater_prompt("Who wrote <context>?", documents, "2018-12-20")
+        self.assertEqual(prompt.count("2018-12-20"), 2)
+        self.assertNotIn("TIMESTAMP", prompt)
+        self.assertTrue(prompt.endswith("### QUESTION\nWho wrote <context>?\n### REFERENCES\n" + documents))   # what fills one is not read again
+        self.assertIn("Roald Dahl’s Guide to Railway Safety cease to exist?", prompt)
+        asked = sufficient_context.ptrue_prompt("Which one?", documents, "It is {question} [1].")
+        self.assertIn("Question: Which one?\n\nProposed answer: It is {question} [1].", asked)
+        self.assertTrue(asked.endswith("Answer with one word, True or False."))
+
+    def test_a_label_and_p_true_are_read_from_the_reply(self):
+        read = sufficient_context.sufficiency_label
+        self.assertEqual(read('steps...\n### EVALUATION (JSON)\n{"Sufficient Context": 0}'), 0)
+        self.assertEqual(read('{"Sufficient Context": 1} on second thought {"Sufficient Context": 0}'), 0)
+        self.assertEqual(read('```json\n{"Sufficient Context": "1"}\n```'), 1)
+        self.assertIsNone(read('{"Sufficient Context": 10}'))
+        self.assertIsNone(read("The context is sufficient."))
+        top = [("True", math.log(0.6)), (" true", math.log(0.1)), ("False", math.log(0.2)), ("I", math.log(0.1)), (None, math.log(0.01))]
+        p, mass = sufficient_context.true_probability(top)
+        self.assertAlmostEqual(p, 0.7 / 0.9)
+        self.assertAlmostEqual(mass, 0.9)
+        self.assertEqual(sufficient_context.true_probability([("I", math.log(0.9))]), (None, 0))
+
+    def test_the_regression_fits_and_each_half_is_predicted_by_the_other(self):
+        rng = random.Random(3)
+        xs, ys = [], []
+        for _ in range(300):
+            enough, confidence = rng.random() < 0.5, rng.random()
+            xs.append((int(enough), confidence))
+            ys.append(int(rng.random() < (0.15 if enough else 0.6) * (1.4 - confidence)))
+        w = sufficient_context.fit_logistic(xs, ys, penalty=1.0)
+        grad = [0.0, 0.0, 0.0]                  # the optimum: the penalised log-loss is flat there
+        for x, y in zip(xs, ys):
+            p = sufficient_context.predict(w, x)
+            for i, z in enumerate((1.0,) + x):
+                grad[i] += (p - y) * z
+        grad = [grad[0], grad[1] + w[1], grad[2] + w[2]]
+        self.assertTrue(all(abs(g) < 1e-6 for g in grad), grad)
+        self.assertGreater(sufficient_context.predict(w, (0, 0.1)), sufficient_context.predict(w, (1, 0.9)))
+        # each half is predicted by the other: here the halves disagree completely, each one fitted on one label
+        ids = [f"trust_score/asqa/{n}" for n in range(40)]
+        examples = [(q, (0, 0.5), sufficient_context.half(q)) for q in ids]
+        scores, fitted = sufficient_context.cross_fit(examples, 1.0)
+        self.assertEqual({q: scores[q] for q in ids}, {q: float(1 - sufficient_context.half(q)) for q in ids})
+        self.assertEqual([f["constant"] for f in fitted], [1.0, 0.0])
+
+    @staticmethod
+    def figure(answered, ac, support):
+        return {**posthoc.refused_figures(), "answered": answered, "ac": ac, "support": support, "support_all": support,
+                "support_minicheck": support, "support_all_minicheck": support}
+
+    def test_the_threshold_keeps_most_coverage_within_our_risk(self):
+        figures = {"qampari": {"a": self.figure(1, 1.0, 1.0), "b": self.figure(1, 1.0, 0.0), "c": self.figure(1, 0.5, 0.5),
+                               "d": self.figure(0, 0.0, None)}}
+        partial, scores = {"qampari": ["a", "b", "c", "d"]}, {"a": 0.1, "b": 0.9, "c": 0.5}
+        choose = sufficient_context.choose_threshold
+        # nothing refused: risk 50, coverage 62.5; above 0.5 refused: risk 25, coverage 37.5; above 0.1: risk 0
+        threshold, found, reached = choose(figures, partial, ("qampari",), scores, 30.0, "risk")
+        self.assertEqual((threshold, found["coverage"], found["risk"], reached), (0.5, 37.5, 25.0, True))
+        self.assertEqual(choose(figures, partial, ("qampari",), scores, 60.0, "risk")[0], None)    # no threshold needed
+        threshold, found, reached = choose(figures, partial, ("qampari",), scores, -1.0, "risk_minicheck")
+        self.assertEqual((threshold, found["risk_minicheck"], reached), (0.1, 0.0, False))         # out of reach: the lowest risk
+        pick = sufficient_context.pick_rater
+        self.assertEqual(pick({"self": {"reached": True, "coverage": 30, "risk": 5}, "base": {"reached": True, "coverage": 40, "risk": 6}}), "base")
+        self.assertEqual(pick({"self": {"reached": True, "coverage": 10, "risk": 5}, "base": {"reached": False, "coverage": 40, "risk": 9}}), "self")
+        self.assertEqual(pick({"self": {"reached": False, "coverage": 50, "risk": 10}, "base": {"reached": False, "coverage": 20, "risk": 8}}), "base")
+
+    def test_the_gpu_commands_write_what_build_reads(self):
+        made = []
+
+        class Tokenizer:
+            def apply_chat_template(self, messages, add_generation_prompt, tokenize):
+                return "<user>" + messages[0]["content"] + "<assistant>"
+
+            def __call__(self, text):
+                return {"input_ids": text.split()}
+
+        def reply(text, params):
+            if "expert LLM evaluator" in text:          # the autorater: the documents say Paris
+                return [types.SimpleNamespace(text='Steps.\n### EVALUATION (JSON)\n{"Sufficient Context": %d}' % ("Paris" in text.split("### REFERENCES")[-1]),
+                                              finish_reason="stop")]
+            if "Is the proposed answer true?" in text:
+                p = 0.8 if "Proposed answer: Paris" in text else 0.3
+                top = {1: types.SimpleNamespace(decoded_token="True", logprob=math.log(p * 0.9)),
+                       2: types.SimpleNamespace(decoded_token="False", logprob=math.log((1 - p) * 0.9))}
+                return [types.SimpleNamespace(text="True", finish_reason="length", logprobs=[top])]
+            return [types.SimpleNamespace(text=f" Paris {k} [1].", finish_reason="stop") for k in range(params["n"])]
+
+        class Engine:
+            def __init__(self, model, **settings):
+                made.append((model, settings))
+
+            def get_tokenizer(self):
+                return Tokenizer()
+
+            def generate(self, texts, params, use_tqdm=False):
+                return [types.SimpleNamespace(outputs=reply(text, params)) for text in texts]
+
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("qwen", "dpo", "llama"):
+                os.makedirs(os.path.join(root, name))
+                with open(os.path.join(root, name, "config.json"), "w", encoding="utf-8") as f:
+                    json.dump({"eos_token_id": 7}, f)
+            for folder in ("eval", "prompts"):
+                os.makedirs(os.path.join(root, folder))
+            docs = [{"title": "Lake", "text": "Paris is here."}, {"title": "Hill", "text": "Lyon is there."}]
+            for dataset in main_table.DATASETS:
+                records = [{"question": f"Which {n}?", "docs": docs if n == 0 else docs[1:]} for n in range(2)]
+                with open(os.path.join(root, "eval", f"{dataset}_eval_top100_calibrated.json"), "w", encoding="utf-8") as f:
+                    json.dump(records, f)
+                with open(os.path.join(root, "prompts", f"{dataset}_refusal.json"), "w", encoding="utf-8") as f:
+                    json.dump({"doc_prompt": self.DOC_PROMPT}, f)
+                folder = os.path.join(root, "trust", "dpo-evidence", "t0.5-s42")
+                os.makedirs(folder, exist_ok=True)
+                items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": r["question"], "docs": r["docs"], "prompt": f"Answer {n}."}
+                         for n, r in enumerate(records)]
+                with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
+                    json.dump({"data": items, "config": {"first_prompt": "<user>Answer 0.<assistant>"}}, f)
+            out = os.path.join(root, "sc")
+            argv = ["--trust", os.path.join(root, "trust"), "--out-dir", out,
+                    "--set", f"paths.evidence.trust_score={os.path.join(root, 'eval')}", "--set", f"trust.prompts={os.path.join(root, 'prompts')}",
+                    "--set", f"sufficient_context.rater={os.path.join(root, 'qwen')}", "--set", f"sufficient_context.base_rater={os.path.join(root, 'llama')}",
+                    "--set", f"trust.rows.dpo-evidence.model={os.path.join(root, 'dpo')}", "--set", "sufficient_context.samples=3"]
+            with mock.patch.object(sufficient_context, "_engine", Engine), mock.patch.object(sufficient_context, "_sampling", dict), \
+                    mock.patch.object(sufficient_context, "_seed", lambda seed: None), contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(sufficient_context.main(["rate"] + argv), 0)
+                self.assertEqual(sufficient_context.main(["sample", "dpo-evidence"] + argv), 0)
+                for rater in ("self", "base"):
+                    self.assertEqual(sufficient_context.main(["ptrue", "dpo-evidence", "--rater", rater] + argv), 0)
+                self.assertEqual(sufficient_context.main(["rate"] + argv), 0)              # all there: nothing loaded again
+            self.assertEqual([model for model, _ in made], [os.path.join(root, n) for n in ("qwen", "dpo", "dpo", "llama")])
+            self.assertTrue(made[2][1]["enable_prefix_caching"])
+            self.assertIn("四个集都判过了", printed.getvalue())
+            labels, counts, missing = sufficient_context.read_sufficiency(out)
+            self.assertEqual((labels["trust_score/eli5/0"], labels["trust_score/eli5/1"], missing), (1, 0, []))
+            with open(os.path.join(out, "samples", "dpo-evidence", "asqa.json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["data"][0]["outputs"], ["Paris 0 [1].", "Paris 1 [1].", "Paris 2 [1]."])
+            means, stats = sufficient_context.read_ptrue(out, "dpo-evidence", "self")
+            self.assertAlmostEqual(means["trust_score/asqa/1"], 0.8)
+            self.assertEqual(stats["asqa"]["low_mass"], 0.0)
+
+    def test_build_sets_each_row_at_our_risk_and_writes_it(self):
+        size, split = 40, self.SPLIT
+        lyon = lambda n: n % 3 == 0             # the answers the documents do not support
+
+        class Asked:                            # TRUE as scoring kept it: "Paris" is what the documents say
+            def __init__(self):
+                self.kept, self.missing = {}, 0
+
+            def __call__(self, passage, claim):
+                self.kept[trust_score.true_key(passage, claim)] = int("Paris" in claim)
+                return int("Paris" in claim)
+
+            def get(self, passage, claim):
+                return self(passage, claim)
+
+        with tempfile.TemporaryDirectory() as root:
+            trust, labels, out = (os.path.join(root, name) for name in ("trust", "eval", "sc"))
+            os.makedirs(labels)
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(size):
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
+                                            "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+            docs = [{"title": "Lake", "text": "Paris is here.", "answers_found": [1, 0]}]
+            asked, refusal = Asked(), posthoc.refusal_reader(load_config())
+            rows = {"dpo-evidence": lambda n: "Lyon is there [1]" if lyon(n) else "Paris is here [1]",
+                    "dpo-evidence+gated": lambda n: "Paris is here [1]"}
+            for name, answer in rows.items():
+                folder = os.path.join(trust, name, "t0.5-s42")
+                os.makedirs(folder)
+                for dataset in main_table.DATASETS:
+                    items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Paris"], ["Lyon"]],
+                              "docs": docs, "prompt": "P", "output": answer(n) + "."} for n in range(size)]
+                    for item in items:
+                        main_table.question_parts(item, dataset, asked, split, refusal)
+                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split), asked, "(uncertain)")
+                    for suffix, content in ((".json", {"data": items, "config": {}}), (".result.json", {})):
+                        with open(os.path.join(folder, dataset + suffix), "w", encoding="utf-8") as f:
+                            json.dump(content, f)
+            for cache in ("true_cache/t5", "minicheck_cache/Bespoke-MiniCheck-7B"):     # MiniCheck agrees with TRUE here
+                os.makedirs(os.path.join(trust, cache))
+                with open(os.path.join(trust, cache, "a.jsonl"), "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in asked.kept.items())
+
+            def write(kind, entries):
+                for dataset in main_table.DATASETS:
+                    path = os.path.join(out, kind, f"{dataset}.json")
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump({"data": [{"eval_id": f"trust_score/{dataset}/{n}", **entries(n)} for n in range(size)], "config": {}}, f)
+            write("sufficiency", lambda n: {"label": 0 if lyon(n) else 1})
+            write("ptrue/dpo-evidence/self", lambda n: {"p": [0.2 if lyon(n) else 0.8, None], "mass": [0.9, 0.0]})
+            write("ptrue/dpo-evidence/base", lambda n: {"p": [0.5], "mass": [0.9]})
+            argv = ["build", "--trust", trust, "--eval-labels", labels, "--out-dir", out, "--rows-dir", trust,
+                    "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}",
+                    "--set", 'posthoc.compare.sc={dpo-evidence+sc-true: {start: dpo-evidence, judge: "true", align: dpo-evidence+gated}}']
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = sufficient_context.main(argv, split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            self.assertIn("要打分的行：dpo-evidence+sc-true", printed.getvalue())
+            with open(os.path.join(trust, "dpo-evidence+sc-true", "t0.5-s42", "eli5.json"), encoding="utf-8") as f:
+                items = json.load(f)["data"]
+            refusal_text = load_config()["targets"]["refusal"]
+            self.assertEqual([item["output"] == refusal_text for item in items], [lyon(n) for n in range(size)])  # our risk is 0: every Lyon goes
+            self.assertEqual([item["sc_refused"] for item in items], [lyon(n) for n in range(size)])
+            self.assertEqual(items[1]["output_generated"], "Paris is here [1].")
+            self.assertNotIn("prompt", items[1])
+            with open(os.path.join(trust, "dpo-evidence+sc-true", "t0.5-s42", "sc.json"), encoding="utf-8") as f:
+                info = json.load(f)
+            scope = info["scopes"]["长答案三集"]
+            chosen = scope["raters"][scope["chosen"]]
+            self.assertEqual((scope["target"], chosen["risk"], chosen["reached"], scope["chosen"]), (0.0, 0.0, True, "self"))
+            self.assertFalse(scope["raters"]["base"]["reached"] and scope["raters"]["base"]["coverage"] > chosen["coverage"])
+            self.assertIn("到了", "\n".join(posthoc.sc_notes({"dpo-evidence+sc-true": info}, "QAMPARI")))
+            self.assertTrue(os.path.exists(os.path.join(out, "build.md")))
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(sufficient_context.main(argv, split=split), 0)
+            self.assertIn("已存在", printed.getvalue())                     # a row there is not replaced without --force
+            write("sufficiency", lambda n: {"label": None if n < 2 else 1})   # 2 of 40 without a label: more than 1%
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(sufficient_context.main(argv + ["--force"], split=split), 1)
+            self.assertIn("读不出标签", err.getvalue())
 
 
 class GapPilotTest(unittest.TestCase):

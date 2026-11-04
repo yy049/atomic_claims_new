@@ -38,7 +38,8 @@ not judged whole has no MiniCheck figures.
 
 The comparison rows (posthoc.compare; plan, 11-03, set before their results) are judged in the same scopes, for
 each DPO training, the risk by both judges: ① our generator against X's with the same gates, ② the gates against
-Sufficient Context on our generator (its line at our risk), ③ end to end against X as it is, ④ X with the gates
+Sufficient Context on our generator (its threshold set at our risk: scripts/evaluation/sufficient_context.py builds
+the rows posthoc.compare.sc names, one per judge and training), ③ end to end against X as it is, ④ X with the gates
 against X as it is, by MiniCheck alone. ① ③ take goal one's line, ② the coverage reliably higher, ④ the risk
 reliably lower. A finding is written when both judges pass (④: MiniCheck); passing by TRUE alone is "only by
 TRUE, partly self-judged". A generator of another size (posthoc.compare.references) answers what a trained 8B
@@ -422,6 +423,12 @@ def _support(found, suffix):
             "support_all" + suffix: found["all"][0] / found["all"][1] if found["all"][1] else None}
 
 
+def refused_figures():
+    """A question's figures when the answer is a refusal."""
+    return {"answered": 0, "ac": 0.0, "support": None, "support_all": None, "unjudged": 0, "sentences": 0, "unmarked": 0,
+            "support_minicheck": None, "support_all_minicheck": None, "unjudged_minicheck": 0}
+
+
 def row_figures(folder, dataset, true, split, refusal, hedge, minicheck=None):
     """{eval id: question's figures} of a scored file, and its parts for TRUST on the file as generated. The risk
     is judged by TRUE, and by MiniCheck too when its verdicts are given."""
@@ -430,9 +437,7 @@ def row_figures(folder, dataset, true, split, refusal, hedge, minicheck=None):
         part = question_parts(plain, dataset, true, split, refusal)
         parts.append(question_parts(item, dataset, true, split, refusal))
         if part["refused"]:
-            out[item["eval_id"]] = {"answered": 0, "ac": 0.0, "support": None, "support_all": None, "unjudged": 0,
-                                    "sentences": 0, "unmarked": 0, "support_minicheck": None,
-                                    "support_all_minicheck": None, "unjudged_minicheck": 0}
+            out[item["eval_id"]] = refused_figures()
             continue
         sentences = _sentences(item, dataset, split)
         found = sentence_support(item, sentences, true, hedge)
@@ -507,22 +512,35 @@ def _cell(entry):
 
 # ------------------------------------------------------------------ the comparison rows (plan, 11-03)
 
+def sc_rows(compare):
+    """{row: {"start", "judge", "align"}} of posthoc.compare.sc: the row SC is put on, the judge of the risk its
+    threshold is set by, and the row of ours whose risk it is set at. The judge is read as a name: an unquoted
+    `true` in YAML is a boolean."""
+    return {row: {"start": spec["start"], "judge": str(spec["judge"]).lower(), "align": spec["align"]}
+            for row, spec in (compare.get("sc") or {}).items()}
+
+
+def sc_row(compare, start, judge, align):
+    """The SC row on `start` set at `align`'s risk by `judge`; None while there is none."""
+    return next((row for row, spec in sc_rows(compare).items() if (spec["start"], spec["judge"], spec["align"]) == (start, judge, align)), None)
+
+
 def comparison_specs(settings):
     """[(kind, opponent, {judge: [(ours, theirs) for each training]}, reference)] of posthoc.compare, theirs
-    None while its row is not named yet. The rows of Sufficient Context differ by judge: its line is set at our
-    risk. A reference row (posthoc.compare.references: a generator of another size) is shown in ① and ③, not
-    judged there, and judged in ④ as any generator."""
+    None while its row is not named yet. The rows of Sufficient Context differ by judge and by training: each is
+    set at the risk of the row it is compared with (sc_rows). A reference row (posthoc.compare.references: a
+    generator of another size) is shown in ① and ③, not judged there, and judged in ④ as any generator."""
     compare = settings["compare"]
-    ours, sc = compare["ours"], compare.get("sc") or {}
+    ours = compare["ours"]
     generators, references = compare["generators"], compare.get("references") or []
 
     def same(pairs):
         return {judge: pairs for judge in JUDGES}
     specs = [("①", x, same([(name, f"{x}+gated") for name in ours]), x in references) for x in generators + references]
-    specs.append(("②", "SC", {judge: [(name, (sc.get(judge) or {}).get(name.split("+")[0])) for name in ours]
+    specs.append(("②", "SC", {judge: [(name, sc_row(compare, name.split("+")[0], judge, name)) for name in ours]
                               for judge in JUDGES}, False))
     specs += [("③", x, same([(name, x) for name in ours]), x in references) for x in generators + references]
-    specs.append(("③", f"{compare['public']} 加 SC", {judge: [(name, (sc.get(judge) or {}).get(compare["public"]))
+    specs.append(("③", f"{compare['public']} 加 SC", {judge: [(name, sc_row(compare, compare["public"], judge, name))
                                                              for name in ours] for judge in JUDGES}, False))
     specs += [("④", x, same([(f"{x}+gated", x)]), False) for x in generators + references + [compare["public"]]]
     return specs
@@ -605,6 +623,23 @@ def comparisons(figures, partial, datasets, draws, settings, absent):
     if notes:
         lines += ["", "还没有结果的行：" + "；".join(notes)]
     return entries, lines
+
+
+def sc_notes(found, scope):
+    """How each SC row's threshold was set in one scope (sufficient_context.py build's sc.json), as lines."""
+    if not found:
+        return []
+    raters = {"self": "自评", "base": "Llama-3-8B-Instruct 评"}
+    lines = ["", "SC 的阈值（sufficient_context.py build 在部分证据题上定，风险不超过对齐的行时覆盖度最高；到不了就取风险最低的）："]
+    for row, info in found.items():
+        s = info["scopes"][scope]
+        o = s["raters"].get(s["chosen"]) if s["chosen"] else None
+        if o is None or o["risk"] is None:
+            lines.append(f"- {row}：没有能用的阈值")
+            continue
+        lines.append(f"- {row}（{JUDGE_NAMES[info['judge']]}）：{raters[s['chosen']]}，{'到了' if o['reached'] else '到不了'}"
+                     f" {info['align']} 的风险（SC {o['risk']:.1f}，对齐的 {s['target']:.1f}），覆盖度 {o['coverage']:.1f}")
+    return lines
 
 
 def report_rows(settings):
@@ -693,10 +728,12 @@ def report(args, cfg):
             absent[name] = f"缺 {lacking} 道部分证据题"
             del figures[name]
     absent.update({name: "还没打分" for name in missing})
+    sc_info = {row: _json(path) for row in sc_rows(settings["compare"]) if row in figures
+               for path in [first_existing(args.trust, row, run, "sc.json")] if path}
     rng = random.Random(settings["seed"])
     draws = [{d: [rng.randrange(len(partial[d])) for _ in partial[d]] for d in DATASETS} for _ in range(args.resamples)]
     out = {"questions": {d: len(partial[d]) for d in DATASETS}, "scopes": {}, "no_evidence": {}, "trust": {}, "run": run,
-           "minicheck_short": mc_short}
+           "minicheck_short": mc_short, "sc": sc_info}
     lines = ["# 完整系统（scripts/evaluation/posthoc.py 生成，不要手改）", "",
              f"部分证据 {sum(out['questions'].values())} 题（{'、'.join(f'{d} {n}' for d, n in out['questions'].items())}）。"
              f"生成 seed 只有 {run}。区间按题配对重抽样 {args.resamples} 次。风险是不带标记的句子里所引文档不支持的比例，"
@@ -738,7 +775,7 @@ def report(args, cfg):
             f"{system} {'—' if v['minicheck']['passed'] is None else '过' if v['minicheck']['passed'] else '不过'}（{v['minicheck']['why']}）"
             for system, v in verdicts.items())]
         entries, compared = comparisons(figures, partial, datasets, draws, settings, absent)
-        lines += ["", f"### 对比行（{scope}；计划“11-03 对比行”的判法，结果出来以前定）", ""] + compared
+        lines += ["", f"### 对比行（{scope}；计划“11-03 对比行”的判法，结果出来以前定）", ""] + compared + sc_notes(sc_info, scope)
         out["scopes"][scope] = {"figures": scoped, "verdicts": verdicts, "comparisons": entries}
     none = {d: [q for q in groups["none"][d]] for d in DATASETS}
     lines += ["", f"## 两种口径都判没证据的题（{sum(map(len, none.values()))} 题）：作答率，四集平均", "", "| 行 | 作答 |", "|---|---|"]

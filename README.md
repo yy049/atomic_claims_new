@@ -1042,6 +1042,25 @@ python scripts/evaluation/minicheck_judge.py judge     # 一张卡：判还没�
 - 默认判 `posthoc.py report` 读的所有行，只判打过分的行；重跑只判还没判的对。
 - 模型仓库里有 InternLM2 分词器的代码，要 `trust_remote_code`（MiniCheck 自己也开）。模型许可证是 CC BY-NC 4.0。
 
+### 对比行：Sufficient Context（完整版）
+
+比较 ② ③ 的 SC 行（Joren et al., ICLR 2025）：判"文档够不够回答"加模型的自评置信度，进逻辑回归；预测这题的回答有无据句子的概率超过阈值，就整题拒答。做法见第二阶段计划 11-04。
+
+```bash
+python scripts/evaluation/sufficient_context.py rate        # 一张卡（Qwen2.5-32B，0.85）：每道评测题判够不够
+bash scripts/evaluation/run_trust_score.sh sc-sample dpo-evidence dpo-evidence-seed43 trustalign   # 每行一张卡：每题再采 20 个回答
+bash scripts/evaluation/run_trust_score.sh sc-ptrue dpo-evidence dpo-evidence-seed43 trustalign    # 每行一张卡：每个回答的 P(True)，两种评法
+python scripts/evaluation/sufficient_context.py build       # 不用卡（要 nltk）：回归、阈值，写 posthoc.compare.sc 的行
+python scripts/evaluation/trust_score.py score <那些行>      # TRUE；再跑 posthoc.py report
+```
+
+- **判够不够：** 作者公开的 1-shot 提示词原样（`hljoren/sufficientcontext` 的 README，提交见 `sufficient_context.prompt_commit`；同论文附录 C.1），问题和前 5 篇文档照 trust_eval 的样子填进去，时间戳见 `sufficient_context.timestamps`。读回复里最后一个 `{"Sufficient Context": 0/1}`，读不出的算不够；一个集里读不出的超过 1%，`build` 停下。
+- **P(True)：** 每行照第 15 步的提示词和解码，每题再采 20 个回答（seed 和第 15 步不同）。每个回答问一次"这个回答对不对"（提示词是我们写的，带 5 篇文档），读第一个 token 在 "True""False" 之间的概率；一题取 20 个的平均，拒答的回答也照样问。评的模型有两种：行自己的模型（`self`），和 Llama-3-8B-Instruct（`base`）。
+- **回归：** 每集、每行、每个判官、每种评法各一个，特征是够不够和 P(True)，标签是读者看到的回答（seed 42）里有没有判官不支持的不带标记的句子。题目按题号哈希分两半交叉拟合；L2 同 sklearn 默认（C = 1），不做超参搜索。
+- **阈值：** 长答案三集一个、QAMPARI 一个，定在部分证据题上：风险不超过对齐的行（`posthoc.compare.sc` 的 `align`）时覆盖度最高；到不了就取风险最低的，报告里注明。两种评法取覆盖度高的那种。阈值定下后用到全部题，拒答的回答换成 TA 的拒答句。
+- **行：** `posthoc.compare.sc` 每行写明加 SC 的行、定阈值的判官和对齐的行，共 8 行：两次 DPO 训练各两个判官（②），TA 公开对两次训练各两个判官（③）。行写到 `outputs_trust/<行>/t0.5-s42/`，旁边的 `sc.json` 记阈值、两种评法的结果和回归系数；`outputs_sc/build.md` 汇总。
+- 已有的文件都跳过，断了重跑同一条命令；`build` 不覆盖已有的行，要重做加 `--force`。
+
 ### v2 的 SFT 数据
 
 在原来的导出后面，加 `SFT_Cited_Text` 里 SFT 没见过的 QAMPARI 记录，目标的写法不变（第二阶段计划 11-02）。
