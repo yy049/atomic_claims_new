@@ -1047,7 +1047,7 @@ python scripts/evaluation/minicheck_judge.py judge     # 一张卡：判还没�
 比较 ② ③ 的 SC 行（Joren et al., ICLR 2025）：判"文档够不够回答"加模型的自评置信度，进逻辑回归；预测这题的回答有无据句子的概率超过阈值，就整题拒答。做法见第二阶段计划 11-04。
 
 ```bash
-python scripts/evaluation/sufficient_context.py rate        # 一张卡（Qwen2.5-32B，0.85）：每道评测题判够不够
+python scripts/evaluation/sufficient_context.py rate        # 一张空出约 95 GB 的卡（Qwen2.5-32B，显存比例 0.65）：每道评测题判够不够
 bash scripts/evaluation/run_trust_score.sh sc-sample dpo-evidence dpo-evidence-seed43 trustalign   # 每行一张卡：每题再采 20 个回答
 bash scripts/evaluation/run_trust_score.sh sc-ptrue dpo-evidence dpo-evidence-seed43 trustalign    # 每行一张卡：每个回答的 P(True)，两种评法
 python scripts/evaluation/sufficient_context.py build       # 不用卡（要 nltk）：回归、阈值，写 posthoc.compare.sc 的行

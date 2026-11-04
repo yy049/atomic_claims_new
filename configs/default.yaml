@@ -207,7 +207,7 @@ sufficient_context:               # 对比行 Sufficient Context 的完整版（
     expertqa: "2018-12-20"
   rater_max_tokens: 3072          # 逐步推理加 JSON 的长度上限；截断的读不出标签，算不够
   rater_max_model_len: 16384
-  rater_gpu_memory_utilization: 0.85   # 同 prompt-qwen：32B 约 65 GB
+  rater_gpu_memory_utilization: 0.65   # 权重 61 GiB、激活约 3 GiB，其余是 KV 缓存（只管并发，不影响结果）；vLLM 按总显存 139.8 GiB 乘这个比例要，卡上要空出约 91 GiB
   max_unparsed: 0.01              # 一个集里读不出标签的超过这个比例，build 停下
   samples: 20                     # 每题再采这么多个回答，同论文
   seed: 1                         # 采样的 seed，和第 15 步的 42 / 43 / 44 不同
