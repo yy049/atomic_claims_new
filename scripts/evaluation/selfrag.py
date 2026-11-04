@@ -148,7 +148,8 @@ def convert_answer(result, docs, dataset, split):
     """(the answer as trust_eval reads it, what converting found) of one of the script's results ("intermediate",
     "docs": one per segment, "output"); `docs` are the question's documents."""
     found = collections.Counter()
-    found["with_control_tokens"] += any(t in p for p in result.get("intermediate") or [] for t in CONTROL + LEFT_IN)
+    # the root node is "[Retrieval]" alone in every answer; the nodes it wrote say whether the tokens reached the text
+    found["with_control_tokens"] += any(t in p for p in result.get("intermediate") or [] if p != "[Retrieval]" for t in CONTROL + LEFT_IN)
     kept, used = segments(result.get("intermediate") or []), result.get("docs") or []
     if len(kept) == len(used):
         pairs = [(clean(text), doc_number(doc, docs)) for text, doc in zip(kept, used)]

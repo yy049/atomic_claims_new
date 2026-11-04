@@ -5848,6 +5848,9 @@ class SelfRagTest(unittest.TestCase):
         self.assertEqual(output, "Paris is here [2]. Lyon is there.")    # a document not among the question's: no citation
         self.assertEqual((found["read_from_output"], found["no_document"]), (1, 1))
         self.assertEqual(selfrag.convert_answer({"intermediate": ["[Retrieval]"], "docs": []}, [self.A], "asqa", self.SPLIT)[0], "")
+        # the reflection tokens left out of the text: the root's "[Retrieval]" alone does not count as having them
+        plain = {"intermediate": ["[Retrieval]", "Paris is here."], "docs": [self.A]}
+        self.assertEqual(selfrag.convert_answer(plain, [self.A], "asqa", self.SPLIT)[1]["with_control_tokens"], 0)
         self.assertEqual(selfrag.postprocess(" [Relevant]A.</s>"), "A.")
         self.assertEqual(selfrag.fix_spacing("A.B 3.5"), "A. B 3. 5")    # its own spacing, kept
 
