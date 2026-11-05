@@ -1,0 +1,23 @@
+# The packages Think&Cite's search (github.com/nusnlp/Think-Cite at commit 3457002, mcts/) needs through
+# scripts/evaluation/thinkcite_worker.py. Its repository pins nothing; a pip log it left (mcts/=0.26.0) shows
+# Python 3.12, torch 2.4.0, accelerate 1.0.1 and numpy 1.26.4, and its planning/agent.py needs Python 3.12 (double
+# quotes inside an f-string). vLLM 0.6.3.post1 is the last release on torch 2.4.0; the rest are versions of that
+# time. sglang, which its rm.py imports and never calls, is left out (the worker puts a stand-in in its place);
+# openai comes with vLLM. Into a Python 3.12 environment of its own:
+#
+#   conda create -n thinkcite python=3.12 -y
+#   conda activate thinkcite
+#   pip install -r scripts/evaluation/requirements-thinkcite.txt
+#   python -m nltk.downloader punkt_tab          # or set NLTK_DATA to a folder that has it (rm.py splits sentences)
+#   python -c "import vllm, torch, transformers, sentence_transformers; print(vllm.__version__, torch.__version__, transformers.__version__, sentence_transformers.__version__, torch.cuda.is_available())"
+vllm==0.6.3.post1
+torch==2.4.0
+transformers==4.45.2
+accelerate==1.0.1
+sentence-transformers==3.2.1
+numpy==1.26.4
+nltk==3.9.1
+pyyaml
+sentencepiece
+protobuf
+safetensors

@@ -156,6 +156,7 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
     prompt-base: [gated]          # 对比行（11-03）：相同核验比生成模型
     prompt-qwen: [gated]
     selfrag: [gated]              # 对比行（11-04）：Self-RAG（scripts/evaluation/selfrag.py convert 写原样的行）
+    thinkcite: [gated]            # 对比行（11-05）：Think&Cite（scripts/evaluation/thinkcite.py convert 写原样的行）
   light_rows: [dpo-evidence, dpo-evidence-seed43, trustalign]   # 轻量版要先跑 DeBERTa 的行
   light:
     support_line: 0.5             # DeBERTa 到这个分才算支持（和离线核算一样，没有调）
@@ -237,6 +238,49 @@ selfrag:                          # 对比行 Self-RAG（计划 11-03、11-04；
   trial: 20                       # 测时间：每个集的前 20 题
   budget_card_days: 3             # 全量估出来超过这么多卡天，就只跑部分证据题（11-04 用户定，同 Think&Cite）
   out_dir: outputs_selfrag
+
+thinkcite:                        # 对比行 Think&Cite（计划 11-03、11-05；scripts/evaluation/thinkcite.py）
+  code: /data/t_2014041/25_yy/projects/Think-Cite   # github.com/nusnlp/Think-Cite 在这个提交的检出：没有许可证，只拿来跑，只读、不改、不拷进仓库
+  commit: 3457002d7e098a085c1b60a134e39fac70299046
+  files:                          # 用到的文件在这个提交的 sha256，每次跑以前核对。main.py 不用：它载入整个维基百科和 GTR 索引（pickle），
+                                  # 还起 gpueater 占满显存；它每题的那段循环在 thinkcite_worker.py 里照写
+    mcts/models.py: 1ed5c97c200adfa565d0077cc9b65e61938e1d1cd275768f515b97d183d55725
+    mcts/planning/agent.py: f1b506909500cd692a6175781f625dd4eb09ce82e2932b20ed1691a361ada379
+    mcts/searching/search.py: f932a7573a719d8e1b4687c574cb7491948fa8d2931fb84440e9e52ff94c4025
+    mcts/searching/tree.py: 7e5d20b8d3dffefb6d374b7d0cb585eedb866fe69853a956a79ee794fc6ba8dc
+    mcts/reward_modeling/rm.py: 4659f94934abd057ce386b177237ef2291c2ef786c9064ffed67299b920b12d0
+    mcts/utils/utils.py: fcf9422b06bc2c31e507b058f118325910166aba9716c81b3bad07cfb3fc6793
+    mcts/prompts/asqa.yaml: c8d20c873df9487e515b0c254d23efa22715f502f410cffa007044c95a4e0c6d
+    mcts/prompts/qampari.yaml: 3656faa9f85ba4f242de3e0f8aaf11f5a21956178560574dd69ff0ea9e0f6446
+  prompts: {asqa: asqa, qampari: qampari, eli5: asqa, expertqa: asqa}   # 它只有这两个提示词；ELI5、ExpertQA 借用 asqa 的（11-05 用户定）
+  policy: /data/t_2014041/models/Meta-Llama-3-8B-Instruct   # 生成模型：和我们同底座（11-03 定，11-05 用户再确认）；论文用 LLaMA-3.1-8B-Instruct
+  max_model_len: 16384            # 它的提示词约 5.6k（QAMPARI 约 6.5k）token，树每深一层加约 600，6 层约 11k；Llama-3-8B 只有 8k，
+                                  # 超长那一步报错整题就失败（11-05 用户定：上下文给多点，尽量不失败）。它的代码写的是 40000
+  rope_scaling: {rope_type: dynamic, type: dynamic, factor: 2.0}   # 8k 到 16k：vLLM 的动态 NTK 缩放，对每一次生成都生效，不只超长的
+  native_context: 8192            # 模型原来的上下文：记下有多少次生成的提示超过它
+  policy_gpu_memory_gib: 30       # vLLM 自己要的显存：权重约 16 GB、16k 的 KV 缓存、激活。起模型前量空余，比例设成"别人已用的 + 这么多"
+  reward_model: /data/t_2014041/models/LLaMA-3-8B-SFR-Iterative-DPO-R   # 生成进度的奖励（Salesforce，llama3 许可证），download_model.py 下这个提交
+  reward_revision: 157d91dc372d87d6deb3de241f9b9bc0d2e9026e
+  reference_model: /data/t_2014041/models/Meta-Llama-3-8B-Instruct     # 奖励的参照模型，同它的 run.bash
+  autoais_model: /data/t_2014041/models/t5_xxl_true_nli_mixture        # 引用进度的奖励：TRUE，所以它在 TRUE 下的风险也含自判
+  retriever: /data/t_2014041/models/gtr-t5-xxl   # sentence-transformers/gtr-t5-xxl（Apache-2.0），只下 safetensors；它用来检索的模型
+  retriever_revision: 572dbdceab0fb6ec8246dd8441d8eb653e529247
+  search:                         # 论文的设置（11-03 定"同论文"）；论文没写的取它的 run.bash
+    query_sample: 3               # 每个节点扩展 3 个
+    answer_sample: 1
+    retrieval_topk: 3             # 每次检索取 3 篇：候选只有这题的 trust.ndoc 篇（11-03 定），论文是每题前 100 篇
+    num_simulation: 30
+    max_num_layers: 6             # 论文写 6，run.bash 写 5
+    expand_probability: 0.4
+    c_param: 0.2
+    value_threshold: 1.0
+    reflexion_threshold: 10       # 反思超过这么多次它就抛异常：这题记空回答，单独报失败率（11-05 用户定）
+    seed: 42                      # 每题开始前 random.seed 一次（它的 main.py 整个运行只 seed 一次）：结果不随分块和顺序变
+  cards_per_run: 2                # 奖励模型、参照模型和 TRUE 照它的代码按 fp32 载入，约 110 GB，加上生成模型和 GTR，一次跑要两张卡
+  chunk: 50                       # 每个集按这么多题切块，一块跑一次：停了接着跑，几对卡分着跑
+  trial: 20                       # 测时间：每个集的前 20 题，结果并进全量（11-05 用户定）
+  budget_card_days: 3             # 全量估出来超过这么多卡天，就只跑部分证据题（11-03 定）
+  out_dir: outputs_thinkcite
 
 dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo/dpo_pairs.py export）
   answer_head: "<|start_header_id|>assistant<|end_header_id|>\n\n"   # chosen / rejected 的开头：TA 的 dpo.py 给 prompt 套模板时不加 assistant 头，头放在回答前（计划第 32 节，10-23 定）

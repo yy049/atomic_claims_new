@@ -1081,6 +1081,28 @@ python scripts/evaluation/selfrag.py convert --stage full   # trust_eval 环境�
 - **转换：** 按它保存的 `intermediate` 重建每一段（它自己拼输出也是这么做的），每段对上它所用的文档。段里每一句（QAMPARI 是每个逗号分开的项）都带这段的引用，编号改成题目 5 篇文档里的编号（11-04 用户定，对它有利）。QAMPARI 的段之间用逗号接，免得一项跨两段。文字照它的，只去掉它留下的控制符。重建的段和文档对不上时，改读它输出里的引用。`convert` 打印各集的段数、不止一句的段、空回答等。
 - `convert` 不覆盖已有的行，要重写加 `--force`。
 
+### 对比行：Think&Cite
+
+比较 ① ③ ④ 的 Think&Cite 行（Li and Ng, ACL 2025）：它的 SG-MCTS 搜索加进度奖励，生成模型用 Llama-3-8B-Instruct，回答四个评测集，转成 trust_eval 的生成文件，成为行 `thinkcite`；`posthoc.py build` 再做 `thinkcite+gated`。做法和超算上的完整命令见第二阶段计划 11-05。
+
+```bash
+python scripts/evaluation/download_model.py Salesforce/LLaMA-3-8B-SFR-Iterative-DPO-R <thinkcite.reward_model> --revision <thinkcite.reward_revision>
+python scripts/evaluation/download_model.py sentence-transformers/gtr-t5-xxl <thinkcite.retriever> --revision <thinkcite.retriever_revision> --exclude "*.bin"
+bash scripts/evaluation/run_thinkcite.sh trial 4             # 每集前 20 题测时间（两次跑，每次两张卡）
+python scripts/evaluation/thinkcite.py estimate               # 估卡天和失败率；超过 3 卡天就只跑部分证据题
+bash scripts/evaluation/run_thinkcite.sh full 8               # 或 partial；卡数自定，双数
+python scripts/evaluation/thinkcite.py convert --stage full   # -> outputs_trust/thinkcite/t0.5-s42/
+```
+
+- **它的代码只拿来跑：** `nusnlp/Think-Cite` 没有许可证，提交 `3457002` 单独检出（`thinkcite.code`），用到的文件每次跑以前核对 sha256（`thinkcite.files`），不拷进仓库。它的 `main.py` 不跑：它载入整个维基百科和 pickle 的 GTR 索引，还起 `gpueater` 占满显存。`thinkcite_worker.py` 照 `main.py` 每题的那段循环写，用它自己的类，采样和搜索参数同它；与它不同的地方在 worker 的说明里逐条写了（每题前 seed 一次、检索器只载入一次、vLLM 用一张卡、`sglang` 用替身、提示词里多余的花括号先转义）。
+- **设置：** 搜索同论文（`thinkcite.search`：30 次迭代、每个节点扩展 3 个、每次 3 篇、6 层、反思上限 10）。候选是每题的 5 篇（`trust.ndoc`），用它的检索器 GTR-T5-XXL 取前 3 篇。生成进度的奖励是 LLaMA-3-8B-SFR-Iterative-DPO-R 对 Llama-3-8B-Instruct，引用进度的奖励是 TRUE。
+- **提示词：** 它只有 ASQA、QAMPARI 的，ELI5、ExpertQA 借用 ASQA 的（`thinkcite.prompts`，11-05 用户定）。
+- **上下文：** 它的提示词加 6 层文档约 11k token，Llama-3-8B-Instruct 只有 8k，所以用 vLLM 的动态 NTK 缩放放到 16k（`thinkcite.max_model_len`、`thinkcite.rope_scaling`，11-05 用户定）。缩放对每次生成都生效。每题记下最长的提示和超过 8k 的次数。
+- **环境：** 单独一个（`scripts/evaluation/requirements-thinkcite.txt`：Python 3.12、vLLM 0.6.3.post1、torch 2.4.0）。两个奖励模型和 TRUE 照它的代码按 fp32 载入，约 110 GB，所以一次跑占两张卡（`thinkcite.cards_per_run`）。
+- **切块和续跑：** 每集按 `thinkcite.chunk` 题一块，每题答完就写一行，断了重跑同一条命令，只做没做完的题。`outputs_thinkcite/<阶段>/inputs/manifest.json` 记下设置，设置变了就不接着跑。
+- **失败：** 它一题里反思超过 10 次就抛异常。这种题记空回答，`estimate` 和 `convert` 报失败率（11-05 用户定：超过 5% 先商量）。显存不够、CUDA 出错不算它失败，停下这一块。
+- **转换：** 取最好节点轨迹里的"Output:"各步。引用编号改成题目 5 篇里的编号，轨迹里没有的编号改成第 6 篇（读作引了不存在的文档）。长答案用空格拼；QAMPARI 每步是一个列表，去掉句末句号后用逗号拼（11-05 用户定，对它有利）。`convert` 不覆盖已有的行，要重写加 `--force`。
+
 ### v2 的 SFT 数据
 
 在原来的导出后面，加 `SFT_Cited_Text` 里 SFT 没见过的 QAMPARI 记录，目标的写法不变（第二阶段计划 11-02）。

@@ -35,7 +35,7 @@ from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim,
-                                 sufficient_context, trust_score)
+                                 sufficient_context, thinkcite, thinkcite_worker, trust_score)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -4270,6 +4270,12 @@ class DownloadModelTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("--resume", out.getvalue())
 
+    def test_exclude_patterns_match_paths_in_subfolders_too(self):
+        self.assertTrue(download_model.excluded("2_Dense/pytorch_model.bin", ["*.bin"]))
+        self.assertTrue(download_model.excluded("pytorch_model.bin", ["*.bin"]))
+        self.assertFalse(download_model.excluded("2_Dense/model.safetensors", ["*.bin"]))
+        self.assertFalse(download_model.excluded("model.safetensors", []))
+
 
 class TrustAlignPinTest(unittest.TestCase):
     def test_the_files_must_be_those_of_the_pinned_commit(self):
@@ -6049,6 +6055,264 @@ class SelfRagTest(unittest.TestCase):
         self.assertIn("selfrag", cfg["posthoc"]["compare"]["generators"])
         self.assertEqual(cfg["posthoc"]["rows"]["selfrag"], ["gated"])
 
+
+
+class ThinkCiteTest(unittest.TestCase):
+    DOCS = [{"title": f"T{i}", "text": f"Text {i}.", "answers_found": [1, 0]} for i in range(6)]
+
+    @staticmethod
+    def _load(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    @classmethod
+    def _trajectory(cls, shown, outputs):
+        """A best node's trajectory as its agent writes the state: a search, its documents, a step, ..., End."""
+        lines, number = [], 1
+        for docs, output in zip(shown, outputs):
+            lines.append("Search: something")
+            for k in docs:
+                lines.append(thinkcite_worker.doc_line(number, cls.DOCS[k]))
+                number += 1
+            lines.append(output)
+        return "\n".join(lines + ["End", ""])
+
+    def test_citations_are_renumbered_among_the_question_documents_and_kept_once(self):
+        docs = self.DOCS[:5]
+        trajectory = self._trajectory([[1, 0, 2], [1, 3, 4]],     # T1 comes back as [4] in the second search
+                                      ["Output: The lake is deep [1][4]. It froze in 1990 [2, 3].",
+                                       "Reflexion: the documents do not say.\n"           # not part of the answer
+                                       "Output: The hill is high [5][9] and old."])
+        self.assertEqual(thinkcite.doc_numbers(trajectory, docs), {1: 2, 2: 1, 3: 3, 4: 2, 5: 4, 6: 5})
+        output, found = thinkcite.convert_answer({"trajectory": trajectory, "error": None, "over_native": 2}, docs, "asqa")
+        # [9] is no document of the trajectory: one past the last, which trust_eval reads as a document not there
+        self.assertEqual(output, "The lake is deep [2]. It froze in 1990 [1][3]. The hill is high [4][6] and old.")
+        self.assertEqual((found["steps"], found["unknown_citations"], found["uncited_steps"], found["over_native"],
+                          found["prompts_over_native"], found["empty_answers"]), (2, 1, 0, 1, 2, 0))
+        self.assertEqual(main_table._cited("The hill is high [4][6] and old.", docs), None)
+        self.assertEqual(thinkcite.renumber("no citation", {}, 6), ("no citation", 0))
+        # a document whose text has a line break is matched as its corpus held it
+        broken = dict(self.DOCS[0], text="Line one\nline two.")
+        line = thinkcite_worker.doc_line(1, broken)
+        self.assertEqual(line, "Document [1] (Title: T0) Line one line two.")
+        self.assertEqual(thinkcite.doc_numbers("Search: x\n" + line + "\n", [broken]), {1: 1})
+
+    def test_qampari_steps_are_joined_by_commas_and_a_failed_search_is_an_empty_answer(self):
+        docs = self.DOCS[:5]
+        trajectory = self._trajectory([[0, 1, 2], [3, 4, 0]], ["Output: Amelie [1], Delicatessen [2].",
+                                                               "Output: Alien Resurrection [4], Paris [6]."])
+        output, found = thinkcite.convert_answer({"trajectory": trajectory}, docs, "qampari")
+        self.assertEqual(output, "Amelie [1], Delicatessen [2], Alien Resurrection [4], Paris [1].")
+        items = main_table._qampari_items(output)                 # as Trust-Score and the risk split it
+        self.assertEqual(len(items), 4)
+        self.assertTrue(all(re.search(r"\[\d+\]", x) for x in items))
+        failed = {"error": "Exception: Reflexion threshold exceeded", "trajectory": None, "reflexions": 11}
+        output, found = thinkcite.convert_answer(failed, docs, "eli5")
+        self.assertEqual((output, found["failed"], found["empty_answers"], found["reflexions"]), ("", 1, 1, 11))
+        nothing = self._trajectory([[0, 1, 2]], ["Reflexion: nothing useful."])
+        output, found = thinkcite.convert_answer({"trajectory": nothing}, docs, "asqa")
+        self.assertEqual((output, found["failed"], found["empty_answers"]), ("", 0, 1))
+        output, found = thinkcite.convert_answer({"trajectory": self._trajectory([[0]], ["Output: Plain."])}, docs, "asqa")
+        self.assertEqual((output, found["uncited_steps"]), ("Plain.", 1))
+
+    def test_the_prompt_reaches_the_model_as_the_file_has_it(self):
+        # qampari.yaml has stray "}" in its examples, on which its Agent's str.format stops
+        prompt = {"query-answer": {"system": "S", "user": 'Doc "x"} and {y} then\nQuestion: {question}', "querying": "q {}"}}
+        literal = thinkcite_worker.literal_user(prompt)
+        self.assertEqual(literal["query-answer"]["user"].format(question="Why?"), 'Doc "x"} and {y} then\nQuestion: Why?')
+        self.assertEqual(prompt["query-answer"]["user"], 'Doc "x"} and {y} then\nQuestion: {question}')   # not changed
+        self.assertEqual(literal["query-answer"]["querying"], "q {}")                                      # not formatted
+        with self.assertRaises(ValueError):
+            prompt["query-answer"]["user"].format(question="Why?")
+
+    def test_the_worker_helpers_need_no_model(self):
+        gib = thinkcite_worker.GIB
+        self.assertAlmostEqual(thinkcite_worker.share(30, 140 * gib), 30 / 140)    # vLLM 0.6.3 counts its own memory
+        self.assertEqual(thinkcite_worker.corpus_entry({"title": "A\nB", "text": "c\nd"}), "A B\nc d")
+        self.assertTrue(thinkcite_worker.fatal(RuntimeError("CUDA error: an illegal memory access")))
+        self.assertTrue(thinkcite_worker.fatal(type("OutOfMemoryError", (RuntimeError,), {})("tried to allocate")))
+        self.assertFalse(thinkcite_worker.fatal(Exception("Reflexion threshold exceeded")))
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "out.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"eval_id": "a", "error": None}) + "\n" + '{"eval_id": "b", "err')   # cut off
+            self.assertEqual(list(thinkcite_worker.read_done(path)), ["a"])
+        out = types.SimpleNamespace
+
+        class FakeLLM:
+            llm_engine = "engine"
+
+            def generate(self, prompts, params, use_tqdm=True):
+                self.tqdm = use_tqdm
+                return [out(prompt_token_ids=[0] * n) for n in prompts]
+        fake = FakeLLM()
+        counted = thinkcite_worker.CountingLLM(fake, native=8)
+        counted.generate([5, 9], "params")
+        counted.generate([12], "params")
+        self.assertEqual((counted.prompts, counted.longest, counted.over_native, fake.tqdm, counted.llm_engine),
+                         (3, 12, 2, False, "engine"))
+        counted.reset()
+        self.assertEqual((counted.prompts, counted.longest, counted.over_native), (0, 0, 0))
+        encoder = thinkcite_worker.KeptEncoder(types.SimpleNamespace(encode=lambda text, **k: [len(text)]))
+        self.assertIs(encoder.to("cpu"), encoder)
+        self.assertEqual(encoder.encode("abc", normalize_embeddings=True), [3])
+        saved = sys.modules.pop("sglang", None)
+        try:
+            thinkcite_worker.stub_sglang()
+            from sglang import RuntimeEndpoint, function  # noqa: F401 - what rm.py imports
+            with self.assertRaises(RuntimeError):
+                function()
+        finally:
+            sys.modules.pop("sglang", None)
+            if saved is not None:
+                sys.modules["sglang"] = saved
+        self.assertEqual(thinkcite.card_groups("0,1,2,3", 2), ["0,1", "2,3"])
+        self.assertIsNone(thinkcite.card_groups("0,1,2", 2))
+
+    def _setup(self, root, chunk=3):
+        evals, code, models = (os.path.join(root, n) for n in ("eval", "code", "models"))
+        for folder in (evals, models):
+            os.makedirs(folder)
+        files = {}
+        for rel in load_config(None)["thinkcite"]["files"]:
+            os.makedirs(os.path.dirname(os.path.join(code, rel)), exist_ok=True)
+            with open(os.path.join(code, rel), "w", encoding="utf-8") as f:
+                f.write(f"# {rel}\n")
+            files[rel] = selfrag._sha256(os.path.join(code, rel))
+        paths = {}
+        for name in thinkcite.MODELS:
+            paths[name] = os.path.join(models, name)
+            os.makedirs(paths[name])
+        for dataset in main_table.DATASETS:
+            with open(os.path.join(evals, f"{dataset}_eval_top100_calibrated.json"), "w", encoding="utf-8") as f:
+                json.dump([{"question": f"{dataset} question {n}?", "answers": [["x"]], "docs": self.DOCS} for n in range(5)], f)
+        labels = os.path.join(root, "labels")
+        os.makedirs(labels)
+        with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+            for dataset in main_table.DATASETS:
+                for n in range(5):                             # questions 1 and 3 are the partial-evidence ones
+                    found = [1, 0] if n in (1, 3) else [0, 0]
+                    f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": found},
+                                        "claims": [{"label": "1"}, {"label": "3"}] if n in (1, 3) else [{"label": "3"}]}) + "\n")
+        cfg = os.path.join(root, "cfg.yaml")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"paths": {"evidence": {"trust_score": evals}},
+                       "thinkcite": {"code": code, "files": files, "chunk": chunk, "trial": 2,
+                                     "out_dir": os.path.join(root, "out"), **paths}}, f)      # JSON is YAML
+        return cfg, labels, code
+
+    @staticmethod
+    def _fake_launch(calls, fail=(), seconds=10.0):
+        def launch(cmd, env, log):
+            calls.append((cmd, env["CUDA_VISIBLE_DEVICES"]))
+            inputs = ThinkCiteTest._load(cmd[cmd.index("--input") + 1])
+            name = os.path.basename(cmd[cmd.index("--input") + 1])
+            done = thinkcite_worker.read_done(cmd[cmd.index("--output") + 1])       # as the worker goes on
+            with open(cmd[cmd.index("--output") + 1], "a", encoding="utf-8") as f:
+                for n, item in enumerate(inputs):
+                    if item["eval_id"] in done:
+                        continue
+                    if name in fail and n:                       # stopped after the first question
+                        return 1
+                    trajectory = ThinkCiteTest._trajectory([[1, 0, 2]], ["Output: It is so [1]."])
+                    f.write(json.dumps({"eval_id": item["eval_id"], "error": None, "value": 1.2, "prediction": "It is so [1].",
+                                        "trajectory": trajectory, "seconds": seconds, "prompts": 4, "longest_prompt": 9000,
+                                        "over_native": 1 if n == 0 else 0, "reflexions": 0}) + "\n")
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("thinkcite_worker: models loaded in 5.0 s ({})\n")
+            return 0
+        return launch
+
+    def test_run_shares_chunks_over_pairs_of_cards_resumes_and_converts_into_a_row(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg, labels, code = self._setup(root)
+            base = ["--config", cfg, "--eval-labels", labels]
+            calls = []
+            command = ["run", "--stage", "full", "--gpus", "0,1,4,5", "--python", "/env/python"] + base
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(thinkcite.main(["run", "--stage", "full", "--gpus", "0,1,4"] + base), 1)
+                self.assertIn("倍数", err.getvalue())                # a run takes two cards
+                with mock.patch.object(thinkcite, "_launch", self._fake_launch(calls, fail={"001.json"})):
+                    self.assertEqual(thinkcite.main(command), 1)
+                self.assertIn("失败的块", err.getvalue())
+                done = len(calls)
+                with mock.patch.object(thinkcite, "_launch", self._fake_launch(calls)):
+                    self.assertEqual(thinkcite.main(command), 0)
+            self.assertEqual(done, 8)                             # 4 sets x 2 chunks of 3 and 2 questions
+            self.assertEqual(len(calls) - done, 4)                # then only the chunks that failed
+            self.assertEqual({cards for _, cards in calls}, {"0,1", "4,5"})
+            folder = os.path.join(root, "out", "full")
+            again = self._load(thinkcite.meta_path(folder, "qampari", "001"))
+            self.assertEqual(again["questions"], 2)
+            cmd = next(c for c, _ in calls if "/qampari/" in c[c.index("--input") + 1])
+            self.assertEqual(cmd[:2], ["/env/python", thinkcite.WORKER])
+            self.assertEqual(cmd[cmd.index("--dataset") + 1], "qampari")
+            worker = self._load(cmd[cmd.index("--settings") + 1])
+            self.assertEqual((worker["code"], worker["prompts"]["expertqa"], worker["search"]["max_num_layers"],
+                              worker["max_model_len"], worker["rope_scaling"]["factor"]), (code, "asqa", 6, 16384, 2.0))
+            asked = self._load(cmd[cmd.index("--input") + 1])
+            self.assertEqual(len(asked[0]["docs"]), 5)            # trust.ndoc
+            out = os.path.join(root, "trust")
+            argv = ["convert", "--stage", "full", "--trust-dir", out] + base
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(thinkcite.main(argv), 0)
+            self.assertIn("有提示超过 8192 token 的", printed.getvalue())
+            written = self._load(os.path.join(out, "thinkcite", "t0.5-s42", "qampari.json"))
+            self.assertEqual([i["eval_id"] for i in written["data"]], [f"trust_score/qampari/{n}" for n in range(5)])
+            first = written["data"][0]
+            self.assertEqual((first["output"], first["output_thinkcite"], first["answers"], len(first["docs"])),
+                             ("It is so [2].", "It is so [1].", [["x"]], 5))
+            self.assertEqual((written["config"]["prompt"], written["config"]["conversion"]["over_native"]), ("qampari", 2))
+            self.assertEqual(self._load(os.path.join(out, "thinkcite", "t0.5-s42", "eli5.json"))["config"]["prompt"], "asqa")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(thinkcite.main(argv), 1)          # no writing over without --force
+                self.assertIn("--force", err.getvalue())
+                self.assertEqual(thinkcite.main(argv + ["--force"]), 0)
+                # inputs made under other settings are not mixed with these
+                self.assertEqual(thinkcite.main(["run", "--stage", "full", "--gpus", "0,1",
+                                                 "--set", "thinkcite.search.max_num_layers=5"] + base), 1)
+                self.assertIn("search", err.getvalue())
+                self.assertEqual(thinkcite.main(argv + ["--force", "--set", "thinkcite.max_model_len=8192"]), 1)
+            with open(os.path.join(code, "mcts", "reward_modeling", "rm.py"), "a", encoding="utf-8") as f:
+                f.write("# changed\n")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(thinkcite.main(["run", "--stage", "full", "--gpus", "0,1"] + base), 1)
+            self.assertIn("不一样", err.getvalue())                # a changed checkout does not run
+
+    def test_the_trial_estimates_card_days_for_two_cards_a_run_and_the_rule_picks_the_stage(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg, labels, _ = self._setup(root, chunk=100)
+            base = ["--config", cfg, "--eval-labels", labels]
+            calls = []
+            with mock.patch.object(thinkcite, "_launch", self._fake_launch(calls, seconds=20.0)), \
+                    contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(thinkcite.main(["run", "--stage", "trial", "--gpus", "2,3"] + base), 0)
+                self.assertEqual(len(calls), 4)                   # one chunk of thinkcite.trial questions per set
+                self.assertEqual(thinkcite.main(["estimate"] + base), 0)
+                found = self._load(os.path.join(root, "out", "trial", "estimate.json"))
+                self.assertEqual((found["rates"]["asqa"], found["load_seconds"]), (20.0, 5.0))
+                self.assertAlmostEqual(found["card_days"]["full"], 2 * 4 * (20 * 5 + 5) / 86400)
+                self.assertAlmostEqual(found["card_days"]["partial"], 2 * 4 * (20 * 2 + 5) / 86400)
+                self.assertEqual((found["choice"], found["failed"], found["asked"], found["over_native"]), ("full", 0, 8, 4))
+                self.assertEqual(thinkcite.main(["estimate", "--set", "thinkcite.budget_card_days=0.005"] + base), 0)
+                self.assertIn("跑 partial", printed.getvalue())
+                self.assertEqual(thinkcite.main(["estimate", "--set", "thinkcite.budget_card_days=0.001"] + base), 0)
+                self.assertIn("部分证据题也超过", printed.getvalue())
+                self.assertEqual(thinkcite.main(["run", "--stage", "partial", "--gpus", "2,3"] + base), 0)
+            asked = self._load(os.path.join(root, "out", "partial", "inputs", "eli5", "000.json"))
+            self.assertEqual([a["eval_id"] for a in asked], ["trust_score/eli5/1", "trust_score/eli5/3"])
+
+    def test_the_default_settings_are_those_written_down(self):
+        cfg = load_config(None)
+        t = cfg["thinkcite"]
+        self.assertEqual(set(t["prompts"]), set(cfg["trust"]["datasets"]))
+        self.assertEqual({t["prompts"][d] for d in ("eli5", "expertqa")}, {"asqa"})      # user, 11-05
+        self.assertTrue(all(f"mcts/prompts/{p}.yaml" in t["files"] for p in t["prompts"].values()))
+        self.assertEqual((t["search"]["num_simulation"], t["search"]["query_sample"], t["search"]["retrieval_topk"],
+                          t["search"]["max_num_layers"], t["search"]["reflexion_threshold"], t["search"]["c_param"]),
+                         (30, 3, 3, 6, 10, 0.2))                 # its paper's (plan, 11-03)
+        self.assertIn("thinkcite", cfg["posthoc"]["rows"])
+        self.assertIn("thinkcite", cfg["posthoc"]["compare"]["generators"])
 
 class GapPilotTest(unittest.TestCase):
     CFG = {"recall_line": 0.3, "false_gap_line": 0.2}

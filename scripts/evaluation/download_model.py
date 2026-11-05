@@ -12,8 +12,11 @@ The files are written into OUT_DIR itself, not the Hugging Face cache in the hom
 OUT_DIR that already has files is refused unless --resume is given (a download cut off halfway:
 complete files are skipped). Afterwards every file's size, and the sha256 of every large (LFS)
 file, is compared with what the Hub lists for that commit; a mismatch exits with status 1.
+--exclude PATTERN (repeatable, fnmatch on the file's path in the repository) leaves files out, e.g. the pickled
+copies of weights a repository also has as safetensors: --exclude "*.bin" (sentence-transformers/gtr-t5-xxl).
 """
 import argparse
+import fnmatch
 import hashlib
 import os
 import sys
@@ -31,12 +34,19 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def excluded(path, patterns):
+    """Does a file's path in the repository match one of the --exclude patterns?"""
+    return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("repo", help="the Hub repository, e.g. declare-lab/trustalign_llama3_8b")
     parser.add_argument("out_dir", help="directory to write the model into")
     parser.add_argument("--revision", required=True, help="the commit to download (full hash)")
     parser.add_argument("--resume", action="store_true", help="go on with a download cut off in OUT_DIR")
+    parser.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
+                        help="leave out the files whose path matches (fnmatch), e.g. '*.bin'; repeatable")
     args = parser.parse_args(argv)
 
     if os.path.isdir(args.out_dir) and os.listdir(args.out_dir) and not args.resume:
@@ -50,13 +60,17 @@ def main(argv=None):
     if info.sha != args.revision:
         print(f"ERROR: the Hub gives commit {info.sha} for revision {args.revision}; pass the full hash")
         return 1
-    files = {s.rfilename: s for s in info.siblings}
+    files = {s.rfilename: s for s in info.siblings if not excluded(s.rfilename, args.exclude)}
+    left_out = sorted(s.rfilename for s in info.siblings if excluded(s.rfilename, args.exclude))
     total = sum(s.size or 0 for s in files.values())
-    print(f"{args.repo} @ {info.sha} from {endpoint}: {len(files)} files, {total / 1e9:.1f} GB -> {args.out_dir}")
+    print(f"{args.repo} @ {info.sha} from {endpoint}: {len(files)} files, {total / 1e9:.1f} GB -> {args.out_dir}"
+          + (f"; left out: {', '.join(left_out)}" if left_out else ""))
 
     kwargs = {}
     if _version(huggingface_hub.__version__) < (0, 23):
         kwargs["local_dir_use_symlinks"] = False     # older versions link large files into ~/.cache
+    if args.exclude:
+        kwargs["ignore_patterns"] = list(args.exclude)
     snapshot_download(args.repo, revision=args.revision, local_dir=args.out_dir, **kwargs)
 
     bad = 0
@@ -85,7 +99,8 @@ def main(argv=None):
         return 1
     with open(os.path.join(args.out_dir, "download_info.txt"), "w", encoding="utf-8") as f:
         f.write(f"repo: {args.repo}\nrevision: {info.sha}\nendpoint: {endpoint}\n"
-                f"huggingface_hub: {huggingface_hub.__version__}\n")
+                f"huggingface_hub: {huggingface_hub.__version__}\n"
+                + (f"left out: {', '.join(left_out)}\n" if left_out else ""))
     print(f"all {len(files)} files match the Hub; {args.out_dir}/download_info.txt written")
     return 0
 
