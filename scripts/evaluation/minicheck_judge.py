@@ -7,8 +7,8 @@
 The risk of posthoc.py is the share of the unmarked sentences a reader sees that the documents they cite do not
 support. TRUE judges it, as Trust-Score's citation recall does; the gates and Think&Cite use TRUE themselves, so a
 judge no system uses stands beside it. The pairs are TRUE's exactly (posthoc.risk_pairs over posthoc.scored_items,
-the answers a row did not refuse): the documents a sentence cites (the first three) joined as trust_eval joins
-them, against the sentence without its citations and mark; on QAMPARI "question + item". A sentence that cites
+the answers a row did not refuse, gap sentences out): the documents a sentence cites (the first three) joined as
+trust_eval joins them, against the sentence without its citations and mark; on QAMPARI "question + item". A sentence that cites
 nothing is unsupported and asks no judge. Rows are posthoc.report_rows unless named, each once it is scored.
 
 The judge is asked as MiniCheck's LLMCheck asks it (minicheck/inference.py of github.com/Liyan06/MiniCheck at
@@ -156,7 +156,7 @@ def check_example(judge, threshold):
 
 # ------------------------------------------------------------------ the pairs
 
-def collect(roots, rows, run, split, refusal, hedge):
+def collect(roots, rows, run, split, refusal, hedge, gap):
     """({row: [(passage, claim)]} of the rows scored under the roots, [rows not scored yet])."""
     found, unscored = {}, []
     for row in rows:
@@ -170,7 +170,7 @@ def collect(roots, rows, run, split, refusal, hedge):
                 if refusal(plain["output"]):
                     continue
                 pairs += [(passage, claim) for _, passage, claim in
-                          posthoc.risk_pairs(item, posthoc._sentences(item, dataset, split), hedge) if passage is not None]
+                          posthoc.risk_pairs(item, posthoc._sentences(item, dataset, split, gap), hedge) if passage is not None]
         else:
             found[row] = pairs
     return found, unscored
@@ -190,7 +190,7 @@ def pending(args, cfg):
     split = args.split or nltk_splitter()
     rows = args.names or posthoc.report_rows(cfg["posthoc"])
     found, unscored = collect(args.trust, rows, cfg["posthoc"]["run"], split, posthoc.refusal_reader(cfg),
-                              cfg["targets"]["hedge_mark"])
+                              cfg["targets"]["hedge_mark"], posthoc.gap_opening(cfg))
     known = known_verdicts(args.trust, cfg)
     todo = list(dict.fromkeys(pair for pairs in found.values() for pair in pairs if known.get(*pair) is None))
     return found, unscored, known, todo

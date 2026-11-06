@@ -5305,6 +5305,25 @@ class PosthocTest(unittest.TestCase):
         self.assertEqual(found["all"], [2, 4])
         self.assertEqual(found["unjudged"], 1)
 
+    def test_gap_sentences_are_not_judged_by_the_risk(self):          # user, 11-06
+        cfg = load_config()
+        gap = posthoc.gap_opening(cfg)
+        point = cfg["targets"]["gap_sentence"].format(point="When was it built?")
+        split = lambda text: [x for x in re.split(r"(?<=[.?])\s+", text) if x]
+        item = {"question": "Which?", "output": f"It is old [1]. {point} {gap}who built it It rose [2]."}
+        self.assertEqual(posthoc.without_gaps(item["output"], gap), "It is old [1].")        # no "?": to the end
+        item["output"] = f"It is old [1]. {point} Then it fell [2]. {gap}Who built it?"
+        self.assertEqual(posthoc._sentences(item, "asqa", split, gap), ["It is old [1].", "Then it fell [2]."])
+        self.assertEqual(posthoc._sentences({**item, "output": point}, "eli5", split, gap), [])
+        item = {"question": "Which?", "output": f"Paris [1], Lyon [2]. {point}"}
+        self.assertEqual(posthoc._sentences(item, "qampari", split, gap), ["Which? Paris [1]", "Which? Lyon [2]"])
+        docs = [{"title": "A", "text": "One."}]
+        true = main_table.TrueVerdicts([])
+        true.known = {trust_score.true_key(main_table.format_document(docs[0]), "It is old."): 1}
+        item = {"docs": docs, "output": f"It is old [1]. {point}"}
+        found = posthoc.sentence_support(item, posthoc._sentences(item, "eli5", split, gap), true, "(uncertain)")
+        self.assertEqual(found["unmarked"], [1, 1])          # 1 of 2 before 11-06
+
     def write_row(self, root, name, outputs):
         """A row of generated answers."""
         for dataset in main_table.DATASETS:
@@ -5479,7 +5498,7 @@ class PosthocTest(unittest.TestCase):
                         json.dump({"data": items, "config": {}}, f)
                     parts = [main_table.question_parts(item, dataset, asked, split, refusal) for item in items]
                     for item in items:
-                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split), asked, "(uncertain)")
+                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split, "No answer was found in the search results for: "), asked, "(uncertain)")
                     score = main_table.trust_scores(main_table.trust_columns(parts, {p["id"]: i for i, p in enumerate(parts)}))
                     kind = trust_score.CORRECTNESS[trust_score.KIND.get(dataset, "cm")]
                     result = {"trust_score": score["TRUST"], "macro_f1": 0, "answered_citation_f1": 0, "answered_ratio": 0, "refuse_f1": 0,
@@ -5763,7 +5782,7 @@ class SufficientContextTest(unittest.TestCase):
                               "docs": docs, "prompt": "P", "output": answer(n) + "."} for n in range(size)]
                     for item in items:
                         main_table.question_parts(item, dataset, asked, split, refusal)
-                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split), asked, "(uncertain)")
+                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split, "No answer was found in the search results for: "), asked, "(uncertain)")
                     for suffix, content in ((".json", {"data": items, "config": {}}), (".result.json", {})):
                         with open(os.path.join(folder, dataset + suffix), "w", encoding="utf-8") as f:
                             json.dump(content, f)
@@ -6168,6 +6187,34 @@ class ThinkCiteTest(unittest.TestCase):
                 sys.modules["sglang"] = saved
         self.assertEqual(thinkcite.card_groups("0,1,2,3", 2), ["0,1", "2,3"])
         self.assertIsNone(thinkcite.card_groups("0,1,2", 2))
+
+    def test_each_reward_model_goes_whole_on_the_card_placement_names(self):
+        settings = {"reference_model": "/m/ref", "reward_model": "/m/rm", "autoais_model": "/m/true",
+                    "placement": {"reward_model": 0, "reference_model": 1, "autoais_model": 1}}
+        cards = thinkcite_worker.reward_cards(settings)
+        self.assertEqual(cards, {"/m/rm": "cuda:0", "/m/ref": "cuda:1", "/m/true": "cuda:1"})
+        calls = []
+
+        class Auto:            # rm.py's AutoModelForCausalLM: device_map "balanced_low_0", trust_remote_code
+            @staticmethod
+            def from_pretrained(path, **kwargs):
+                calls.append((path, kwargs))
+                return path
+        placed = thinkcite_worker.placed(Auto, cards)
+        self.assertEqual(placed.from_pretrained("/m/ref", device_map="balanced_low_0", trust_remote_code=True), "/m/ref")
+        self.assertEqual(calls, [("/m/ref", {"device_map": {"": "cuda:1"}, "trust_remote_code": True})])
+        with self.assertRaises(SystemExit):                       # placed by path: the same path twice is ambiguous
+            thinkcite_worker.reward_cards({**settings, "reward_model": "/m/ref"})
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "5"}):
+            self.assertTrue(any("placement" in p for p in thinkcite_worker.check_environment(settings)))
+        with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "5,6"}):
+            self.assertFalse(any("placement" in p for p in thinkcite_worker.check_environment(settings)))
+        cfg = load_config(None)
+        self.assertLess(max(cfg["thinkcite"]["placement"].values()), cfg["thinkcite"]["cards_per_run"])
+        cfg["thinkcite"]["placement"]["autoais_model"] = 2
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(thinkcite.run(types.SimpleNamespace(stage="trial", gpus="0,1"), cfg), 1)
+        self.assertIn("placement", err.getvalue())
 
     def _setup(self, root, chunk=3):
         evals, code, models = (os.path.join(root, n) for n in ("eval", "code", "models"))

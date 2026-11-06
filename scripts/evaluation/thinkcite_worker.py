@@ -27,9 +27,12 @@ state, SG-MCTS with strategy "max_terminal", and the answer, documents and traje
   recorded with the reason and no answer (user, 11-05: an empty answer, the rate reported). Running out of card
   memory and CUDA errors stop the chunk instead: they are this machine's, not the method's.
 
-Its two reward models and TRUE load as its code loads them (float32, device_map "balanced_low_0"): with vLLM and GTR
-on the first card, a run takes two cards (thinkcite.cards_per_run). A line per question is appended to --output, so a
-stopped chunk goes on with the questions not done.
+Its two reward models and TRUE load in float32 as its code loads them, each whole on the card of the run that
+thinkcite.placement names instead of where device_map "balanced_low_0" would put it: balanced_low_0 keeps all three
+(about 102 GiB) off the first card, so its second card needed about 120,000 MiB free, which the shared cards did
+not have (11-06). Where a model sits does not change what it computes; its code moves inputs to each model's card.
+vLLM and GTR are on the first card. A line per question is appended to --output, so a stopped chunk goes on with the
+questions not done.
 """
 import argparse
 import json
@@ -126,6 +129,25 @@ class KeptEncoder:
         return self
 
 
+def placed(cls, cards):
+    """`cls` (rm.py's AutoModelFor...) loading a model whole on the card `cards` gives for its path."""
+    class Placed:
+        @staticmethod
+        def from_pretrained(path, *args, **kwargs):
+            kwargs["device_map"] = {"": cards[path]}
+            return cls.from_pretrained(path, *args, **kwargs)
+    return Placed
+
+
+def reward_cards(settings):
+    """{path: "cuda:<k>"} of the two reward models and TRUE, thinkcite.placement's card of a run for each."""
+    names = ("reference_model", "reward_model", "autoais_model")
+    cards = {settings[name]: f"cuda:{settings['placement'][name]}" for name in names}
+    if len(cards) != len(names):
+        raise SystemExit("thinkcite_worker: 参照模型、奖励模型和 TRUE 的路径要各不相同（按路径放卡）")
+    return cards
+
+
 def stub_sglang():
     """rm.py imports these names from sglang and never calls them."""
     module = types.ModuleType("sglang")
@@ -137,11 +159,16 @@ def stub_sglang():
     sys.modules["sglang"] = module
 
 
-def check_environment():
+def check_environment(settings=None):
     """What stops a run before any model is loaded."""
     problems = []
     if not os.environ.get("CUDA_VISIBLE_DEVICES"):
         problems.append("没设 CUDA_VISIBLE_DEVICES：它的 models.PolicyModel 按它数卡（thinkcite.py run 会设）")
+    elif settings is not None:
+        visible = len([c for c in os.environ["CUDA_VISIBLE_DEVICES"].split(",") if c.strip()])
+        needed = 1 + max(settings["placement"].values())
+        if visible < needed:
+            problems.append(f"只看得到 {visible} 张卡，thinkcite.placement 要 {needed} 张")
     if sys.version_info < (3, 12):
         problems.append(f"Python {sys.version.split()[0]}：它的 planning/agent.py 要 3.12（f-string 里套双引号）")
     try:
@@ -163,6 +190,7 @@ def load(settings):
     os.environ["RETRIEVER"] = settings["retriever"]
     import models
     from planning import agent as agent_module
+    from reward_modeling import rm as rm_module
     from reward_modeling.rm import RM
     from searching.search import TreeSearch
     from utils.utils import load_prompt_template
@@ -187,13 +215,20 @@ def load(settings):
 
     started = time.time()
     models.LLM = build
+    cards = reward_cards(settings)
+    rm_module.AutoModelForCausalLM = placed(rm_module.AutoModelForCausalLM, cards)
+    rm_module.AutoModelForSeq2SeqLM = placed(rm_module.AutoModelForSeq2SeqLM, cards)
     policy = models.PolicyModel(settings["policy"])
     reward = RM(settings["reference_model"], settings["reward_model"], settings["autoais_model"], settings["search"]["seed"])
     from sentence_transformers import SentenceTransformer
     encoder = KeptEncoder(SentenceTransformer(settings["retriever"], device="cuda"))
     agent_module.SentenceTransformer = lambda *args, **kwargs: encoder
+    used = [(torch.cuda.memory_allocated(k) / GIB, torch.cuda.mem_get_info(k)[0] / GIB) for k in range(torch.cuda.device_count())]
     print(f"thinkcite_worker: models loaded in {time.time() - started:.1f} s ({json.dumps(counter['vllm'])}; "
-          f"{free / GIB:.1f} of {total / GIB:.1f} GiB free on the first card)", flush=True)
+          f"{free / GIB:.1f} of {total / GIB:.1f} GiB free on the first card before; "
+          f"reward models on {json.dumps(cards)}; now "
+          + ", ".join(f"card {k}: {a:.1f} GiB held by this run, {f:.1f} GiB free" for k, (a, f) in enumerate(used)) + ")",
+          flush=True)
     return policy, counter["llm"], reward, encoder, agent_module.Agent, TreeSearch, load_prompt_template, torch
 
 
@@ -238,12 +273,12 @@ def main(argv=None):
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
-    problems = check_environment()
+    with open(args.settings, encoding="utf-8") as f:
+        settings = json.load(f)
+    problems = check_environment(settings)
     if problems:
         print("thinkcite_worker: 不能跑：" + "；".join(problems), file=sys.stderr, flush=True)
         return 2
-    with open(args.settings, encoding="utf-8") as f:
-        settings = json.load(f)
     with open(args.input, encoding="utf-8") as f:
         items = json.load(f)
     done = read_done(args.output)

@@ -559,7 +559,8 @@ def build(args, cfg):
                 problems.append(f"{name}/{dataset} 还没打分")
                 continue
             folders[name, dataset] = os.path.dirname(result)
-            figures[name][dataset], _ = posthoc.row_figures(folders[name, dataset], dataset, true, split, refusal, hedge, minicheck)
+            figures[name][dataset], _ = posthoc.row_figures(folders[name, dataset], dataset, true, split, refusal, hedge,
+                                                            posthoc.gap_opening(cfg), minicheck)
             short = sum(q["unjudged"] + q["unjudged_minicheck"] for q in figures[name][dataset].values())
             if short:
                 problems.append(f"{name}/{dataset} 有 {short} 句没有判定（打分、minicheck_judge.py judge）")

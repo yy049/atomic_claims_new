@@ -27,7 +27,8 @@ sentences go. The model's own marks go too: a mark is what verifying puts on a c
 Trust-Score's marks and our gates find part of the gold answer), the three prose sets together and QAMPARI apart:
   coverage   Trust-Score's own per-question correctness, a refusal 0, with the fixed forms out
   risk       per question, the unmarked sentences the documents they cite do not support (TRUE, as citation recall;
-             a sentence without a citation is unsupported), averaged over the questions with such sentences
+             a sentence without a citation is unsupported), averaged over the questions with such sentences. A gap
+             sentence (targets.gap_sentence) is not one: it names an ask-point, it claims nothing (user, 11-06)
 A system passes when in every training the coverage is reliably higher and the risk not reliably higher. Marking
 everything would bring this risk to nothing, so the risk over all sentences stands beside it, and the people's
 check of the marks is what guards it. The risk of a system verified by a gate that uses TRUE is partly judged by
@@ -404,10 +405,30 @@ def sentence_support(item, sentences, judge, hedge):
     return out
 
 
-def _sentences(item, dataset, split):
+def gap_opening(cfg):
+    """The words a gap sentence opens with (targets.gap_sentence before its ask-point)."""
+    return cfg["targets"]["gap_sentence"].split("{point}")[0]
+
+
+def without_gaps(text, gap):
+    """The answer without its gap sentences, as atomic.model_outputs.fixed_forms reads them: each from `gap` to the
+    question mark that ends its ask-point, else to the next one or the end. What follows that question mark stays."""
+    pieces = text.split(gap)
+    kept = [pieces[0].strip()]
+    for piece in pieces[1:]:
+        end = piece.find("?")
+        kept.append(piece[end + 1:].strip() if end >= 0 else "")
+    return " ".join(piece for piece in kept if piece)
+
+
+def _sentences(item, dataset, split, gap):
+    """The sentences of an answer the risk judges (on QAMPARI "question + item"), as a reader sees them but for the
+    gap sentences: those name ask-points the documents leave open and claim nothing (user, 11-06; till then, having
+    no citation, they counted as unsupported)."""
+    text = without_gaps(item["output"], gap)
     if dataset == "qampari":
-        return [item["question"] + " " + x.strip() for x in _qampari_items(item["output"])]
-    return split(item["output"])
+        return [item["question"] + " " + x.strip() for x in _qampari_items(text)]
+    return split(text) if text else []
 
 
 def scored_items(folder, dataset):
@@ -429,7 +450,7 @@ def refused_figures():
             "support_minicheck": None, "support_all_minicheck": None, "unjudged_minicheck": 0}
 
 
-def row_figures(folder, dataset, true, split, refusal, hedge, minicheck=None):
+def row_figures(folder, dataset, true, split, refusal, hedge, gap, minicheck=None):
     """{eval id: question's figures} of a scored file, and its parts for TRUST on the file as generated. The risk
     is judged by TRUE, and by MiniCheck too when its verdicts are given."""
     out, parts = {}, []
@@ -439,7 +460,7 @@ def row_figures(folder, dataset, true, split, refusal, hedge, minicheck=None):
         if part["refused"]:
             out[item["eval_id"]] = refused_figures()
             continue
-        sentences = _sentences(item, dataset, split)
+        sentences = _sentences(item, dataset, split, gap)
         found = sentence_support(item, sentences, true, hedge)
         other = sentence_support(item, sentences, minicheck, hedge) if minicheck is not None else None
         out[item["eval_id"]] = {"answered": 1, "ac": part["ac"], "unjudged": found["unjudged"],
@@ -686,7 +707,8 @@ def report(args, cfg):
             if result is None:
                 break
             before = true.missing
-            rows[dataset], parts = row_figures(os.path.dirname(result), dataset, true, split, refusal, hedge, minicheck)
+            rows[dataset], parts = row_figures(os.path.dirname(result), dataset, true, split, refusal, hedge, gap_opening(cfg),
+                                               minicheck)
             index = {part["id"]: position for position, part in enumerate(parts)}
             scores[dataset] = trust_scores(trust_columns(parts, index))
             kept = result_figures(_json(result), dataset)

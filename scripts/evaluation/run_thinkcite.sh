@@ -12,8 +12,9 @@
 # runner in CONDA_ENV_RUNNER (default trust_eval; it needs PyYAML) and Think&Cite's search in THINKCITE_ENV
 # (default thinkcite: Python 3.12, vLLM 0.6.3.post1, scripts/evaluation/requirements-thinkcite.txt).
 # Cards: THINKCITE_GPUS=2,3,6,7 names them (taken two at a time, in that order). Without it, the N with the most
-# free memory, each with at least MIN_FREE_MIB free (default 120000: the second card of a run holds its two
-# reward models and TRUE in float32, about 110 GB), are picked here at once (scripts/common/pick_gpus.sh).
+# free memory, each with at least MIN_FREE_MIB free (default 90000: in float32 the first card of a run holds vLLM,
+# GTR and the reward model, about 79 GiB, the second the reference model and TRUE, about 72 GiB; thinkcite.placement),
+# are picked here at once (scripts/common/pick_gpus.sh). Sharing a card with another job is fine; it is slower.
 # A run stopped half-way goes on where it left off: questions already answered are skipped.
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid>
 
@@ -39,7 +40,7 @@ source scripts/common/find_env.sh
     || { echo "ERROR: no PyYAML in $ENV_BIN on $(hostname) - set CONDA_ENV_RUNNER"; exit 1; }
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export CUDA_DEVICE_ORDER=PCI_BUS_ID              # make CUDA indices match nvidia-smi
-MIN_FREE_MIB=${MIN_FREE_MIB:-120000}
+MIN_FREE_MIB=${MIN_FREE_MIB:-90000}
 source scripts/common/pick_gpus.sh
 if [ -n "${THINKCITE_GPUS:-}" ]; then
     GPUS=$(tr -d ' ' <<< "$THINKCITE_GPUS")

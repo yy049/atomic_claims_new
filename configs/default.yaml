@@ -276,7 +276,12 @@ thinkcite:                        # 对比行 Think&Cite（计划 11-03、11-05�
     value_threshold: 1.0
     reflexion_threshold: 10       # 反思超过这么多次它就抛异常：这题记空回答，单独报失败率（11-05 用户定）
     seed: 42                      # 每题开始前 random.seed 一次（它的 main.py 整个运行只 seed 一次）：结果不随分块和顺序变
-  cards_per_run: 2                # 奖励模型、参照模型和 TRUE 照它的代码按 fp32 载入，约 110 GB，加上生成模型和 GTR，一次跑要两张卡
+  cards_per_run: 2                # 一次跑占的卡：两个奖励模型和 TRUE 照它的代码按 fp32 载入，共约 102 GiB，一张放不下
+  placement:                      # 各放在一次跑的第几张卡上，整个放（11-06：它的 balanced_low_0 全放第二张，要空约 120000 MiB）。
+                                  # 生成模型（vLLM，policy_gpu_memory_gib）和 GTR（fp32，约 18 GiB）在第 0 张。放哪张不改算出来的数
+    reward_model: 0               # 约 30 GiB：第 0 张共约 79 GiB
+    reference_model: 1            # 约 30 GiB
+    autoais_model: 1              # TRUE，约 42 GiB：第 1 张共约 72 GiB；run_thinkcite.sh 每张要空 90000 MiB
   chunk: 50                       # 每个集按这么多题切块，一块跑一次：停了接着跑，几对卡分着跑
   trial: 20                       # 测时间：每个集的前 20 题，结果并进全量（11-05 用户定）
   budget_card_days: 3             # 全量估出来超过这么多卡天，就只跑部分证据题（11-03 定）

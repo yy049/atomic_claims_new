@@ -23,8 +23,9 @@ refusal.
 
 Running: as selfrag.py: each set's questions cut into chunks of thinkcite.chunk under <out dir>/<stage>/: inputs/
 (with manifest.json and worker.json, the settings the answers depend on), outputs/ (a .jsonl a chunk, a line a
-question; a chunk is done when its .meta.json is there) and logs/. A run takes thinkcite.cards_per_run cards; the
-cards given are taken in that many at a time and share the chunks. Stages: trial (the first thinkcite.trial of each
+question; a chunk is done when its .meta.json is there) and logs/. A run takes thinkcite.cards_per_run cards (vLLM and
+GTR on the first, each reward model on the one thinkcite.placement names); the cards given are taken in that many at a
+time and share the chunks. Stages: trial (the first thinkcite.trial of each
 set, to time it; user, 11-05), full and partial (the partial-evidence questions). `estimate` reads the trial: when
 every question would take more than thinkcite.budget_card_days card-days, the partial-evidence questions only.
 
@@ -165,11 +166,13 @@ def settings_of(cfg, stage):
 
 
 def worker_settings(cfg):
-    """What the worker reads: the settings, where the code is and how much of the card vLLM takes."""
+    """What the worker reads: the settings, where the code is, how much of the card vLLM takes and which card of a run
+    each reward model goes on (neither of the last two changes an answer, so a stage's manifest leaves them out)."""
     t = cfg["thinkcite"]
     return {"code": t["code"], "prompts": t["prompts"], "search": t["search"], "max_model_len": t["max_model_len"],
             "rope_scaling": t["rope_scaling"], "native_context": t["native_context"],
-            "policy_gpu_memory_gib": t["policy_gpu_memory_gib"], **{name: t[name] for name in MODELS}}
+            "policy_gpu_memory_gib": t["policy_gpu_memory_gib"], "placement": t["placement"],
+            **{name: t[name] for name in MODELS}}
 
 
 def stage_questions(cfg, stage, eval_labels):
@@ -291,6 +294,10 @@ def run(args, cfg):
         print("run 要 --stage 和 --gpus。", file=sys.stderr)
         return 1
     size = cfg["thinkcite"]["cards_per_run"]
+    if max(cfg["thinkcite"]["placement"].values()) >= size:
+        print(f"thinkcite.placement 用到了第 {max(cfg['thinkcite']['placement'].values())} 张卡，一次跑只有 {size} 张"
+              f"（thinkcite.cards_per_run，从 0 数）。", file=sys.stderr)
+        return 1
     groups = card_groups(args.gpus, size)
     if groups is None:
         print(f"--gpus 的卡数要是 {size} 的倍数：一次跑占 {size} 张卡（thinkcite.cards_per_run）。", file=sys.stderr)

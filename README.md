@@ -1014,6 +1014,7 @@ python scripts/evaluation/posthoc.py report    # 不用卡：outputs_posthoc/rep
 - `build` 不覆盖已有的变体（可能已经打过分），要重做加 `--force`。第 16 步标的回答和生成文件不一致时会停。
 - `report` 要 nltk（trust_eval 环境有），按题重算的 TRUST 和 trust_eval 对不上就不出表。
 - 风险由 TRUE 和 MiniCheck 各判一次（MiniCheck 的判定见下一节）。目标一按 TRUE 判过，MiniCheck 只补报，不改判定。
+- 缺答句（`targets.gap_sentence`）不进风险：它只说哪个问点没找到答案，不是陈述（11-06 用户定；以前不带引用，被算成无据）。
 - `report` 还判对比行（`posthoc.compare`，计划"11-03 对比行"）：
   - ① 相同核验比生成模型，② 相同生成模型比核验（SC），③ 端到端，④ 闸门对别的生成模型是否也降风险；
   - 两次 DPO 训练都过才算过，两个判官都过才写结论；④ 只看 MiniCheck；
@@ -1098,7 +1099,7 @@ python scripts/evaluation/thinkcite.py convert --stage full   # -> outputs_trust
 - **设置：** 搜索同论文（`thinkcite.search`：30 次迭代、每个节点扩展 3 个、每次 3 篇、6 层、反思上限 10）。候选是每题的 5 篇（`trust.ndoc`），用它的检索器 GTR-T5-XXL 取前 3 篇。生成进度的奖励是 LLaMA-3-8B-SFR-Iterative-DPO-R 对 Llama-3-8B-Instruct，引用进度的奖励是 TRUE。
 - **提示词：** 它只有 ASQA、QAMPARI 的，ELI5、ExpertQA 借用 ASQA 的（`thinkcite.prompts`，11-05 用户定）。
 - **上下文：** 它的提示词加 6 层文档约 11k token，Llama-3-8B-Instruct 只有 8k，所以用 vLLM 的动态 NTK 缩放放到 16k（`thinkcite.max_model_len`、`thinkcite.rope_scaling`，11-05 用户定）。缩放对每次生成都生效。每题记下最长的提示和超过 8k 的次数。
-- **环境：** 单独一个（`scripts/evaluation/requirements-thinkcite.txt`：Python 3.12、vLLM 0.6.3.post1、torch 2.4.0）。两个奖励模型和 TRUE 照它的代码按 fp32 载入，约 110 GB，所以一次跑占两张卡（`thinkcite.cards_per_run`）。
+- **环境：** 单独一个（`scripts/evaluation/requirements-thinkcite.txt`：Python 3.12、vLLM 0.6.3.post1、torch 2.4.0）。两个奖励模型和 TRUE 照它的代码按 fp32 载入，共约 102 GiB，所以一次跑占两张卡（`thinkcite.cards_per_run`）。各模型整个放在 `thinkcite.placement` 指定的卡上：第一张放生成模型、GTR 和奖励模型（约 79 GiB），第二张放参照模型和 TRUE（约 72 GiB）。每张卡要空 90000 MiB（11-06 改）。
 - **切块和续跑：** 每集按 `thinkcite.chunk` 题一块，每题答完就写一行，断了重跑同一条命令，只做没做完的题。`outputs_thinkcite/<阶段>/inputs/manifest.json` 记下设置，设置变了就不接着跑。
 - **失败：** 它一题里反思超过 10 次就抛异常。这种题记空回答，`estimate` 和 `convert` 报失败率（11-05 用户定：超过 5% 先商量）。显存不够、CUDA 出错不算它失败，停下这一块。
 - **转换：** 取最好节点轨迹里的"Output:"各步。引用编号改成题目 5 篇里的编号，轨迹里没有的编号改成第 6 篇（读作引了不存在的文档）。长答案用空格拼；QAMPARI 每步是一个列表，去掉句末句号后用逗号拼（11-05 用户定，对它有利）。`convert` 不覆盖已有的行，要重写加 `--force`。
