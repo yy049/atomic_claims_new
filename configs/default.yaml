@@ -285,6 +285,9 @@ thinkcite:                        # 对比行 Think&Cite（计划 11-03、11-05�
   chunk: 50                       # 每个集按这么多题切块，一块跑一次：停了接着跑，几对卡分着跑
   trial: 20                       # 测时间：每个集的前 20 题，结果并进全量（11-05 用户定）
   budget_card_days: 3             # 全量估出来超过这么多卡天，就只跑部分证据题（11-03 定）
+  start_retries: 2                # 一块还没答题就停在 vLLM 起模型时量显存（卡上别的作业这期间放了或占了显存，vLLM 0.6.3
+                                  # 把这算到自己头上）：重起这一块，最多这么多次（11-06）。别的失败不重起，照常报
+  start_retry_wait: 60            # 重起前等的秒数
   out_dir: outputs_thinkcite
 
 dpo:                              # 第 18 步：DPO 偏好对的导出（scripts/dpo/dpo_pairs.py export）

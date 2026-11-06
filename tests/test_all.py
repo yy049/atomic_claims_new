@@ -6326,6 +6326,44 @@ class ThinkCiteTest(unittest.TestCase):
                 self.assertEqual(thinkcite.main(["run", "--stage", "full", "--gpus", "0,1"] + base), 1)
             self.assertIn("不一样", err.getvalue())                # a changed checkout does not run
 
+    def test_a_try_stopped_in_vllms_start_up_memory_profiling_is_started_again(self):
+        with tempfile.TemporaryDirectory() as root:
+            cfg, labels, _ = self._setup(root, chunk=100)
+            base = ["--config", cfg, "--eval-labels", labels]
+            calls, starts, waits = [], collections.Counter(), []
+            good, cut = self._fake_launch([]), self._fake_launch([], fail={"000.json"})
+            profiling = "AssertionError: Error in memory profiling. Initial free memory 1, current free memory 2.\n"
+
+            def launch(cmd, env, log):
+                dataset = cmd[cmd.index("--dataset") + 1]
+                starts[dataset] += 1
+                calls.append(dataset)
+                if dataset == "expertqa" or (dataset == "eli5" and starts[dataset] <= 2):
+                    with open(log, "a", encoding="utf-8") as f:         # nothing answered: vLLM stopped starting
+                        f.write(profiling)
+                    return 1
+                if dataset == "qampari":                                # one question answered, then the same message
+                    cut(cmd, env, log)
+                    with open(log, "a", encoding="utf-8") as f:
+                        f.write(profiling)
+                    return 1
+                return good(cmd, env, log)
+
+            with mock.patch.object(thinkcite, "_launch", launch), mock.patch.object(thinkcite.time, "sleep", waits.append), \
+                    contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(thinkcite.main(["run", "--stage", "trial", "--gpus", "2,3"] + base), 1)
+            self.assertEqual(starts, {"asqa": 1, "qampari": 1, "eli5": 3, "expertqa": 3})   # thinkcite.start_retries 2
+            self.assertEqual(waits, [60] * 4)
+            folder = os.path.join(root, "out", "trial")
+            self.assertEqual([self._load(thinkcite.meta_path(folder, d, "000"))["start_retries"] for d in ("asqa", "eli5")],
+                             [0, 2])
+            for dataset in ("qampari", "expertqa"):
+                self.assertFalse(os.path.exists(thinkcite.meta_path(folder, dataset, "000")))
+                self.assertIn(f"{dataset}/000", err.getvalue())
+            self.assertIn("vLLM 起模型时量显存出错", printed.getvalue())
+            self.assertFalse(thinkcite.start_failed(os.path.join(folder, "logs", "asqa-000.log"), 0))
+            self.assertFalse(thinkcite.start_failed(os.path.join(folder, "logs", "missing.log"), 0))
+
     def test_the_trial_estimates_card_days_for_two_cards_a_run_and_the_rule_picks_the_stage(self):
         with tempfile.TemporaryDirectory() as root:
             cfg, labels, _ = self._setup(root, chunk=100)

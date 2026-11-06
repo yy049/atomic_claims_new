@@ -25,7 +25,9 @@ Running: as selfrag.py: each set's questions cut into chunks of thinkcite.chunk 
 (with manifest.json and worker.json, the settings the answers depend on), outputs/ (a .jsonl a chunk, a line a
 question; a chunk is done when its .meta.json is there) and logs/. A run takes thinkcite.cards_per_run cards (vLLM and
 GTR on the first, each reward model on the one thinkcite.placement names); the cards given are taken in that many at a
-time and share the chunks. Stages: trial (the first thinkcite.trial of each
+time and share the chunks. A try that stops in vLLM's start-up memory profiling before answering anything (another
+job on a shared card changed its memory meanwhile; 11-06) is started again, thinkcite.start_retries times at most,
+thinkcite.start_retry_wait seconds apart; every other failure stops the chunk at once. Stages: trial (the first thinkcite.trial of each
 set, to time it; user, 11-05), full and partial (the partial-evidence questions). `estimate` reads the trial: when
 every question would take more than thinkcite.budget_card_days card-days, the partial-evidence questions only.
 
@@ -65,6 +67,9 @@ STAGES = ("trial", "full", "partial")
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "thinkcite_worker.py")
 MODELS = ("policy", "reward_model", "reference_model", "autoais_model", "retriever")
 _LOADED = re.compile(r"thinkcite_worker: models loaded in ([\d.]+) s")
+# vLLM 0.6.3 sizes its cache from the card's free memory before and after a trial pass, taking all of the change for
+# its own: when another job on the card frees memory meanwhile it fails the first, when one takes memory, the second
+_START_FAILED = ("Error in memory profiling", "No available memory for the cache blocks")
 _GROUP = re.compile(r"\[\s*\d+(?:\s*[,;]\s*\d+)*\s*\]")
 _NUMBER = re.compile(r"\d+")
 _DOC = re.compile(r"^Document \[(\d+)\] ")
@@ -264,16 +269,36 @@ def output_path(folder, dataset, name):
     return os.path.join(folder, "outputs", dataset, f"{name}.jsonl")
 
 
-def run_chunk(args, folder, dataset, name, cards):
+def start_failed(log, offset):
+    """Whether the try whose output begins at byte `offset` of `log` stopped in vLLM's start-up memory profiling."""
+    if not os.path.exists(log):
+        return False
+    with open(log, "rb") as f:
+        f.seek(offset)
+        text = f.read().decode("utf-8", errors="replace")
+    return any(message in text for message in _START_FAILED)
+
+
+def run_chunk(args, folder, dataset, name, cards, retries=0, wait=60):
+    """One chunk on a pair of cards. A try that answers nothing and stops in vLLM's start-up memory profiling (another
+    job's memory changed meanwhile: a shared card) is tried again, `retries` times at most, `wait` seconds apart."""
     inputs = os.path.join(folder, "inputs", dataset, f"{name}.json")
     output = output_path(folder, dataset, name)
     log = os.path.join(folder, "logs", f"{dataset}-{name}.log")
     for path in (output, log):
         os.makedirs(os.path.dirname(path), exist_ok=True)
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": cards}
-    started = time.time()
-    code = _launch(command(args.python, folder, dataset, inputs, output), env, log)
-    seconds = time.time() - started
+    for attempt in range(retries + 1):
+        before = set(read_done(output))
+        offset = os.path.getsize(log) if os.path.exists(log) else 0
+        started = time.time()
+        code = _launch(command(args.python, folder, dataset, inputs, output), env, log)
+        seconds = time.time() - started
+        if not (code and attempt < retries and set(read_done(output)) == before and start_failed(log, offset)):
+            break
+        print(f"{dataset}/{name}：vLLM 起模型时量显存出错（卡 {cards} 上别的作业的显存变了），{wait:g} 秒后重起"
+              f"（第 {attempt + 1} / {retries} 次）", flush=True)
+        time.sleep(wait)
     asked = [item["eval_id"] for item in _json(inputs)]
     done = read_done(output)
     if code or any(i not in done for i in asked):
@@ -283,7 +308,8 @@ def run_chunk(args, folder, dataset, name, cards):
         loads = [float(m.group(1)) for m in _LOADED.finditer(f.read())]
     failed = sum(bool(done[i].get("error")) for i in asked)
     meta = {"dataset": dataset, "chunk": name, "questions": len(asked), "seconds": round(seconds, 1),
-            "load_seconds": loads[-1] if loads else None, "cards": cards, "host": socket.gethostname(), "failed": failed}
+            "load_seconds": loads[-1] if loads else None, "cards": cards, "host": socket.gethostname(), "failed": failed,
+            "start_retries": attempt}
     _save(meta_path(folder, dataset, name), json.dumps(meta))
     print(f"{dataset}/{name}：{len(asked)} 题，{seconds:.0f} 秒（卡 {cards}），失败 {failed}", flush=True)
     return True
@@ -321,7 +347,8 @@ def run(args, cfg):
                 if not todo:
                     return
                 dataset, name = todo.pop(0)
-            if not run_chunk(args, folder, dataset, name, cards):
+            if not run_chunk(args, folder, dataset, name, cards, cfg["thinkcite"]["start_retries"],
+                             cfg["thinkcite"]["start_retry_wait"]):
                 with lock:
                     failed.append(f"{dataset}/{name}")
 

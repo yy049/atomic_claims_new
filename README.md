@@ -1102,6 +1102,7 @@ python scripts/evaluation/thinkcite.py convert --stage full   # -> outputs_trust
 - **环境：** 单独一个（`scripts/evaluation/requirements-thinkcite.txt`：Python 3.12、vLLM 0.6.3.post1、torch 2.4.0）。两个奖励模型和 TRUE 照它的代码按 fp32 载入，共约 102 GiB，所以一次跑占两张卡（`thinkcite.cards_per_run`）。各模型整个放在 `thinkcite.placement` 指定的卡上：第一张放生成模型、GTR 和奖励模型（约 79 GiB），第二张放参照模型和 TRUE（约 72 GiB）。每张卡要空 90000 MiB（11-06 改）。
 - **切块和续跑：** 每集按 `thinkcite.chunk` 题一块，每题答完就写一行，断了重跑同一条命令，只做没做完的题。`outputs_thinkcite/<阶段>/inputs/manifest.json` 记下设置，设置变了就不接着跑。
 - **失败：** 它一题里反思超过 10 次就抛异常。这种题记空回答，`estimate` 和 `convert` 报失败率（11-05 用户定：超过 5% 先商量）。显存不够、CUDA 出错不算它失败，停下这一块。
+- **起模型时量显存出错：** vLLM 0.6.3 起模型时前后各量一次卡的空余，把差全算成自己用掉的。同卡别的作业这期间放了或占了显存，它就报 "Error in memory profiling" 或 "No available memory for the cache blocks"。一块还没答题就停在这两种报错上，`run` 隔 `thinkcite.start_retry_wait` 秒在新进程里重起，最多 `thinkcite.start_retries` 次（11-06）。别的失败不重起。
 - **转换：** 取最好节点轨迹里的"Output:"各步。引用编号改成题目 5 篇里的编号，轨迹里没有的编号改成第 6 篇（读作引了不存在的文档）。长答案用空格拼；QAMPARI 每步是一个列表，去掉句末句号后用逗号拼（11-05 用户定，对它有利）。`convert` 不覆盖已有的行，要重写加 `--force`。
 
 ### v2 的 SFT 数据

@@ -9,15 +9,17 @@
 <text x="332.0" y="66.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 我们的闸门</text>
 <polygon points="432.0,55.0 439.0,62.0 432.0,69.0 425.0,62.0" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
 <text x="446.0" y="66.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ Sufficient Context（SC）</text>
-<text x="30.0" y="90.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC 的阈值取在闸门的风险上；在这几个集上它用哪个阈值都到不了，所以菱形是它风险最低的点。</text>
-<text x="30.0" y="114.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">细线：95% 区间，按题重抽样 1,000 次。SC 不画区间：它在 ELI5 上几乎全拒，有的重抽样里一题都没答。</text>
+<text x="30.0" y="90.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC 的阈值按事先定的规则取：风险不超过闸门时取覆盖度最高的，到不了就取风险最低的。风险不算缺答句（11-06 起）。</text>
+<text x="30.0" y="114.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">细线：95% 区间，按题重抽样 1,000 次。SC 不画区间：它在 ELI5 或 ExpertQA 上几乎全拒，有的重抽样里一题都没答。</text>
 <text x="30.0" y="147.0" font-size="14" font-weight="bold" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">风险用 TRUE 判（SC 的阈值也按 TRUE 定）</text>
-<line x1="230.0" y1="175" x2="230.0" y2="510" stroke="#e6e5e1" stroke-width="1"/>
-<text x="230.0" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">20</text>
-<line x1="470.0" y1="175" x2="470.0" y2="510" stroke="#e6e5e1" stroke-width="1"/>
-<text x="470.0" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">30</text>
-<line x1="710.0" y1="175" x2="710.0" y2="510" stroke="#e6e5e1" stroke-width="1"/>
-<text x="710.0" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">40</text>
+<line x1="203.3" y1="175" x2="203.3" y2="510" stroke="#e6e5e1" stroke-width="1"/>
+<text x="203.3" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">10</text>
+<line x1="390.0" y1="175" x2="390.0" y2="510" stroke="#e6e5e1" stroke-width="1"/>
+<text x="390.0" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">20</text>
+<line x1="576.7" y1="175" x2="576.7" y2="510" stroke="#e6e5e1" stroke-width="1"/>
+<text x="576.7" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">30</text>
+<line x1="763.3" y1="175" x2="763.3" y2="510" stroke="#e6e5e1" stroke-width="1"/>
+<text x="763.3" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">40</text>
 <line x1="950.0" y1="175" x2="950.0" y2="510" stroke="#e6e5e1" stroke-width="1"/>
 <text x="950.0" y="528.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">50</text>
 <line x1="110" y1="510.0" x2="950" y2="510.0" stroke="#e6e5e1" stroke-width="1"/>
@@ -38,55 +40,58 @@
 <text x="100.0" y="165.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">风险（%）</text>
 <text x="950.0" y="550.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">覆盖度（Trust-Score 每题的 ac，拒答记 0）</text>
 <text x="120.0" y="195.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">越往右下越好：覆盖度高、风险低</text>
-<line x1="803.2" y1="286.6" x2="696.1" y2="429.0" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="696.1,429.0 697.5,421.3 703.1,425.5" fill="#6da7ec"/>
-<line x1="803.8" y1="264.8" x2="701.6" y2="382.9" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="701.6,382.9 703.6,375.3 708.9,379.9" fill="#6da7ec"/>
-<line x1="544.5" y1="248.2" x2="481.0" y2="391.8" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="481.0,391.8 480.6,384.0 487.0,386.8" fill="#f29a76"/>
-<line x1="800.3" y1="282.4" x2="365.2" y2="406.6" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="365.2,406.6 371.0,401.3 372.9,408.1" fill="#5fc9a1"/>
-<line x1="801.1" y1="259.8" x2="431.0" y2="307.7" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="431.0,307.7 437.5,303.3 438.4,310.3" fill="#5fc9a1"/>
-<line x1="540.9" y1="244.9" x2="321.1" y2="375.5" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="321.1,375.5 325.3,368.9 328.9,375.0" fill="#5fc9a1"/>
-<line x1="733.4" y1="280.2" x2="881.7" y2="280.2" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="808.0" y1="314.5" x2="808.0" y2="243.6" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="739.7" y1="258.8" x2="879.5" y2="258.8" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="809.0" y1="292.0" x2="809.0" y2="227.4" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="478.9" y1="240.9" x2="620.5" y2="240.9" stroke="#f5b49a" stroke-width="1"/>
-<line x1="547.8" y1="288.2" x2="547.8" y2="196.8" stroke="#f5b49a" stroke-width="1"/>
-<line x1="619.9" y1="436.2" x2="764.4" y2="436.2" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="690.7" y1="458.8" x2="690.7" y2="412.2" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="630.1" y1="389.7" x2="761.4" y2="389.7" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="695.8" y1="420.2" x2="695.8" y2="358.2" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="411.6" y1="400.1" x2="546.0" y2="400.1" stroke="#f5b49a" stroke-width="1"/>
-<line x1="477.3" y1="436.7" x2="477.3" y2="354.7" stroke="#f5b49a" stroke-width="1"/>
-<ellipse cx="808.0" cy="280.2" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
-<ellipse cx="809.0" cy="258.8" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
-<ellipse cx="547.8" cy="240.9" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
-<ellipse cx="690.7" cy="436.2" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<ellipse cx="695.8" cy="389.7" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<ellipse cx="477.3" cy="400.1" rx="6" ry="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
-<polygon points="356.5,402.1 363.5,409.1 356.5,416.1 349.5,409.1" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
-<polygon points="422.1,301.8 429.1,308.8 422.1,315.8 415.1,308.8" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
-<polygon points="313.4,373.1 320.4,380.1 313.4,387.1 306.4,380.1" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
-<text x="820.0" y="285.2" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第一次</text>
-<text x="821.0" y="263.8" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第二次</text>
-<text x="559.8" y="234.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">Trust-Align</text>
-<text x="702.7" y="441.2" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
-<text x="707.8" y="394.7" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
-<text x="489.3" y="405.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
-<text x="344.5" y="414.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第一次</text>
-<text x="410.1" y="313.8" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第二次</text>
-<text x="301.4" y="385.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接 Trust-Align</text>
+<line x1="834.9" y1="313.5" x2="753.5" y2="428.8" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="753.5,428.8 754.7,421.1 760.4,425.1" fill="#6da7ec"/>
+<line x1="835.2" y1="290.1" x2="758.0" y2="382.8" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="758.0,382.8 759.8,375.2 765.2,379.6" fill="#6da7ec"/>
+<line x1="634.6" y1="248.4" x2="585.3" y2="391.6" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="585.3,391.6 584.3,383.8 590.9,386.1" fill="#f29a76"/>
+<line x1="831.7" y1="308.6" x2="525.8" y2="373.8" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="525.8,373.8 531.9,368.9 533.4,375.7" fill="#5fc9a1"/>
+<line x1="832.7" y1="286.3" x2="487.6" y2="389.5" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="487.6,389.5 493.3,384.1 495.3,390.8" fill="#5fc9a1"/>
+<line x1="630.8" y1="245.7" x2="462.0" y2="374.7" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="462.0,374.7 465.4,367.6 469.7,373.2" fill="#5fc9a1"/>
+<line x1="781.5" y1="306.9" x2="896.9" y2="306.9" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="839.5" y1="340.0" x2="839.5" y2="271.9" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="786.4" y1="284.0" x2="895.2" y2="284.0" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="840.3" y1="316.6" x2="840.3" y2="252.4" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="583.6" y1="240.9" x2="693.7" y2="240.9" stroke="#f5b49a" stroke-width="1"/>
+<line x1="637.2" y1="288.2" x2="637.2" y2="196.8" stroke="#f5b49a" stroke-width="1"/>
+<line x1="693.3" y1="436.2" x2="805.7" y2="436.2" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="748.3" y1="458.8" x2="748.3" y2="412.2" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="701.2" y1="389.7" x2="803.3" y2="389.7" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="752.3" y1="420.2" x2="752.3" y2="358.2" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="531.3" y1="400.1" x2="635.7" y2="400.1" stroke="#f5b49a" stroke-width="1"/>
+<line x1="582.4" y1="436.7" x2="582.4" y2="354.7" stroke="#f5b49a" stroke-width="1"/>
+<ellipse cx="839.5" cy="306.9" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="840.3" cy="284.0" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="637.2" cy="240.9" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
+<ellipse cx="748.3" cy="436.2" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<ellipse cx="752.3" cy="389.7" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<ellipse cx="582.4" cy="400.1" rx="6" ry="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
+<polygon points="517.0,368.7 524.0,375.7 517.0,382.7 510.0,375.7" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
+<polygon points="479.0,385.1 486.0,392.1 479.0,399.1 472.0,392.1" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
+<polygon points="454.9,373.1 461.9,380.1 454.9,387.1 447.9,380.1" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
+<text x="851.5" y="311.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第一次</text>
+<text x="852.3" y="289.0" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第二次</text>
+<text x="649.2" y="234.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">Trust-Align</text>
+<text x="760.3" y="441.2" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
+<text x="764.3" y="394.7" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
+<text x="594.4" y="405.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
+<rect x="476.5" y="349.7" width="81.0" height="17" fill="#fcfcfb"/>
+<text x="517.0" y="362.7" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第一次</text>
+<text x="479.0" y="414.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第二次</text>
+<text x="442.9" y="385.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接 Trust-Align</text>
 <text x="30.0" y="597.0" font-size="14" font-weight="bold" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">风险用 Bespoke-MiniCheck-7B 判（SC 的阈值也按 MiniCheck 定）</text>
-<line x1="230.0" y1="625" x2="230.0" y2="925" stroke="#e6e5e1" stroke-width="1"/>
-<text x="230.0" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">20</text>
-<line x1="470.0" y1="625" x2="470.0" y2="925" stroke="#e6e5e1" stroke-width="1"/>
-<text x="470.0" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">30</text>
-<line x1="710.0" y1="625" x2="710.0" y2="925" stroke="#e6e5e1" stroke-width="1"/>
-<text x="710.0" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">40</text>
+<line x1="203.3" y1="625" x2="203.3" y2="925" stroke="#e6e5e1" stroke-width="1"/>
+<text x="203.3" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">10</text>
+<line x1="390.0" y1="625" x2="390.0" y2="925" stroke="#e6e5e1" stroke-width="1"/>
+<text x="390.0" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">20</text>
+<line x1="576.7" y1="625" x2="576.7" y2="925" stroke="#e6e5e1" stroke-width="1"/>
+<text x="576.7" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">30</text>
+<line x1="763.3" y1="625" x2="763.3" y2="925" stroke="#e6e5e1" stroke-width="1"/>
+<text x="763.3" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">40</text>
 <line x1="950.0" y1="625" x2="950.0" y2="925" stroke="#e6e5e1" stroke-width="1"/>
 <text x="950.0" y="943.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">50</text>
 <line x1="110" y1="925.0" x2="950" y2="925.0" stroke="#e6e5e1" stroke-width="1"/>
@@ -107,45 +112,45 @@
 <text x="100.0" y="615.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">风险（%）</text>
 <text x="950.0" y="965.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">覆盖度（Trust-Score 每题的 ac，拒答记 0）</text>
 <text x="120.0" y="645.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">越往右下越好：覆盖度高、风险低</text>
-<line x1="801.9" y1="781.5" x2="697.5" y2="872.0" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="697.5,872.0 700.5,864.8 705.1,870.1" fill="#6da7ec"/>
-<line x1="802.4" y1="794.5" x2="703.2" y2="863.0" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="703.2,863.0 706.9,856.1 710.9,861.9" fill="#6da7ec"/>
-<line x1="543.4" y1="746.3" x2="482.3" y2="840.4" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="482.3,840.4 483.1,832.6 489.0,836.5" fill="#f29a76"/>
-<line x1="800.1" y1="777.7" x2="293.7" y2="867.6" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="293.7,867.6 300.0,862.9 301.2,869.8" fill="#5fc9a1"/>
-<line x1="801.1" y1="791.0" x2="372.0" y2="845.0" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="372.0,845.0 378.6,840.7 379.4,847.6" fill="#5fc9a1"/>
-<line x1="540.2" y1="742.2" x2="303.6" y2="822.0" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="303.6,822.0 309.1,816.4 311.4,823.1" fill="#5fc9a1"/>
-<line x1="733.4" y1="776.3" x2="881.7" y2="776.3" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="808.0" y1="802.3" x2="808.0" y2="747.0" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="739.7" y1="790.0" x2="879.5" y2="790.0" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="809.0" y1="812.2" x2="809.0" y2="765.9" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="478.9" y1="739.6" x2="620.5" y2="739.6" stroke="#f5b49a" stroke-width="1"/>
-<line x1="547.8" y1="773.1" x2="547.8" y2="701.2" stroke="#f5b49a" stroke-width="1"/>
-<line x1="619.9" y1="877.9" x2="764.4" y2="877.9" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="690.7" y1="894.2" x2="690.7" y2="860.9" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="630.1" y1="868.1" x2="761.4" y2="868.1" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="695.8" y1="885.6" x2="695.8" y2="848.6" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="411.6" y1="848.0" x2="546.0" y2="848.0" stroke="#f5b49a" stroke-width="1"/>
-<line x1="477.3" y1="878.6" x2="477.3" y2="814.0" stroke="#f5b49a" stroke-width="1"/>
-<ellipse cx="808.0" cy="776.3" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
-<ellipse cx="809.0" cy="790.0" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
-<ellipse cx="547.8" cy="739.6" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
-<ellipse cx="690.7" cy="877.9" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<ellipse cx="695.8" cy="868.1" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
-<ellipse cx="477.3" cy="848.0" rx="6" ry="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
-<polygon points="284.9,862.2 291.9,869.2 284.9,876.2 277.9,869.2" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
-<polygon points="363.1,839.1 370.1,846.1 363.1,853.1 356.1,846.1" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
-<polygon points="295.1,817.9 302.1,824.9 295.1,831.9 288.1,824.9" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
-<text x="820.0" y="772.3" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第一次</text>
-<text x="821.0" y="803.0" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第二次</text>
-<text x="559.8" y="733.6" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">Trust-Align</text>
-<text x="702.7" y="892.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门（两次）</text>
-<text x="489.3" y="853.0" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
-<text x="272.9" y="874.2" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第一次</text>
-<text x="351.1" y="851.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第二次</text>
-<text x="283.1" y="829.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接 Trust-Align</text>
+<line x1="833.3" y1="808.8" x2="755.3" y2="872.3" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="755.3,872.3 758.5,865.1 762.9,870.6" fill="#6da7ec"/>
+<line x1="833.4" y1="822.0" x2="760.1" y2="863.6" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="760.1,863.6 764.4,857.1 767.9,863.2" fill="#6da7ec"/>
+<line x1="633.6" y1="746.8" x2="586.4" y2="839.9" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="586.4,839.9 586.5,832.1 592.7,835.3" fill="#f29a76"/>
+<line x1="831.6" y1="804.8" x2="203.7" y2="890.2" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="203.7,890.2 210.2,885.8 211.1,892.7" fill="#5fc9a1"/>
+<line x1="832.4" y1="819.2" x2="488.6" y2="871.7" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="488.6,871.7 495.0,867.2 496.1,874.1" fill="#5fc9a1"/>
+<line x1="629.8" y1="742.8" x2="448.9" y2="821.3" stroke="#5fc9a1" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="448.9,821.3 453.9,815.3 456.7,821.7" fill="#5fc9a1"/>
+<line x1="781.5" y1="803.7" x2="896.9" y2="803.7" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="839.5" y1="827.1" x2="839.5" y2="776.0" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="786.4" y1="818.0" x2="895.2" y2="818.0" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="840.3" y1="839.6" x2="840.3" y2="795.9" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="583.6" y1="739.6" x2="693.7" y2="739.6" stroke="#f5b49a" stroke-width="1"/>
+<line x1="637.2" y1="773.1" x2="637.2" y2="701.2" stroke="#f5b49a" stroke-width="1"/>
+<line x1="693.3" y1="877.9" x2="805.7" y2="877.9" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="748.3" y1="894.2" x2="748.3" y2="860.9" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="701.2" y1="868.1" x2="803.3" y2="868.1" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="752.3" y1="885.6" x2="752.3" y2="848.6" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="531.3" y1="848.0" x2="635.7" y2="848.0" stroke="#f5b49a" stroke-width="1"/>
+<line x1="582.4" y1="878.6" x2="582.4" y2="814.0" stroke="#f5b49a" stroke-width="1"/>
+<ellipse cx="839.5" cy="803.7" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="840.3" cy="818.0" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="637.2" cy="739.6" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
+<ellipse cx="748.3" cy="877.9" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<ellipse cx="752.3" cy="868.1" rx="6" ry="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"/>
+<ellipse cx="582.4" cy="848.0" rx="6" ry="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
+<polygon points="194.8,884.4 201.8,891.4 194.8,898.4 187.8,891.4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
+<polygon points="479.7,866.1 486.7,873.1 479.7,880.1 472.7,873.1" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
+<polygon points="440.6,817.9 447.6,824.9 440.6,831.9 433.6,824.9" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"/>
+<text x="851.5" y="799.7" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第一次</text>
+<text x="852.3" y="831.0" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">我们，第二次</text>
+<text x="649.2" y="733.6" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">Trust-Align</text>
+<text x="760.3" y="892.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门（两次）</text>
+<text x="594.4" y="853.0" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">+ 闸门</text>
+<text x="182.8" y="896.4" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第一次</text>
+<text x="467.7" y="878.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接第二次</text>
+<text x="428.6" y="829.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, PingFang SC, Microsoft YaHei, SimHei, sans-serif">SC，接 Trust-Align</text>
 </svg>

@@ -11,7 +11,7 @@
 <text x="50.0" y="90.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">As generated</text>
 <ellipse cx="160.0" cy="86.0" rx="6" ry="6" fill="#7d7c76" stroke="#fcfcfb" stroke-width="2"/>
 <text x="174.0" y="90.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">+ our gate (arrow from as generated)</text>
-<text x="426.0" y="90.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Bars: 95% intervals, questions resampled 1,000 times</text>
+<text x="426.0" y="90.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Bars: 95% intervals, questions resampled 1,000 times; gap sentences not in the risk</text>
 <text x="30.0" y="132.0" font-size="14" font-weight="bold" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Risk judged by TRUE (also inside the gate, so partly self-judged)</text>
 <line x1="174.6" y1="160" x2="174.6" y2="530" stroke="#e6e5e1" stroke-width="1"/>
 <text x="174.6" y="548.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="middle" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">20</text>
@@ -46,10 +46,10 @@
 <text x="950.0" y="570.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="end" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Coverage (Trust-Score's per-question ac, refusals count 0)</text>
 <line x1="110" y1="381.4" x2="950" y2="381.4" stroke="#7d7c76" stroke-width="1"/>
 <text x="665.7" y="375.4" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Trust-Align as generated: 24.1</text>
-<line x1="481.1" y1="409.5" x2="428.0" y2="482.0" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="428.0,482.0 429.3,474.3 435.0,478.4" fill="#6da7ec"/>
-<line x1="481.2" y1="397.4" x2="431.2" y2="456.7" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="431.2,456.7 433.1,449.1 438.4,453.6" fill="#6da7ec"/>
+<line x1="480.5" y1="423.9" x2="428.6" y2="482.5" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="428.6,482.5 430.7,474.9 435.9,479.6" fill="#6da7ec"/>
+<line x1="480.6" y1="410.7" x2="431.9" y2="457.3" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="431.9,457.3 434.5,450.0 439.4,455.0" fill="#6da7ec"/>
 <line x1="342.6" y1="388.7" x2="311.4" y2="461.0" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
 <polygon points="311.4,461.0 310.9,453.2 317.4,456.0" fill="#f29a76"/>
 <line x1="215.4" y1="316.2" x2="206.9" y2="396.0" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
@@ -58,10 +58,10 @@
 <polygon points="803.0,449.0 805.4,441.6 810.4,446.5" fill="#f29a76"/>
 <line x1="535.9" y1="194.3" x2="420.5" y2="371.8" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
 <polygon points="420.5,371.8 421.4,364.0 427.2,367.8" fill="#f29a76"/>
-<line x1="445.7" y1="403.1" x2="525.5" y2="403.1" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="485.8" y1="422.0" x2="485.8" y2="382.9" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="449.1" y1="391.3" x2="524.4" y2="391.3" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="486.4" y1="409.6" x2="486.4" y2="373.9" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="445.7" y1="417.9" x2="525.5" y2="417.9" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="485.8" y1="436.1" x2="485.8" y2="398.5" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="449.1" y1="405.2" x2="524.4" y2="405.2" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="486.4" y1="423.2" x2="486.4" y2="387.8" stroke="#9ec5f4" stroke-width="1"/>
 <line x1="308.6" y1="381.4" x2="384.9" y2="381.4" stroke="#f5b49a" stroke-width="1"/>
 <line x1="345.7" y1="407.5" x2="345.7" y2="357.0" stroke="#f5b49a" stroke-width="1"/>
 <line x1="180.7" y1="308.2" x2="251.3" y2="308.2" stroke="#f5b49a" stroke-width="1"/>
@@ -82,8 +82,8 @@
 <line x1="796.7" y1="467.9" x2="796.7" y2="441.7" stroke="#f5b49a" stroke-width="1"/>
 <line x1="374.6" y1="379.3" x2="454.6" y2="379.3" stroke="#f5b49a" stroke-width="1"/>
 <line x1="415.6" y1="403.6" x2="415.6" y2="356.2" stroke="#f5b49a" stroke-width="1"/>
-<ellipse cx="485.8" cy="403.1" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
-<ellipse cx="486.4" cy="391.3" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="485.8" cy="417.9" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="486.4" cy="405.2" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
 <ellipse cx="345.7" cy="381.4" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
 <ellipse cx="216.2" cy="308.2" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
 <ellipse cx="884.3" cy="366.8" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
@@ -96,7 +96,7 @@
 <ellipse cx="415.6" cy="379.3" rx="6" ry="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
 <text x="434.7" y="493.2" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Ours + gate, run 1</text>
 <text x="437.4" y="467.6" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Ours + gate, run 2</text>
-<text x="497.8" y="407.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Ours as generated (runs 1, 2)</text>
+<text x="497.8" y="421.9" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Ours as generated (runs 1, 2)</text>
 <text x="307.8" y="493.3" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="middle" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Trust-Align + gate</text>
 <text x="336.7" y="372.4" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Trust-Align</text>
 <text x="228.2" y="312.2" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Llama-3-8B prompted</text>
@@ -139,10 +139,10 @@
 <text x="950.0" y="990.0" font-size="12" font-weight="400" fill="#52514e" text-anchor="end" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Coverage (Trust-Score's per-question ac, refusals count 0)</text>
 <line x1="110" y1="848.0" x2="950" y2="848.0" stroke="#7d7c76" stroke-width="1"/>
 <text x="665.7" y="842.0" font-size="12" font-weight="400" fill="#7d7c76" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Trust-Align as generated: 18.5</text>
-<line x1="479.8" y1="873.5" x2="429.4" y2="918.2" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="429.4,918.2 432.3,910.9 437.0,916.1" fill="#6da7ec"/>
-<line x1="479.8" y1="880.3" x2="432.8" y2="913.5" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
-<polygon points="432.8,913.5 436.5,906.6 440.5,912.3" fill="#6da7ec"/>
+<line x1="479.1" y1="887.6" x2="430.2" y2="919.2" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="430.2,919.2 434.2,912.5 438.0,918.4" fill="#6da7ec"/>
+<line x1="479.1" y1="894.4" x2="433.6" y2="915.0" stroke="#6da7ec" stroke-width="1.5" stroke-linecap="round"/>
+<polygon points="433.6,915.0 438.6,908.9 441.4,915.3" fill="#6da7ec"/>
 <line x1="341.4" y1="854.8" x2="312.6" y2="900.0" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
 <polygon points="312.6,900.0 313.4,892.3 319.3,896.0" fill="#f29a76"/>
 <line x1="215.0" y1="781.2" x2="207.3" y2="831.5" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
@@ -151,10 +151,10 @@
 <polygon points="804.0,882.0 807.7,875.1 811.8,880.8" fill="#f29a76"/>
 <line x1="535.2" y1="703.1" x2="421.3" y2="843.1" stroke="#f29a76" stroke-width="1.5" stroke-linecap="round"/>
 <polygon points="421.3,843.1 423.0,835.4 428.4,839.8" fill="#f29a76"/>
-<line x1="445.7" y1="868.2" x2="525.5" y2="868.2" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="485.8" y1="882.5" x2="485.8" y2="852.1" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="449.1" y1="875.7" x2="524.4" y2="875.7" stroke="#9ec5f4" stroke-width="1"/>
-<line x1="486.4" y1="887.9" x2="486.4" y2="862.5" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="445.7" y1="883.3" x2="525.5" y2="883.3" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="485.8" y1="896.2" x2="485.8" y2="868.1" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="449.1" y1="891.2" x2="524.4" y2="891.2" stroke="#9ec5f4" stroke-width="1"/>
+<line x1="486.4" y1="903.0" x2="486.4" y2="879.0" stroke="#9ec5f4" stroke-width="1"/>
 <line x1="308.6" y1="848.0" x2="384.9" y2="848.0" stroke="#f5b49a" stroke-width="1"/>
 <line x1="345.7" y1="866.4" x2="345.7" y2="826.9" stroke="#f5b49a" stroke-width="1"/>
 <line x1="180.7" y1="773.3" x2="251.3" y2="773.3" stroke="#f5b49a" stroke-width="1"/>
@@ -175,8 +175,8 @@
 <line x1="796.7" y1="897.9" x2="796.7" y2="875.9" stroke="#f5b49a" stroke-width="1"/>
 <line x1="374.6" y1="850.0" x2="454.6" y2="850.0" stroke="#f5b49a" stroke-width="1"/>
 <line x1="415.6" y1="869.7" x2="415.6" y2="832.2" stroke="#f5b49a" stroke-width="1"/>
-<ellipse cx="485.8" cy="868.2" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
-<ellipse cx="486.4" cy="875.7" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="485.8" cy="883.3" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
+<ellipse cx="486.4" cy="891.2" rx="5" ry="5" fill="#fcfcfb" stroke="#2a78d6" stroke-width="2"/>
 <ellipse cx="345.7" cy="848.0" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
 <ellipse cx="216.2" cy="773.3" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
 <ellipse cx="884.3" cy="825.3" rx="5" ry="5" fill="#fcfcfb" stroke="#eb6834" stroke-width="2"/>
@@ -188,7 +188,7 @@
 <ellipse cx="796.7" cy="887.2" rx="6" ry="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
 <ellipse cx="415.6" cy="850.0" rx="6" ry="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"/>
 <text x="434.7" y="938.1" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Ours + gate (runs 1, 2)</text>
-<text x="497.8" y="872.2" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Ours as generated (runs 1, 2)</text>
+<text x="497.8" y="887.3" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Ours as generated (runs 1, 2)</text>
 <text x="307.8" y="931.6" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="middle" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Trust-Align + gate</text>
 <text x="336.7" y="839.0" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="end" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Trust-Align</text>
 <text x="228.2" y="777.3" font-size="12" font-weight="400" fill="#0b0b0b" text-anchor="start" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">Llama-3-8B prompted</text>
