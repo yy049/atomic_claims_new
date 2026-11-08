@@ -20,6 +20,7 @@ Development happens on a machine with no GPU, no datasets and no vLLM. The real 
 - Locally only the unit tests, `--mock` runs, `--relabel`, and the export / scoring scripts work. For anything else, hand the user the exact command to run on the cluster.
 - The local `outputs_*/` directories are mirrors of cluster results (gitignored, sometimes not writable). Read them freely, and check permissions before writing. A local edit does not reach the cluster copy, so when a result file should change, give the user the command to run there as well.
 - `annotation/` holds human annotations. It is in `.gitignore` (the annotated sheets stay out of git); the files tracked before that (`标注说明.md`, `pilot_v3/`, `readings_v5/`) are still tracked. `export_annotation.py` refuses to overwrite a sheet without `--force`; keep it that way. `annotation/标注说明.md` is the rule book the annotators work from: change it together with the sheet columns, and never after a round of annotation has started without telling the user.
+- `docs/draws/<topic>/` holds draft figures and is gitignored; a figure goes into git only once it is final, under `paper/figures/`. Of the architecture figure only v5 is tracked (v1–v4 stay on disk and in git history). Archives, weights, pickles, arrays and fonts are ignored in every directory; never `git add -f` them.
 
 ## Commands
 

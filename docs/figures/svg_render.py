@@ -1,6 +1,6 @@
 """Text widths, PNG previews and PDFs for the figures in docs/, through the system's cairo and pango.
 
-    python docs/figures/svg_render.py docs/atomic_claims_架构图_v3.svg preview.png [--scale 0.8]
+    python docs/figures/svg_render.py docs/atomic_claims_架构图_v5.svg preview.png [--scale 0.8]
     python docs/figures/svg_render.py docs/atomic_claims_架构图_v5.svg paper/figures/architecture_v5.pdf
 
 Only the SVG that architecture.py writes is understood: rect, polyline, polygon, ellipse, line and

@@ -1389,7 +1389,7 @@ python paper/check_paper.py --final  # 投稿前：还有 \todo、\tbd 就不过
 python docs/figures/architecture.py --png /tmp/arch.png    # 写 docs/atomic_claims_架构图_<版本>.svg 和 .drawio，另画一张 PNG 预览
 python docs/figures/architecture_v4.py --png-dir /tmp      # v4 的三个备选方案 A / B / C，各写 .svg 和 .drawio；--only A 只写一个
 python docs/figures/architecture_v5.py --png-dir /tmp      # v5：选定的主图（v4 的方案 A 减字、加图标、英文按论文的写法）
-python docs/figures/svg_render.py docs/atomic_claims_架构图_v3.svg /tmp/v3.png   # 只把一张 SVG 画成 PNG
+python docs/figures/svg_render.py docs/atomic_claims_架构图_v5.svg /tmp/v5.png   # 只把一张 SVG 画成 PNG
 python docs/figures/svg_render.py docs/atomic_claims_架构图_v5.svg paper/figures/architecture_v5.pdf   # 画成 PDF（矢量，字体嵌入），论文用
 ```
 
