@@ -4270,6 +4270,12 @@ class DownloadModelTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("--resume", out.getvalue())
 
+    def test_downloading_drops_the_offline_switches_of_its_own_process(self):
+        environ = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_ENDPOINT": "https://hf-mirror.com"}
+        self.assertEqual(download_model.online(environ), ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"])
+        self.assertEqual(environ, {"HF_ENDPOINT": "https://hf-mirror.com"})       # the mirror stays
+        self.assertEqual(download_model.online(environ), [])
+
     def test_exclude_patterns_match_paths_in_subfolders_too(self):
         self.assertTrue(download_model.excluded("2_Dense/pytorch_model.bin", ["*.bin"]))
         self.assertTrue(download_model.excluded("pytorch_model.bin", ["*.bin"]))

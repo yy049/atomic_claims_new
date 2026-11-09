@@ -14,6 +14,9 @@ complete files are skipped). Afterwards every file's size, and the sha256 of eve
 file, is compared with what the Hub lists for that commit; a mismatch exits with status 1.
 --exclude PATTERN (repeatable, fnmatch on the file's path in the repository) leaves files out, e.g. the pickled
 copies of weights a repository also has as safetensors: --exclude "*.bin" (sentence-transformers/gtr-t5-xxl).
+
+Downloading is the one step that must go online: HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE, which the commands that
+load models export, are dropped for this process only (the shell keeps them), before huggingface_hub reads them.
 """
 import argparse
 import fnmatch
@@ -34,6 +37,14 @@ def _sha256(path):
     return h.hexdigest()
 
 
+OFFLINE = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+
+
+def online(environ=os.environ):
+    """Drop the offline switches from `environ`; the names of those that were set."""
+    return [name for name in OFFLINE if environ.pop(name, None) is not None]
+
+
 def excluded(path, patterns):
     """Does a file's path in the repository match one of the --exclude patterns?"""
     return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
@@ -52,11 +63,19 @@ def main(argv=None):
     if os.path.isdir(args.out_dir) and os.listdir(args.out_dir) and not args.resume:
         print(f"ERROR: {args.out_dir} already has files; --resume to go on with a cut-off download")
         return 1
+    dropped = online()
+    if dropped:
+        print(f"note: {', '.join(dropped)} dropped for this download only (the shell keeps them)")
     import huggingface_hub
     from huggingface_hub import HfApi, snapshot_download
 
     endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
-    info = HfApi().model_info(args.repo, revision=args.revision, files_metadata=True)
+    try:
+        info = HfApi().model_info(args.repo, revision=args.revision, files_metadata=True)
+    except OSError as error:            # requests' connection and HTTP errors, huggingface_hub's offline error
+        print(f"ERROR: cannot reach {endpoint} ({type(error).__name__}: {error}). "
+              "Where huggingface.co is blocked, set HF_ENDPOINT=https://hf-mirror.com")
+        return 1
     if info.sha != args.revision:
         print(f"ERROR: the Hub gives commit {info.sha} for revision {args.revision}; pass the full hash")
         return 1
