@@ -1062,6 +1062,19 @@ python scripts/evaluation/trust_score.py score <那些行>      # TRUE；再跑 
 - **行：** `posthoc.compare.sc` 每行写明加 SC 的行、定阈值的判官和对齐的行，共 8 行：两次 DPO 训练各两个判官（②），TA 公开对两次训练各两个判官（③）。行写到 `outputs_trust/<行>/t0.5-s42/`，旁边的 `sc.json` 记阈值、两种评法的结果和回归系数；`outputs_sc/build.md` 汇总。
 - 已有的文件都跳过，断了重跑同一条命令；`build` 不覆盖已有的行，要重做加 `--force`。
 
+### 整题做法再补两种（计划 11-09，下一步第 1 项）
+
+在比较 ② 的起点上（我们的两次 DPO 训练，对齐的行和判官同 `posthoc.compare.sc`），一次只用一个信号决定整题答还是拒，和闸门比回答完整度。不跑模型，也不重跑判官：被拒的题按拒答算，作答的题用起点原来的判定。
+
+```bash
+python scripts/evaluation/whole_question.py report   # 不用卡（要 nltk）：outputs_whole_question/report.json、report.md
+```
+
+- **只用 P(True)：** 题级 P(True)（`outputs_sc/ptrue/`）低于阈值就拒答。阈值选法同 SC：风险不超过对齐的行时覆盖度最高，到不了取风险最低的；两种评法取对它有利的。判法同比较 ②。
+- **只用够不够：** Qwen 判不够（`outputs_sc/sufficiency/`，读不出的算不够）就拒答，只有一个工作点。判法用目标一的线。
+- **整题选择的上界：** 按判官自己判的每题无据比例拒答，阈值选法同上。用了评测的标签，只报不判。
+- 题和重抽样同 `posthoc.py report`（部分证据题、`posthoc.seed`、`posthoc.resamples`）；有的行缺部分证据题就停下。作答率、AC_answered、F1_AC 并排报，不进判定。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。

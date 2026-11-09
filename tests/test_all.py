@@ -35,7 +35,7 @@ from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim,
-                                 sufficient_context, thinkcite, thinkcite_worker, trust_score)
+                                 sufficient_context, thinkcite, thinkcite_worker, trust_score, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -7138,6 +7138,133 @@ class PaperCheckTest(unittest.TestCase):
             self.assertEqual(found["标签"], (["sec:rq3"], ["sec:new"]))
             self.assertEqual(found["引用"], ([], ["newkey"]))
             self.assertEqual(found["证据编号"], ([], ["E99"]))
+
+
+class WholeQuestionTest(unittest.TestCase):
+    SPLIT = staticmethod(lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s])
+
+    @staticmethod
+    def figure(answered, ac, support):
+        return {**posthoc.refused_figures(), "answered": answered, "ac": ac, "support": support, "support_all": support,
+                "support_minicheck": support, "support_all_minicheck": support}
+
+    def test_each_signal_refuses_as_written(self):
+        start = {"qampari": {"a": self.figure(1, 1.0, 1.0), "b": self.figure(1, 1.0, 0.0), "c": self.figure(1, 0.5, 0.5),
+                             "d": self.figure(0, 0.0, None)}}
+        partial, scope = {"qampari": ["a", "b", "c", "d"]}, ("qampari",)
+        ptrue = whole_question.ptrue_scores({"a": 0.9, "b": 0.1, "c": 0.5, "d": None})
+        self.assertEqual(ptrue["d"], None)
+        self.assertAlmostEqual(ptrue["b"], 0.9)
+        # nothing refused: risk 50, coverage 62.5; b refused: risk 25, coverage 37.5; b and c: risk 0, coverage 25
+        chosen = whole_question.choose("ptrue", start, partial, scope, {"self": ptrue}, 30.0, "risk")
+        self.assertEqual((chosen["rater"], chosen["threshold"], chosen["reached"]), ("self", 0.5, True))
+        made = whole_question.kept(start, partial, scope, ptrue, chosen["threshold"])
+        self.assertEqual([made["qampari"][q]["answered"] for q in "abcd"], [1, 0, 1, 0])
+        sufficiency = whole_question.sufficiency_scores({"a": 1, "b": 0, "c": None}, ["a", "b", "c", "d"])
+        self.assertEqual(sufficiency, {"a": 0.0, "b": 1.0, "c": 1.0, "d": 1.0})   # an unparsed reply counts as insufficient
+        chosen = whole_question.choose("sufficiency", start, partial, scope, {"rater": sufficiency}, 30.0, "risk")
+        self.assertEqual((chosen["threshold"], chosen["reached"], chosen["raters"]["rater"]["coverage"]), (0.5, True, 25.0))
+        oracle = whole_question.oracle_scores(start, "true")
+        self.assertEqual((oracle["a"], oracle["b"], oracle["c"], oracle["d"]), (0.0, 1.0, 0.5, None))
+        chosen = whole_question.choose("oracle", start, partial, scope, {"oracle": oracle}, 30.0, "risk")
+        self.assertEqual((chosen["threshold"], chosen["raters"]["oracle"]["coverage"]), (0.5, 37.5))
+        points = whole_question.sweep(start, partial, scope, ptrue)
+        self.assertEqual(points[-1][0], None)                                 # the last point refuses nothing
+        self.assertEqual(points[-1][1:4], [75.0, 62.5, 50.0])
+
+    def test_the_four_columns(self):
+        rows = {"qampari": {"a": self.figure(1, 1.0, 1.0), "b": self.figure(1, 0.5, 1.0), "c": self.figure(0, 0.0, None)}}
+        four = whole_question.four_columns(rows, ("qampari",))
+        self.assertAlmostEqual(four["answered"], 200 / 3)
+        self.assertAlmostEqual(four["ac_answered"], 75.0)
+        self.assertAlmostEqual(four["coverage"], 50.0)
+        self.assertAlmostEqual(four["f1_ac"], 60.0)
+
+    def test_the_trainings_are_comparison_twos(self):
+        self.assertEqual(whole_question.trainings(load_config()),
+                         [("dpo-evidence", "dpo-evidence+gated"), ("dpo-evidence-seed43", "dpo-evidence-seed43+gated")])
+
+    def test_report_judges_each_method_by_its_line(self):
+        size, split = 40, self.SPLIT
+        lyon = lambda n: n % 3 == 0             # the answers the documents do not support
+
+        class Asked:                            # TRUE as scoring kept it: "Paris" is what the documents say
+            def __init__(self):
+                self.kept, self.missing = {}, 0
+
+            def __call__(self, passage, claim):
+                self.kept[trust_score.true_key(passage, claim)] = int("Paris" in claim)
+                return int("Paris" in claim)
+
+            def get(self, passage, claim):
+                return self(passage, claim)
+
+        with tempfile.TemporaryDirectory() as root:
+            trust, labels, sc_dir, out = (os.path.join(root, name) for name in ("trust", "eval", "sc", "out"))
+            os.makedirs(labels)
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(size):
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
+                                            "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+            docs = [{"title": "Lake", "text": "Paris is here.", "answers_found": [1, 0]}]
+            asked, refusal = Asked(), posthoc.refusal_reader(load_config())
+            rows = {"dpo-evidence": lambda n: "Lyon is there [1]" if lyon(n) else "Paris is here [1]",
+                    "dpo-evidence+gated": lambda n: "Paris is here [1]"}
+            for name, answer in rows.items():
+                folder = os.path.join(trust, name, "t0.5-s42")
+                os.makedirs(folder)
+                for dataset in main_table.DATASETS:
+                    items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Paris"], ["Lyon"]],
+                              "docs": docs, "prompt": "P", "output": answer(n) + "."} for n in range(size)]
+                    for item in items:
+                        main_table.question_parts(item, dataset, asked, split, refusal)
+                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split, "No answer was found in the search results for: "), asked, "(uncertain)")
+                    for suffix, content in ((".json", {"data": items, "config": {}}), (".result.json", {})):
+                        with open(os.path.join(folder, dataset + suffix), "w", encoding="utf-8") as f:
+                            json.dump(content, f)
+            for cache in ("true_cache/t5", "minicheck_cache/Bespoke-MiniCheck-7B"):     # MiniCheck agrees with TRUE here
+                os.makedirs(os.path.join(trust, cache))
+                with open(os.path.join(trust, cache, "a.jsonl"), "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in asked.kept.items())
+
+            def write(kind, entries):
+                for dataset in main_table.DATASETS:
+                    path = os.path.join(sc_dir, kind, f"{dataset}.json")
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump({"data": [{"eval_id": f"trust_score/{dataset}/{n}", **entries(n)} for n in range(size)], "config": {}}, f)
+            write("sufficiency", lambda n: {"label": 0 if lyon(n) else 1})
+            write("ptrue/dpo-evidence/self", lambda n: {"p": [0.2 if lyon(n) else 0.8], "mass": [0.9]})
+            write("ptrue/dpo-evidence/base", lambda n: {"p": [0.5], "mass": [0.9]})
+            argv = ["report", "--trust", trust, "--eval-labels", labels, "--sc-dir", sc_dir, "--out-dir", out, "--resamples", "50",
+                    "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}",
+                    "--set", "posthoc.compare.ours=[dpo-evidence+gated]",
+                    "--set", 'posthoc.compare.sc={dpo-evidence+sc-true: {start: dpo-evidence, judge: "true", align: dpo-evidence+gated}}']
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = whole_question.main(argv, split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            self.assertEqual(found["questions"], {d: size for d in main_table.DATASETS})
+            scope = found["scopes"]["长答案三集"]
+            # our risk is 0: P(True) (self), the sufficiency label and the oracle each refuse exactly the 14 Lyon
+            # answers of 40, while ours answers Paris everywhere: 35 points more coverage at the same risk
+            for method in whole_question.METHODS:
+                row = scope["rows"][f"dpo-evidence+{method}-true"]
+                self.assertEqual((row["reached"], row["measures"]["risk"]), (True, 0.0), method)
+                self.assertAlmostEqual(row["difference"]["coverage"]["point"], 35.0, msg=method)
+                self.assertEqual(row["four"]["answered"], 65.0, method)
+            self.assertEqual(scope["rows"]["dpo-evidence+ptrue-true"]["rater"], "self")
+            self.assertEqual(scope["verdicts"]["ptrue"]["judges"]["true"][0], True)
+            self.assertEqual(scope["verdicts"]["ptrue"]["write"], "写结论")
+            self.assertEqual(scope["verdicts"]["sufficiency"]["judges"]["minicheck"], [True, "风险没有可靠差别"])   # goal one's line
+            self.assertEqual(scope["verdicts"]["oracle"]["write"], "参照，不判（照 ② 的线：写结论）")
+            self.assertIn("只用 P(True)", printed.getvalue())
+            write("sufficiency", lambda n: {"label": None if n < 2 else 1})   # 2 of 40 without a label: more than 1%
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(whole_question.main(argv, split=split), 1)
+            self.assertIn("读不出标签", err.getvalue())
 
 
 if __name__ == "__main__":

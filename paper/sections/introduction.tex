@@ -2,30 +2,35 @@
 \label{sec:intro}
 
 Retrieval-augmented generation (RAG) is used where an answer must rest on a given set of documents and a wrong answer costs more than no answer.
-Recent training methods teach a model when to refuse in this setting \citep{song2025trustalign,sim2025groundgrpo,sun2025divide}.
-They decide once per question, and every sentence of an answer is asserted in the same way.
-Two things are lost.
-If the documents answer one part of a compound question, the model must refuse all of it or answer all of it, and the reader is not told which part has no source.
-If a sentence has only weak support, the reader cannot tell it from a sentence with clear support.
-Table~\ref{tab:example} shows both on an invented example.
+The retrieved documents often answer only part of a question: on the four evaluation sets of Trust-Score \citep{song2025trustalign}, among the questions that the top five documents answer at least in part, 69\%--93\% are answered only in part.
+Existing methods for trustworthy RAG make one decision per question: they train the model to refuse \citep{song2025trustalign,sim2025groundgrpo,sun2025divide}, or judge whether the context suffices before answering \citep{joren2025sufficient}.
+Under partial evidence both choices have a cost: a refusal discards the supported content, and an answer passes the unsupported content on to the reader, with every sentence asserted in the same way.
+Table~\ref{tab:example} shows this on an invented example.
 
 \input{tables/example}
 
-We train a model to make these decisions per atomic claim and per question \emph{aspect}, the sub-questions a question asks.
-A claim the documents clearly support is asserted with a citation; a claim they support unclearly is hedged; an aspect without a supported claim gets a statement of what is missing; and the model refuses only when no aspect can be answered.
-These decisions come from an offline pipeline that judges each claim against each document through three gates: evidence support, alignment, and stability.
-The pipeline writes the training targets and selects the negatives for preference optimization.
-It is not needed at inference: the deployed system is one 8B model, at the cost of ordinary RAG inference.
+Our starting point is that answerability is not binary.
+A question consists of several \emph{aspects}, the sub-questions it asks, and answering one of them is a partial answer \citep{groenendijk1984questions,roberts2012qud}.
+Bringing this into the reject-option framework \citep{chow1970reject,geifman2017selective}, we show that answering or refusing a whole question is a special case of per-claim decisions, and a strictly worse one under partial evidence (Corollary~\ref{cor:binary}).
+We therefore move the decision from the question to the atomic claim: a claim is kept only if a document supports it and it answers an aspect; a claim with unclear support is hedged; and the answer is a refusal only when no claim can be kept.
+This verification layer does not depend on the generator and can follow any of them, at the cost of one verification pass at inference (a 32B LLM and two NLI models).
+The same judgments also write the training targets and select the negatives for preference optimization (Section~\ref{sec:method}).
 
 Our contributions are:
 \begin{itemize}
-\item \textbf{A decision formulation.} A simple utility model of the reader yields the assert, hedge, and omit regions and the rule ``refuse only if no aspect can be answered'' (Proposition~\ref{prop:policy}). It generalizes the reject option of selective prediction \citep{chow1970reject,geifman2017selective} from questions to claims.
+\item \textbf{A generator-agnostic claim-level decision layer.} On partial-evidence questions and at the same unsupported rate, its answer completeness exceeds that of whole-question abstention \citep{joren2025sufficient} by 12.4--29.7 points on long-form answers (where whole-question abstention answers only 14\%--38\% of the questions) and by 21.3--29.4 points on QAMPARI. After each of five different generators, it reliably lowers the unsupported rate (by 10.8--27.8 points on long-form answers and by 3.9--15.8 points on QAMPARI), at a cost of at most 9.6 points of answer completeness (Section~\ref{sec:posthoc}).
+\todo{11-09: update these numbers once the two further whole-question baselines, the NLI-verifier sweep and RAGTruth are done. The body must report the unsupported rate over all sentences and the share of hedged sentences beside it; see the "cannot say" list in paper/README.md.}
 \item \textbf{A data engine.} Three gates over atomic claims and aspects, from which we build targets and on-policy preference pairs. A human evaluation measures how far the gates can be trusted (Section~\ref{sec:setup}).
 \item \textbf{A controlled comparison.} We change only the training targets: records, splits, scripts, and hyperparameters stay the same as in the control. Each of three research questions has an external or pipeline measure and a blind human evaluation (Section~\ref{sec:results}).
 \end{itemize}
+\todo{11-09: the last two items (second contribution: C3, C4, C6, C7) are not confirmed yet; rewrite them once they are.}
 
 \todo{Summary of findings with numbers, including the negative ones: E2, E3, E4, E5, E13. Do not write anything from the "cannot say" list in paper/README.md.}
 
-Each ingredient exists on its own: statement-level checks over documents run as inference-time pipelines \citep{feng2025conformalrag,kan2026certification}, trained statement-level uncertainty is closed-book \citep{yang2025logu,zhang2026lovec}, and trained refusal decides per question \citep{song2025trustalign,sun2025divide}.
-We are not aware of work that trains all of them into one grounded model.
+Existing work handles insufficient evidence in two ways.
+One makes the choice per question: it trains the model to refuse \citep{song2025trustalign,sim2025groundgrpo,sun2025divide}, or decides whether to answer from the sufficiency of the context and the model's confidence \citep{joren2025sufficient}; under partial evidence it can only choose between dropping supported content and keeping unsupported content.
+The other checks claims one by one at inference: conformal filtering removes the sub-claims that score below a calibrated threshold, with keeping and removing as its only actions and with calibration data close to the deployment distribution \citep{mohri2024conformal,feng2025conformalrag}\todo{Cite arXiv 2603.16817 (robustness of conformal filtering; only its abstract was read). Read the full text and add it to refs.bib first.}, and a certification pipeline gives each claim an evidence status \citep{kan2026certification}.
+These methods decide by factuality or support, not by whether a claim answers an aspect of the question.\todo{Check this sentence against the full texts of the three papers before submission.}
+Trained claim-level uncertainty, in turn, is closed-book: it rests on the model's own knowledge \citep{yang2025logu,zhang2026lovec}.
+We place the first two lines under one utility model of the reader (Proposition~\ref{prop:policy}): support and relevance together decide whether a claim is asserted, hedged, or removed, and a refusal is the extreme case in which nothing can be written.
 \todo{Re-run the literature search before submission; the field moves fast. Our novelty is this combination: never write "first" about a single ingredient.}
