@@ -789,6 +789,27 @@ def paraphrase_messages(question, n):
     ]
 
 
+# The stability gate's claim perturbation (plan, 11-09): the claim in other words, to see whether its support
+# verdict survives. The examples are invented.
+CLAIM_PARAPHRASE_SYSTEM = """Rewrite the statement in {n} different ways.
+Every rewrite must say exactly the same thing: the same entities, numbers, dates, negation, hedges and scope, nothing added and nothing left out. Change only the wording and the word order. Do not resolve, explain or correct anything.
+
+Statement: The river Tamberly flows into the Gulf of Orsa near the town of Kell.
+-> {{"paraphrases": ["Near the town of Kell, the river Tamberly empties into the Gulf of Orsa.", "The Gulf of Orsa receives the river Tamberly close to the town of Kell."]}}
+
+Statement: The Lumen Prize was first awarded in 1987.
+-> {{"paraphrases": ["The first Lumen Prize was given in 1987.", "In 1987, the Lumen Prize was awarded for the first time."]}}
+
+Return only JSON: {{"paraphrases": ["...", ...]}}"""
+
+
+def claim_paraphrase_messages(claim, n):
+    return [
+        {"role": "system", "content": CLAIM_PARAPHRASE_SYSTEM.format(n=n)},
+        {"role": "user", "content": f"Statement: {claim}"},
+    ]
+
+
 MATCH_SCHEMA = {
     "type": "object",
     "properties": {"matches": {"type": "array", "items": {"type": "integer"}}},

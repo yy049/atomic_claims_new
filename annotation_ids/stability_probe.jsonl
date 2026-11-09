@@ -1,0 +1,165 @@
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/13921", "cid": "r0", "docs": [3]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/13921", "cid": "g6", "docs": [3]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/14640", "cid": "r0", "docs": [3]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/2744", "cid": "r0", "docs": [1]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/11190", "cid": "g0", "docs": [5]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/9999", "cid": "g10", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/3470", "cid": "r2", "docs": [5]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/3470", "cid": "g4", "docs": [1]}
+{"set": "claims_full", "kind": "chosen", "row": null, "record": "align/train/15321", "cid": "c4", "docs": [4]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/202", "cid": "r1", "docs": [1, 3]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/202", "cid": "g3", "docs": [1, 3]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/1472", "cid": "r0", "docs": [2]}
+{"set": "claims_full", "kind": "chosen", "row": null, "record": "align/train/1472", "cid": "c1", "docs": [5]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/14149", "cid": "g8", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/8735", "cid": "r2", "docs": [4]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/2215", "cid": "g0", "docs": [3]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/7186", "cid": "g1", "docs": [4]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/8445", "cid": "g11", "docs": [1, 4]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/7925", "cid": "g10", "docs": [5]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/7935", "cid": "g4", "docs": [3]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/13354", "cid": "g5", "docs": [2]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/5382", "cid": "r1", "docs": [1, 4]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/5382", "cid": "r2", "docs": [1, 4]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/10981", "cid": "r1", "docs": [3]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/10981", "cid": "g7", "docs": [3, 4]}
+{"set": "claims_full", "kind": "chosen", "row": null, "record": "align/train/8311", "cid": "c1", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/8311", "cid": "r1", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/8311", "cid": "r2", "docs": [5]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/5842", "cid": "g0", "docs": [3]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/3177", "cid": "g27", "docs": [5]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/3177", "cid": "g15", "docs": [1, 2]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/8994", "cid": "r3", "docs": [3]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/8994", "cid": "r2", "docs": [3]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/11430", "cid": "r6", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/6287", "cid": "r1", "docs": [4]}
+{"set": "claims_full", "kind": "chosen", "row": null, "record": "align/train/6287", "cid": "c1", "docs": [4]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/11183", "cid": "g9", "docs": [2]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/11183", "cid": "g12", "docs": [4, 5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/1698", "cid": "r3", "docs": [4]}
+{"set": "claims_full", "kind": "chosen", "row": null, "record": "align/train/2315", "cid": "c0", "docs": [1]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/2315", "cid": "g24", "docs": [1]}
+{"set": "claims_full", "kind": "chosen", "row": null, "record": "align/train/9066", "cid": "c1", "docs": [2]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/9066", "cid": "g5", "docs": [2]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/9066", "cid": "r1", "docs": [2]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/12179", "cid": "g7", "docs": [2]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/12179", "cid": "g0", "docs": [4]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/12179", "cid": "g4", "docs": [2]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/3526", "cid": "g8", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/3526", "cid": "r1", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/3526", "cid": "r2", "docs": [5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/9331", "cid": "r2", "docs": [3, 5]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/4100", "cid": "r1", "docs": [3]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/10408", "cid": "g14", "docs": [4]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/10408", "cid": "g8", "docs": [1]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/8609", "cid": "r8", "docs": [1]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/8107", "cid": "r0", "docs": [4]}
+{"set": "claims_full", "kind": "chosen", "row": null, "record": "align/train/12596", "cid": "c1", "docs": [4]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/7129", "cid": "g32", "docs": [5]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/14391", "cid": "g8", "docs": [4]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/6215", "cid": "r1", "docs": [1]}
+{"set": "claims_full", "kind": "gold", "row": null, "record": "align/train/6215", "cid": "g13", "docs": [1]}
+{"set": "claims_full", "kind": "rejected", "row": null, "record": "align/train/3602", "cid": "r2", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/269", "cid": "o1", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/1578", "cid": "o3", "docs": [1, 4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/811", "cid": "o2", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/275", "cid": "o4", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/307", "cid": "o2", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/152", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/1968", "cid": "o4", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/693", "cid": "o0", "docs": [1, 2, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/867", "cid": "o3", "docs": [1, 2, 4, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/750", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/157", "cid": "o0", "docs": [2, 3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/882", "cid": "o1", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/106", "cid": "o0", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/1204", "cid": "o2", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/1266", "cid": "o0", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/843", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/868", "cid": "o15", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/132", "cid": "o0", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/262", "cid": "o0", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/767", "cid": "o0", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/576", "cid": "o0", "docs": [1, 2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/155", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/176", "cid": "o0", "docs": [1, 3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/760", "cid": "o0", "docs": [2, 4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/673", "cid": "o2", "docs": [1, 2, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/518", "cid": "o1", "docs": [1, 2, 3, 4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/584", "cid": "o2", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/1741", "cid": "o0", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/947", "cid": "o3", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/829", "cid": "o0", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/454", "cid": "o0", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/122", "cid": "o1", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/1856", "cid": "o3", "docs": [1, 2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/925", "cid": "o1", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/769", "cid": "o0", "docs": [2, 4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/82", "cid": "o6", "docs": [1, 2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/603", "cid": "o1", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/30", "cid": "o0", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/30", "cid": "o2", "docs": [1, 2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/922", "cid": "o1", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/492", "cid": "o5", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/255", "cid": "o1", "docs": [1, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/275", "cid": "o1", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/748", "cid": "o1", "docs": [4, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/1371", "cid": "o1", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/105", "cid": "o2", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/497", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/573", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/493", "cid": "o2", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/657", "cid": "o1", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/427", "cid": "o2", "docs": [1, 2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/81", "cid": "o4", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/42", "cid": "o2", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/2013", "cid": "o0", "docs": [1, 2, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/45", "cid": "o10", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/898", "cid": "o1", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/542", "cid": "o0", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/1837", "cid": "o0", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/770", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/257", "cid": "o1", "docs": [1, 2, 4, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/2078", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/386", "cid": "o1", "docs": [1, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/280", "cid": "o5", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/171", "cid": "o0", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/388", "cid": "o0", "docs": [1, 2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/402", "cid": "o4", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/100", "cid": "o0", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/689", "cid": "o4", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/816", "cid": "o0", "docs": [1, 2, 3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/278", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/278", "cid": "o1", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/985", "cid": "o2", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/468", "cid": "o1", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/255", "cid": "o12", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/608", "cid": "o0", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/131", "cid": "o2", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/1414", "cid": "o1", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/1414", "cid": "o2", "docs": [2]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/75", "cid": "o2", "docs": [1, 3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/674", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/322", "cid": "o0", "docs": [1, 3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/691", "cid": "o1", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/803", "cid": "o0", "docs": [3, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/976", "cid": "o0", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/eli5/827", "cid": "o2", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/1956", "cid": "o2", "docs": [4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/547", "cid": "o4", "docs": [1, 3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/186", "cid": "o2", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/expertqa/17", "cid": "o1", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/212", "cid": "o1", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/633", "cid": "o0", "docs": [2, 3, 4, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/73", "cid": "o0", "docs": [1, 4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/709", "cid": "o1", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/qampari/284", "cid": "o0", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/352", "cid": "o0", "docs": [2, 4]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/expertqa/2143", "cid": "o0", "docs": [4, 5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/572", "cid": "o6", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/910", "cid": "o2", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/768", "cid": "o0", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/asqa/208", "cid": "o6", "docs": [5]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "trust_score/asqa/529", "cid": "o0", "docs": [3]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/eli5/801", "cid": "o4", "docs": [1]}
+{"set": "system_check", "kind": "output", "row": "dpo-evidence-seed43", "record": "trust_score/qampari/368", "cid": "o3", "docs": [4]}

@@ -1081,7 +1081,17 @@ python scripts/evaluation/whole_question.py report   # 不用卡（要 nltk）�
 python scripts/annotation/stability_rules.py report   # 本地（标注只在本地），不用卡：outputs_stability/report.json、report.md
 ```
 
-四条候选规则（R1 证据冗余、R2 连续支持分数，各加或不加"有文档矛盾就标"）只读记录里已存的逐篇判定。在任务二上挑出不带标记的不比现行规则差、又标得最少的一条，在任务十上确认：带标记的比例可靠地更低，且不带标记里不完全有据的比例不高出 2 个百分点。判法和结果见计划"11-09"。
+四条候选规则（R1 证据冗余、R2 连续支持分数，各加或不加"有文档矛盾就标"）只读记录里已存的逐篇判定。
+
+要用模型的两种扰动（C 裁决多采样、D 陈述改写），只能去掉现行规则的标记：
+
+```bash
+python scripts/annotation/stability_probe.py ids      # 本地：annotation_ids/stability_probe.jsonl（只有 id，进 git）
+bash scripts/cluster/run_job.sh probe                 # 超算，Qwen 和 NLI：outputs_stability_probe/probes.jsonl，可续跑
+python scripts/annotation/stability_rules.py report --probes <outputs_stability_probe 的位置>   # 本地
+```
+
+设置在 `configs/default.yaml` 的 `stability_probe`。在任务二上挑出不带标记的不比现行规则差、又标得最少的一条，在任务十上确认：带标记的比例可靠地更低，且不带标记里不完全有据的比例不高出 2 个百分点。判法和结果见计划"11-09"。
 
 ### 现成的校验器（计划 11-09，下一步第 2、6 项的对手）
 

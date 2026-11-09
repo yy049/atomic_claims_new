@@ -199,6 +199,13 @@ minicheck:                        # 风险的第二个判官（11-03 定；scrip
   gpu_memory_utilization: 0.5
   batch: 4000                     # 每判这么多对写一次缓存
 
+stability_probe:                  # 稳定关的 C、D（计划 11-09；scripts/annotation/stability_probe.py）：用户 11-09 定 5 次、温度 0.7、改写至少留 3 条
+  samples: 5                      # C：同一对（文档，陈述）问事实关的裁决几次
+  paraphrases: 5                  # D：陈述改写几种（一次调用）
+  temperature: 0.7
+  min_kept: 3                     # D：意思不变（两个 NLI 双向都蕴含）的改写少于这么多条，D 不去标记
+  seed: 1                         # 第 i 次裁决用 seed + i - 1；改写用 seed
+
 verifiers:                        # 现成的校验器，第 2、6 项的对手（计划 11-09；scripts/evaluation/verifiers.py）
   hhem:                           # HHEM-2.1-Open（vectara/hallucination_evaluation_model，Apache-2.0）：推理照它的代码另写，它仓库里的代码不执行（用户 11-09）
     model: /data/t_2014041/models/hallucination_evaluation_model   # download_model.py 下载这个提交

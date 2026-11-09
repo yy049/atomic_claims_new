@@ -30,7 +30,7 @@ from atomic.responses import list_items, sentence_citations, strip_citations
 from atomic import targets
 from atomic.segment import locate_spans, split_sentences, window
 
-from scripts.annotation import export_annotation, export_csv, stability_rules
+from scripts.annotation import export_annotation, export_csv, stability_probe, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
@@ -7351,6 +7351,63 @@ class StabilityRulesTest(unittest.TestCase):
         kept = stability_rules.kept_with_claims(record)
         self.assertEqual([item for item, _ in kept], posthoc.verify(record)[0])
         self.assertEqual([[c["text"] for c in claims] for _, claims in kept], [["A is B."], ["C is D."]])
+
+
+class StabilityProbeTest(unittest.TestCase):
+    def test_each_candidate_reads_the_probe_as_written(self):
+        T, F = True, False
+        probe = {"judge": {"3": [T, T, T, T, T], "4": [T, F, T, T, T]}, "kept": ["a", "b", "c"],
+                 "clear": {"3": [T, T, F], "4": [T, T, T]}}
+        self.assertEqual([stability_rules.stable(probe, r, 3) for r in stability_rules.PROBE_CANDIDATES], [T, T, T, T, T])
+        shaky = {"judge": {"3": [T, F, T, T, T]}, "kept": ["a", "b", "c", "d", "e"], "clear": {"3": [T, T, T, T, F]}}
+        self.assertEqual([stability_rules.stable(shaky, r, 3) for r in stability_rules.PROBE_CANDIDATES], [F, T, F, T, F])
+        few = {"judge": {"3": [T] * 5}, "kept": ["a", "b"], "clear": {"3": [T, T]}}
+        self.assertEqual((stability_rules.stable(few, "D100", 3), stability_rules.stable(few, "C5+D100", 3)), (F, F))
+
+    def test_a_probe_only_takes_marks_away(self):
+        marked = {"status": "supported", "unstable": True}
+        clear = {"status": "supported", "unstable": False}
+        sure = {"judge": {"1": [True] * 5}, "kept": [], "clear": {}}
+        self.assertFalse(stability_rules.probe_marked(marked, sure, "C5", 3))
+        self.assertTrue(stability_rules.probe_marked(marked, sure, "D100", 3))
+        self.assertFalse(stability_rules.probe_marked(clear, None, "C5", 3))          # nothing to take away
+        self.assertIsNone(stability_rules.probe_marked(marked, None, "C5", 3))        # a marked claim needs its probe
+        rows = [({"row": r}, r == "b") for r in "abc"]
+        marks = {"R0": {"a": True, "b": True, "c": False}, "C5": {"a": False, "b": True, "c": False},
+                 "C4": {"a": False, "b": False, "c": False}}
+        chosen, found = stability_rules.choose_fixed(rows, {r: 1.0 for r in "abc"}, marks, ("C5", "C4"))
+        self.assertEqual((chosen, found["C4"]["keeps"]), ("C5", False))            # C4 unmarks b, which the annotator rejects
+        self.assertEqual(stability_probe.key_of({"set": "system_check", "kind": "output", "row": "dpo-evidence", "record": "x/1", "cid": "o2"}),
+                         "system_check|output|dpo-evidence|x/1|o2")
+
+    def test_the_probe_asks_the_judge_and_the_rewrites(self):
+        class LLM:
+            def __init__(self):
+                self.asked = []
+
+            async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None, seed=None):
+                self.asked.append((name, temperature, seed))
+                if name == "entail_judge":
+                    return {"entailed": seed != 3}
+                return {"paraphrases": ["Paris is the capital.", "The capital is Paris.", "Lyon is the capital.", " "]}
+
+        class NLI:
+            async def entail(self, premise, hypothesis):
+                return [("Lyon" in premise) == ("Lyon" in hypothesis)] * 2
+
+            async def score(self, premise, hypothesis):
+                s = 0.9 if hypothesis.startswith("Paris") else 0.6
+                return {"t5": {"entail": True, "score": s}, "deberta": {"entail": True, "score": 0.95}}
+
+        llm, settings = LLM(), load_config()["stability_probe"]
+        docs = {2: Doc(2, "France", "Paris is the capital of France.")}
+        found = asyncio.run(stability_probe.probe_claim("Paris is the capital of France.", docs, [2], llm, NLI(), settings, [0.3, 0.7]))
+        self.assertEqual(found["judge"], {"2": [True, True, False, True, True]})      # seeds 1..5, the third says no
+        self.assertEqual([s for n, _, s in llm.asked if n == "entail_judge"], [1, 2, 3, 4, 5])
+        self.assertTrue(all(temp == 0.7 for _, temp, _ in llm.asked))
+        self.assertEqual(found["kept"], ["Paris is the capital.", "The capital is Paris."])   # the rewrite naming Lyon is dropped
+        self.assertEqual(found["clear"], {"2": [True, False]})                      # 0.6 is in the grey zone
+        self.assertFalse(stability_probe.clear({}, [0.3, 0.7]))
 
 
 if __name__ == "__main__":

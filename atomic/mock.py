@@ -54,6 +54,9 @@ def _respond(name, messages):
     if name == "paraphrase":
         question = _line(user, "Question: ")
         return {"paraphrases": [f"Tell me: {question}", f"I would like to know: {question}"]}
+    if name == "claim_paraphrase":   # the statement itself, and twice in other words
+        claim = _line(user, "Statement: ")
+        return {"paraphrases": [claim, f"It is so that {claim[:1].lower()}{claim[1:]}", f"Indeed, {claim}"]}
     if name == "conflict_judge":
         return {"claim_about": "a number", "same_thing": True, "document_says": "a different number",
                 "contradicts": True, "type": "number"}

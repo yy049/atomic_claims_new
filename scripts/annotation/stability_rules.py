@@ -22,6 +22,10 @@ sentence's mark under the chosen rule read from the claims verifying kept it by 
 chosen - R0 below 0) and the share of the unmarked sentences not wholly supported is not higher by 2 points or
 more (that interval's upper end below MARGIN). A rule that passes is a variant beside the main system, which
 stays (plan, the adjustment rule).
+
+With --probes (stability_probe.py's output), C and D are judged the same way, among PROBE_CANDIDATES: a mark R0
+sets is taken away where the probe finds the support stable (see `stable`); no claim gains one. Task ten is
+their confirmation set a second time (after R2; user, 11-09).
 """
 import argparse
 import collections
@@ -32,12 +36,14 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 from atomic.checks import normalize  # noqa: E402
+from atomic.config import load_config  # noqa: E402
 from atomic.label import read_records  # noqa: E402
 from atomic.model_outputs import UNSUPPORTED  # noqa: E402
 from scripts.annotation import export_annotation as ea  # noqa: E402
 from scripts.evaluation import posthoc  # noqa: E402
 
 CANDIDATES = ("R1", "R1+C", "R2", "R2+C")
+PROBE_CANDIDATES = ("C5", "C4", "D100", "D80", "C5+D100")     # stability_probe.py's C and D (user, 11-09)
 MARGIN = 0.02
 OUT_DIR = "outputs_stability"
 WRITTEN = ("1", "4")
@@ -71,6 +77,50 @@ def marked(fact, rule, threshold=None):
         score = support_score(fact)
         mark = score is None or score < threshold
     return mark or (conflict and bool(fact.get("contradicting_docs")))
+
+
+def key_of(entry):
+    """A claim's key in stability_probe.py's id list and probes."""
+    return "|".join(str(entry.get(name) or "-") for name in ("set", "kind", "row", "record", "cid"))
+
+
+def stable(probe, rule, min_kept):
+    """Whether a probe finds the support of a marked claim stable under `rule`, which then takes its mark away.
+    C5 / C4: on some supporting document every one (at least four) of the five judgements entails; D100 / D80: on
+    some supporting document every one (at least 80%) of the kept rewrites is clearly supported, with at least
+    `min_kept` rewrites kept; C5+D100 both."""
+    def judge(least):
+        return any(sum(v) >= least for v in probe["judge"].values())
+
+    def rewrites(share):
+        return len(probe["kept"]) >= min_kept and any(v and sum(v) / len(v) >= share - 1e-12 for v in probe["clear"].values())
+    found = {"C5": lambda: judge(5), "C4": lambda: judge(4), "D100": lambda: rewrites(1.0), "D80": lambda: rewrites(0.8),
+             "C5+D100": lambda: judge(5) and rewrites(1.0)}
+    return found[rule]()
+
+
+def probe_marked(fact, probe, rule, min_kept):
+    """A claim's mark under a probe rule: R0's, taken away where the probe finds the support stable. A claim R0
+    marks must have a probe (None: missing)."""
+    if not (fact["status"] == "supported" and fact["unstable"]):
+        return False
+    if probe is None:
+        return None
+    return not stable(probe, rule, min_kept)
+
+
+def choose_fixed(rows, weight, marks, candidates):
+    """As choose, for rules without a threshold: (the chosen rule or None, {rule: what it gives}). `marks`:
+    {rule: {row: bool}}, R0 among them."""
+    r0 = figures(rows, weight, marks["R0"])
+    found = {"R0": r0}
+    for rule in candidates:
+        got = figures(rows, weight, marks[rule])
+        found[rule] = {**got, "keeps": got["unmarked_not_supported"] is not None
+                       and got["unmarked_not_supported"] <= r0["unmarked_not_supported"] + 1e-12}
+    keeping = [rule for rule in candidates if found[rule]["keeps"]]
+    chosen = min(keeping, key=lambda r: (found[r]["marked"], candidates.index(r))) if keeping else None
+    return chosen, found
 
 
 # ------------------------------------------------------------------ task two: choosing
@@ -190,8 +240,9 @@ def kept_with_claims(record):
     return out
 
 
-def task_ten(sheet_dir, rule, threshold):
-    """([(entry with "marked_new", human)], weight, stratum, problems)."""
+def task_ten(sheet_dir, mark_claim):
+    """([(entry with "marked_new", "claims", "base", human)], weight, stratum, problems). `mark_claim(claim,
+    base row, record id)`: whether the rule tried marks a claim; a sentence is marked when one of its claims is."""
     key = {e["row"]: e for e in map(json.loads, open(os.path.join(sheet_dir, ea.SYSTEM_MARKS_KEY), encoding="utf-8"))}
     humans, _ = ea.read_sentence_annotations(os.path.join(sheet_dir, ea.SYSTEM_MARKS_SHEET))
     with open(os.path.join(sheet_dir, ea.SYSTEM_SAMPLING), encoding="utf-8") as f:
@@ -214,7 +265,8 @@ def task_ten(sheet_dir, rule, threshold):
         if item["text"] != entry["sentence"] or bool(item["marked"]) != bool(entry["marked"]):
             problems.append(f"{row}：第 {entry['position']} 句和标注表的不一样")
             continue
-        rows.append(({**entry, "marked_new": any(marked(c["fact"], rule, threshold) for c in claims)}, human))
+        rows.append(({**entry, "base": base, "claims": [c["cid"] for c in claims],
+                      "marked_new": any(mark_claim(c, base, entry["id"]) for c in claims)}, human))
 
     def stratum(entry):
         return entry["dataset"], str(entry["training"]), "marked" if entry["marked"] else "unmarked"
@@ -259,7 +311,7 @@ def report(args):
     out = {"task_two": {"n": len(rows), "left_out": left, "r0_read_again_differs": stale, "candidates": found,
                         "chosen": chosen, "threshold": threshold, "auroc_r2_score": auroc(rows, weight, scores)}}
     if chosen is not None:
-        confirm, cweight, stratum, problems = task_ten(args.system, chosen, threshold)
+        confirm, cweight, stratum, problems = task_ten(args.system, lambda c, base, rid: marked(c["fact"], chosen, threshold))
         if problems:
             print("任务十的句子对不上，停下：\n  " + "\n  ".join(problems[:20]), file=sys.stderr)
             return 1
@@ -269,6 +321,11 @@ def report(args):
                            "scopes": {scope: {**part[scope], "verdict": verdict(part[scope])}
                                       for scope in ("prose", "qampari") if scope in part},
                            "mean": part.get("mean")}
+    if args.probes:
+        found = probe_section(args, rows, weight, facts)
+        if found is None:
+            return 1
+        out["probes"] = found
     lines = report_lines(out)
     os.makedirs(args.out_dir, exist_ok=True)
     with open(os.path.join(args.out_dir, "report.json"), "w", encoding="utf-8") as f:
@@ -277,6 +334,46 @@ def report(args):
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
     return 0
+
+
+def probe_section(args, rows, weight, facts):
+    """C and D: chosen on task two among PROBE_CANDIDATES, confirmed on task ten, by the lines R1 and R2 have."""
+    from scripts.annotation.stability_probe import read_probes
+    probes, min_kept = read_probes(args.probes), load_config(None)["stability_probe"]["min_kept"]
+    keys = {e["row"]: key_of({"set": "claims_full", "kind": e["source"], "record": e["id"], "cid": e["cid"]}) for e, _ in rows}
+    marks = {"R0": {e["row"]: marked(facts[e["row"]], "R0") for e, _ in rows}}
+    for rule in PROBE_CANDIDATES:
+        marks[rule] = {e["row"]: probe_marked(facts[e["row"]], probes.get(keys[e["row"]]), rule, min_kept) for e, _ in rows}
+    lacking = sorted(keys[r] for r, m in marks["C5"].items() if m is None)
+    if lacking:
+        print(f"{args.probes} 里缺 {len(lacking)} 条任务二的陈述（先跑完 run_job.sh probe）：{lacking[:3]}", file=sys.stderr)
+        return None
+    chosen, found = choose_fixed(rows, weight, marks, PROBE_CANDIDATES)
+    kept = [len(p["kept"]) for p in probes.values()]
+    out = {"task_two": {"candidates": found, "chosen": chosen, "probes": len(probes),
+                        "kept_rewrites": {"mean": sum(kept) / len(kept) if kept else None,
+                                          "below_min": sum(k < min_kept for k in kept)}}}
+    if chosen is None:
+        return out
+    missing = []
+
+    def mark_claim(claim, base, record_id):
+        probe = probes.get(key_of({"set": "system_check", "kind": "output", "row": base, "record": record_id, "cid": claim["cid"]}))
+        found = probe_marked(claim["fact"], probe, chosen, min_kept)
+        if found is None:
+            missing.append(f"{base}/{record_id}/{claim['cid']}")
+            return True
+        return found
+    confirm, cweight, stratum, problems = task_ten(args.system, mark_claim)
+    if problems or missing:
+        print("任务十：" + "；".join((problems + [f"缺探查 {m}" for m in missing])[:20]), file=sys.stderr)
+        return None
+    part = ea.summary_with_intervals(confirm, cweight, confirm_figures, stratum, summary=ea.scope_summary)
+    out["task_ten"] = {"n": len(confirm), "questions": len({e["id"] for e, _ in confirm}),
+                       "changed": sum(e["marked_new"] != bool(e["marked"]) for e, _ in confirm),
+                       "scopes": {scope: {**part[scope], "verdict": verdict(part[scope])}
+                                  for scope in ("prose", "qampari") if scope in part}}
+    return out
 
 
 def _pct(value):
@@ -305,19 +402,36 @@ def report_lines(out):
                      f"{_pct(c['marked_not_supported'])} | {keeps} |")
     lines += ["", f"选中：{two['chosen'] or '没有一条不比 R0 差，保留 R0'}"
               + ("" if two["threshold"] is None else f"（阈值 {two['threshold']:.4f}）"), ""]
-    ten = out.get("task_ten")
-    if ten:
-        lines += [f"## 任务十：确认（{ten['n']} 句，{ten['questions']} 道题；标记变了的 {ten['changed']} 句）", "",
-                  "| 范围 | 加标记的比例 R0 → 新 | 差 [95%] | 不带标记里不完全有据 R0 → 新 | 差 [95%] | 带标记里不完全有据 R0 → 新 | 主条件 | 副条件 | 判定 |",
-                  "|---|---|---|---|---|---|---|---|---|"]
-        for scope, p in ten["scopes"].items():
-            v, iv = p["verdict"], p["intervals"]
-            lines.append(f"| {ea.SYSTEM_SCOPES[scope]} | {_pct(p['marked_r0'])} → {_pct(p['marked_new'])} | {_pts(p['marked_diff'], iv.get('marked_diff'))} | "
-                         f"{_pct(p['unmarked_not_supported_r0'])} → {_pct(p['unmarked_not_supported_new'])} | "
-                         f"{_pts(p['unmarked_not_supported_diff'], iv.get('unmarked_not_supported_diff'))} | "
-                         f"{_pct(p['marked_not_supported_r0'])} → {_pct(p['marked_not_supported_new'])} | "
-                         f"{'过' if v['fewer_marks'] else '不过'} | {'过' if v['unmarked_as_reliable'] else '不过'} | "
-                         f"{'标得更准：带标记的更少，不带标记的同样可靠' if v['passed'] else '不过，如实写'} |")
+    if out.get("task_ten"):
+        lines += confirm_lines(out["task_ten"])
+    probes = out.get("probes")
+    if probes:
+        two = probes["task_two"]
+        lines += ["", f"## C、D：任务二挑（探查了 {two['probes']} 条陈述；保留的改写平均 "
+                      f"{'—' if two['kept_rewrites']['mean'] is None else f'{two['kept_rewrites']['mean']:.2f}'} 条，"
+                      f"不到下限的 {two['kept_rewrites']['below_min']} 条）", "",
+                  "| 规则 | 加标记的比例 | 不带标记里不支持的 | 带标记里不支持的 | 不比 R0 差 |", "|---|---|---|---|---|"]
+        for rule, c in two["candidates"].items():
+            keeps = "" if rule == "R0" else ("是" if c.get("keeps") else "否")
+            lines.append(f"| {rule} | {_pct(c['marked'])} | {_pct(c['unmarked_not_supported'])} | {_pct(c['marked_not_supported'])} | {keeps} |")
+        lines += ["", f"选中：{two['chosen'] or '没有一条不比 R0 差，保留 R0'}", ""]
+        if probes.get("task_ten"):
+            lines += confirm_lines(probes["task_ten"], "C、D：")
+    return lines
+
+
+def confirm_lines(ten, title=""):
+    lines = [f"## {title}任务十：确认（{ten['n']} 句，{ten['questions']} 道题；标记变了的 {ten['changed']} 句）", "",
+             "| 范围 | 加标记的比例 R0 → 新 | 差 [95%] | 不带标记里不完全有据 R0 → 新 | 差 [95%] | 带标记里不完全有据 R0 → 新 | 主条件 | 副条件 | 判定 |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    for scope, p in ten["scopes"].items():
+        v, iv = p["verdict"], p["intervals"]
+        lines.append(f"| {ea.SYSTEM_SCOPES[scope]} | {_pct(p['marked_r0'])} → {_pct(p['marked_new'])} | {_pts(p['marked_diff'], iv.get('marked_diff'))} | "
+                     f"{_pct(p['unmarked_not_supported_r0'])} → {_pct(p['unmarked_not_supported_new'])} | "
+                     f"{_pts(p['unmarked_not_supported_diff'], iv.get('unmarked_not_supported_diff'))} | "
+                     f"{_pct(p['marked_not_supported_r0'])} → {_pct(p['marked_not_supported_new'])} | "
+                     f"{'过' if v['fewer_marks'] else '不过'} | {'过' if v['unmarked_as_reliable'] else '不过'} | "
+                     f"{'标得更准：带标记的更少，不带标记的同样可靠' if v['passed'] else '不过，如实写'} |")
     return lines
 
 
@@ -327,6 +441,7 @@ def main(argv=None):
     parser.add_argument("--claims", default="annotation/claims_full", help="task two's sheets")
     parser.add_argument("--claims-run", default=None, help="the run task two was drawn from (default: its sampling.json)")
     parser.add_argument("--system", default="annotation/system_check", help="task ten's sheets")
+    parser.add_argument("--probes", default=None, help="stability_probe.py's output: judge C and D as well")
     parser.add_argument("--out-dir", default=OUT_DIR)
     args = parser.parse_args(argv)
     return report(args)
