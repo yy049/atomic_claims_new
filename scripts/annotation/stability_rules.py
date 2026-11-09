@@ -389,11 +389,12 @@ def _pts(value, interval=None):
 
 def report_lines(out):
     two = out["task_two"]
+    auc = "—" if two["auroc_r2_score"] is None else f"{two['auroc_r2_score']:.3f}"
     lines = ["# 稳定关能不能标得更准（scripts/annotation/stability_rules.py 生成，不要手改）", "",
              "判法见计划“11-09 指标的口径、创新点一和下一步 1、2、6 的判法”最后一段。", "",
              f"## 任务二：挑规则（{two['n']} 条 ①④ 陈述，按层加权）", "",
              f"没算进来的：{two['left_out'] or '无'}；R0 按逐篇判定重算和记录不一样的：{two['r0_read_again_differs']} 条。"
-             f"R2 支持分数的 AUROC（人工判不支持的分数更低）：{'—' if two['auroc_r2_score'] is None else f'{two['auroc_r2_score']:.3f}'}。", "",
+             f"R2 支持分数的 AUROC（人工判不支持的分数更低）：{auc}。", "",
              "| 规则 | 阈值 | 加标记的比例 | 不带标记里不支持的 | 带标记里不支持的 | 不比 R0 差 |", "|---|---|---|---|---|---|"]
     for rule, c in two["candidates"].items():
         threshold = "—" if c.get("threshold") is None else f"{c['threshold']:.4f}"
@@ -407,8 +408,8 @@ def report_lines(out):
     probes = out.get("probes")
     if probes:
         two = probes["task_two"]
-        lines += ["", f"## C、D：任务二挑（探查了 {two['probes']} 条陈述；保留的改写平均 "
-                      f"{'—' if two['kept_rewrites']['mean'] is None else f'{two['kept_rewrites']['mean']:.2f}'} 条，"
+        mean = "—" if two["kept_rewrites"]["mean"] is None else f"{two['kept_rewrites']['mean']:.2f}"
+        lines += ["", f"## C、D：任务二挑（探查了 {two['probes']} 条陈述；保留的改写平均 {mean} 条，"
                       f"不到下限的 {two['kept_rewrites']['below_min']} 条）", "",
                   "| 规则 | 加标记的比例 | 不带标记里不支持的 | 带标记里不支持的 | 不比 R0 差 |", "|---|---|---|---|---|"]
         for rule, c in two["candidates"].items():

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tokenize
 import types
 import unittest
 from unittest import mock
@@ -7408,6 +7409,35 @@ class StabilityProbeTest(unittest.TestCase):
         self.assertEqual(found["kept"], ["Paris is the capital.", "The capital is Paris."])   # the rewrite naming Lyon is dropped
         self.assertEqual(found["clear"], {"2": [True, False]})                      # 0.6 is in the grey zone
         self.assertFalse(stability_probe.clear({}, [0.3, 0.7]))
+
+
+class OlderPythonTest(unittest.TestCase):
+    """The cluster's environments run Python 3.10 / 3.11, which reject an f-string that reuses its own quote
+    inside a replacement field (allowed only from 3.12, the development machine's version)."""
+
+    @unittest.skipUnless(hasattr(tokenize, "FSTRING_START"), "needs Python 3.12's tokenizer")
+    def test_no_f_string_reuses_its_quote(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        bad = []
+        for top in ("atomic", "scripts", "tests", "docs", "paper", "training"):
+            for folder, _, files in os.walk(os.path.join(root, top)):
+                for name in files:
+                    if not name.endswith(".py"):
+                        continue
+                    path = os.path.join(folder, name)
+                    with open(path, encoding="utf-8") as f:
+                        source = f.read()
+                    quotes = []
+                    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+                        if tok.type in (tokenize.FSTRING_START, tokenize.STRING) and quotes:
+                            body = tok.string.lstrip("rRbBuUfF")
+                            if any(body[0] == q for q in quotes) or (tok.type == tokenize.STRING and "\\" in tok.string):
+                                bad.append(f"{os.path.relpath(path, root)}:{tok.start[0]}")
+                        if tok.type == tokenize.FSTRING_START:
+                            quotes.append(tok.string.lstrip("rRbBuUfF")[0])
+                        elif tok.type == tokenize.FSTRING_END:
+                            quotes.pop()
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":
