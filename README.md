@@ -1075,6 +1075,14 @@ python scripts/evaluation/whole_question.py report   # 不用卡（要 nltk）�
 - **整题选择的上界：** 按判官自己判的每题无据比例拒答，阈值选法同上。用了评测的标签，只报不判。
 - 题和重抽样同 `posthoc.py report`（部分证据题、`posthoc.seed`、`posthoc.resamples`）；有的行缺部分证据题就停下。作答率、AC_answered、F1_AC 并排报，不进判定。
 
+### 稳定关能否标得更准（计划 11-09）
+
+```bash
+python scripts/annotation/stability_rules.py report   # 本地（标注只在本地），不用卡：outputs_stability/report.json、report.md
+```
+
+四条候选规则（R1 证据冗余、R2 连续支持分数，各加或不加"有文档矛盾就标"）只读记录里已存的逐篇判定。在任务二上挑出不带标记的不比现行规则差、又标得最少的一条，在任务十上确认：带标记的比例可靠地更低，且不带标记里不完全有据的比例不高出 2 个百分点。判法和结果见计划"11-09"。
+
 ### 现成的校验器（计划 11-09，下一步第 2、6 项的对手）
 
 ```bash

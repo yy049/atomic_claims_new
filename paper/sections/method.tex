@@ -1,12 +1,12 @@
 \section{Method}
 \label{sec:method}
 
-Figure~\ref{fig:method} shows the method. Steps 1--3 run offline with Qwen2.5-32B-Instruct \citep{qwen2024} and two entailment models; only the tuned model runs at inference.
+Figure~\ref{fig:method} shows the method. Steps 1--3 run offline with Qwen2.5-32B-Instruct \citep{qwen2024} and two entailment models to build the training data; at inference, the same decomposition and judgment follow the generator as a verification layer (Section~\ref{sec:posthoc}).
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/architecture_v5.pdf}
-\caption{Overview of the proposed method. (1) \emph{Decomposition}: aspects are derived from the question $q$ alone, and the reference answer $\refans$ and the dataset's positive response $\posResp$ are decomposed into atomic claims. (2) \emph{Three-gate judgment}: each claim is assessed against every retrieved document for evidence support (two NLI models, with an LLM arbitrating their disagreements), for alignment with the aspects, and for stability under question paraphrasing and document permutation, which yields one of five labels. (3) \emph{Target construction}: a claim that addresses an aspect is asserted, hedged, or omitted according to how clearly the documents support it; an aspect without any supported claim receives a gap statement, and the target is a refusal only when no aspect is supported. The composed target $\targetResp$ is verified by the same gates. (4) \emph{Training}: the model is fine-tuned on $\targetResp$ (SFT) and then optimized with DPO on pairs $(\targetResp,\negResp)$, where $\negResp$ is one of $k=4$ on-policy samples (temperature 1.0) that the same gates judge inferior to $\targetResp$. At inference, only the tuned 8B model is used.}
+\caption{Overview of the proposed method. (1) \emph{Decomposition}: aspects are derived from the question $q$ alone, and the reference answer $\refans$ and the dataset's positive response $\posResp$ are decomposed into atomic claims. (2) \emph{Three-gate judgment}: each claim is assessed against every retrieved document for evidence support (two NLI models, with an LLM arbitrating their disagreements), for alignment with the aspects, and for whether the support is clear, which yields one of five labels. (3) \emph{Target construction}: a claim that addresses an aspect is asserted, hedged, or omitted according to how clearly the documents support it; an aspect without any supported claim receives a gap statement, and the target is a refusal only when no aspect is supported. The composed target $\targetResp$ is verified by the same gates. (4) \emph{Training}: the model is fine-tuned on $\targetResp$ (SFT) and then optimized with DPO on pairs $(\targetResp,\negResp)$, where $\negResp$ is one of $k=4$ on-policy samples (temperature 1.0) that the same gates judge inferior to $\targetResp$. At inference, a generated answer goes through the same decomposition and judgment, and each claim is asserted, hedged, removed, or rewritten; the answer is a refusal only when nothing can be kept (Section~\ref{sec:posthoc}).\todo{11-09: the stability card of figure v5 still shows question paraphrasing and document permutation, and the figure still says that only the 8B model runs at inference; redraw once the user gives instructions for the figure.}}
 \label{fig:method}
 \end{figure*}
 
@@ -20,17 +20,17 @@ Claim-level judgment follows FActScore \citep{min2023factscore}; since the way a
 \subsection{Three-gate judgment}
 \label{sec:gates}
 \paragraph{Evidence support.}
-Attribution is entailment \citep{rashkin2023ais}: each pair $(c,d)$ is scored by TRUE \citep{honovich2022true} and DeBERTa-v3-large \citep{he2023debertav3}, and an LLM arbitrates when they disagree. Support is \emph{clear} when both entail with no score in $[0.3,0.7]$. An LLM confirms each contradiction.
+Attribution is entailment \citep{rashkin2023ais}: each pair $(c,d)$ is scored by TRUE \citep{honovich2022true} and DeBERTa-v3-large \citep{he2023debertav3}, and an LLM arbitrates when they disagree. An LLM confirms each contradiction.
 \paragraph{Alignment.} An LLM decides which aspects $c$ answers; a partial answer counts, as Section~\ref{sec:problem} requires.
-\paragraph{Stability.} Alignment is repeated on two perturbed inputs (paraphrased $q$, shuffled $D$).
-\paragraph{Labels.} A supported claim is \emph{stable}, \emph{unstable} (alignment flips, or support is unclear), or \emph{off-aspect} (no hit). An unsupported claim is \emph{contradicted} or \emph{insufficient}.
+\paragraph{Stability.} We check whether the support verdict survives perturbing the judge and the threshold: support is \emph{clear} only when both entailment models entail, no LLM arbitration is needed, and no score falls in $[0.3,0.7]$; a supported claim that no document supports clearly is unstable. We also repeated alignment on two paraphrases of $q$. Humans judge the claims that flip only there as accurate as stable ones (89\% vs.\ 90\%, E9), and a vote over the three judgments raises the recall of alignment only from 80.1\% to 83.7\%. Decisions therefore do not use it: without it, the output of verification at inference does not change at all.
+\paragraph{Labels.} A supported claim is \emph{stable}, \emph{unstable} (unclear support), or \emph{off-aspect} (no hit)\footnote{In the labels the pipeline records, a claim that flips only under a paraphrased question is also unstable. Targets and verification at inference treat it as stable, except that a written fact the check rejects is dropped instead of being hedged.}. An unsupported claim is \emph{contradicted} or \emph{insufficient}.
 
 \subsection{Target construction}
 \label{sec:targets}
 The stable and unstable claims of $\refans$ and $\posResp$ form a fact pool, deduplicated by mutual entailment.
 The aspects the pool covers decide between an answer, a partial answer, and a refusal; where the dataset's positive refuses but the pool has facts, we follow the evidence.
 An LLM writes sentences from the facts alone (a QAMPARI list is assembled without a model), and the text is labeled again: a sentence with an unsupported claim is replaced by its facts verbatim, and a fact the check doubts is moved down a level.
-A claim is hedged with \hedgeMark{} only if its support is unclear or the check doubted it: an alignment flip alone says nothing about support, and humans judge such claims as accurate as stable ones (\tbd{}\% vs.\ \tbd{}\%, E9), which matches Proposition~\ref{prop:policy}.
+A claim is hedged with \hedgeMark{} only if its support is unclear or the check doubted it, which matches Proposition~\ref{prop:policy}.
 Each unanswered aspect of a multi-aspect question gets a gap statement in a fixed form.
 \todo{Give the fixed forms and the target mix (E19).}
 

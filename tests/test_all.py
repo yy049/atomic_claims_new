@@ -30,7 +30,7 @@ from atomic.responses import list_items, sentence_citations, strip_citations
 from atomic import targets
 from atomic.segment import locate_spans, split_sentences, window
 
-from scripts.annotation import export_annotation, export_csv
+from scripts.annotation import export_annotation, export_csv, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
@@ -7297,6 +7297,60 @@ class VerifiersTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertAlmostEqual(worst, 0.002)
         self.assertFalse(verifiers.compare(list(verifiers.HHEM_EXPECTED[:6]))[0])
+
+
+class StabilityRulesTest(unittest.TestCase):
+    @staticmethod
+    def fact(docs, contradicting=()):
+        supporting = [d["doc"] for d in docs if d["support"]]
+        clear = any(d["clear"] for d in docs if d["support"])
+        return {"status": "supported" if supporting else "insufficient", "unstable": bool(supporting) and not clear,
+                "supporting_docs": supporting, "contradicting_docs": list(contradicting), "docs": docs}
+
+    @staticmethod
+    def doc(n, support, clear, true, deberta):
+        return {"doc": n, "support": support, "clear": clear,
+                "scores": {"t5_true": {"entail": true, "contradiction": None}, "deberta": {"entail": deberta, "contradiction": 0.0}}}
+
+    def test_the_rules_read_what_the_record_stores(self):
+        one_unclear = self.fact([self.doc(1, True, False, 0.95, 0.6), self.doc(2, False, False, 0.1, 0.1)])
+        two_unclear = self.fact([self.doc(1, True, False, 0.95, 0.6), self.doc(2, True, False, 0.65, 0.9)])
+        clear = self.fact([self.doc(1, True, True, 0.9, 0.95)], contradicting=[3])
+        self.assertAlmostEqual(stability_rules.support_score(two_unclear), 0.65)   # max over documents of the smaller score
+        self.assertTrue(stability_rules.unclear(one_unclear) and not stability_rules.unclear(clear))
+        self.assertEqual([stability_rules.marked(f, "R0") for f in (one_unclear, two_unclear, clear)], [True, True, False])
+        self.assertEqual([stability_rules.marked(f, "R1") for f in (one_unclear, two_unclear, clear)], [True, False, False])
+        self.assertEqual([stability_rules.marked(f, "R1+C") for f in (one_unclear, two_unclear, clear)], [True, False, True])
+        self.assertEqual([stability_rules.marked(f, "R2", 0.62) for f in (one_unclear, two_unclear, clear)], [True, False, False])
+        self.assertTrue(stability_rules.marked(clear, "R2+C", 0.5))
+        self.assertFalse(stability_rules.marked(self.fact([self.doc(1, False, False, 0.1, 0.1)]), "R2+C", 0.9))
+
+    def test_choosing_keeps_the_unmarked_as_reliable_and_marks_least(self):
+        # four claims, weight 1: a and b unclear (R0 marks both), b is the one the annotator rejects
+        facts = {"a": self.fact([self.doc(1, True, False, 0.95, 0.66), self.doc(2, True, False, 0.9, 0.9)]),
+                 "b": self.fact([self.doc(1, True, False, 0.95, 0.4)]),
+                 "c": self.fact([self.doc(1, True, True, 0.99, 0.99)]),
+                 "d": self.fact([self.doc(1, True, True, 0.98, 0.97)])}
+        rows = [({"row": r}, r == "b") for r in "abcd"]
+        weight = {r: 1.0 for r in "abcd"}
+        chosen, threshold, found = stability_rules.choose(rows, weight, facts)
+        self.assertEqual((found["R0"]["marked"], found["R0"]["unmarked_not_supported"]), (0.5, 0.0))
+        self.assertEqual((found["R1"]["marked"], found["R1"]["keeps"]), (0.25, True))    # a has two supporting documents
+        self.assertEqual(chosen, "R1")                                                   # R2 ties at 0.25: R1 comes first
+        self.assertEqual(found["R2"]["marked"], 0.25)
+        self.assertAlmostEqual(stability_rules.auroc(rows, weight, {r: stability_rules.support_score(f) for r, f in facts.items()}), 1.0)
+
+    def test_the_kept_sentences_are_posthocs(self):
+        fact = self.fact([self.doc(1, True, False, 0.95, 0.6)])
+        sure = self.fact([self.doc(1, True, True, 0.99, 0.99)])
+        record = {"behaviour": "answer", "form": "prose",
+                  "sentences": [{"idx": 0, "text": "A is B.", "citations": [1]}, {"idx": 1, "text": "C is D and E.", "citations": [2]}],
+                  "claims": [{"text": "A is B.", "label": "1", "sources": [0], "fact": sure},
+                             {"text": "C is D.", "label": "4", "sources": [1], "fact": fact},
+                             {"text": "C is E.", "label": "insufficient", "sources": [1], "fact": {"status": "insufficient", "unstable": False}}]}
+        kept = stability_rules.kept_with_claims(record)
+        self.assertEqual([item for item, _ in kept], posthoc.verify(record)[0])
+        self.assertEqual([[c["text"] for c in claims] for _, claims in kept], [["A is B."], ["C is D."]])
 
 
 if __name__ == "__main__":
