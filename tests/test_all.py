@@ -35,7 +35,7 @@ from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim,
-                                 sufficient_context, thinkcite, thinkcite_worker, trust_score, whole_question)
+                                 sufficient_context, thinkcite, thinkcite_worker, trust_score, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -7265,6 +7265,32 @@ class WholeQuestionTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(whole_question.main(argv, split=split), 1)
             self.assertIn("读不出标签", err.getvalue())
+
+
+class VerifiersTest(unittest.TestCase):
+    def test_hhem_is_asked_with_the_cards_prompt(self):
+        settings = load_config()["verifiers"]["hhem"]
+        texts = verifiers.hhem_inputs(verifiers.HHEM_EXAMPLE[:1], settings["prompt"])
+        self.assertEqual(texts, ["<pad> Determine if the hypothesis is true given the premise?\n\nPremise: The capital of France is Berlin."
+                                 "\n\nHypothesis: The capital of France is Paris."])
+        self.assertEqual(len(verifiers.HHEM_EXAMPLE), len(verifiers.HHEM_EXPECTED))
+        self.assertEqual(len(settings["weights_sha256"]), 64)
+        self.assertEqual((len(settings["revision"]), len(settings["foundation_revision"])), (40, 40))
+
+    def test_hhem_weights_map_onto_the_model_built_here(self):
+        expected = ["transformer.shared.weight", "transformer.encoder.embed_tokens.weight", "classifier.weight", "classifier.bias"]
+        state = {"t5.transformer.shared.weight": 1, "t5.classifier.weight": 2, "t5.classifier.bias": 3}
+        mine, missing, stray = verifiers.own_state(state, expected)
+        self.assertEqual((sorted(mine), missing, stray), (["classifier.bias", "classifier.weight", "transformer.shared.weight"], [], []))
+        mine, missing, stray = verifiers.own_state({"t5.transformer.shared.weight": 1, "head.weight": 2, "t5.extra": 3}, expected)
+        self.assertEqual((missing, stray), (["classifier.bias", "classifier.weight"], ["head.weight", "extra"]))
+
+    def test_the_check_holds_scores_to_the_card(self):
+        self.assertEqual(verifiers.compare(list(verifiers.HHEM_EXPECTED)), (True, 0.0))
+        passed, worst = verifiers.compare([x + 0.002 for x in verifiers.HHEM_EXPECTED])
+        self.assertFalse(passed)
+        self.assertAlmostEqual(worst, 0.002)
+        self.assertFalse(verifiers.compare(list(verifiers.HHEM_EXPECTED[:6]))[0])
 
 
 if __name__ == "__main__":

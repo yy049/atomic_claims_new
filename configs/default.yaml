@@ -199,6 +199,16 @@ minicheck:                        # 风险的第二个判官（11-03 定；scrip
   gpu_memory_utilization: 0.5
   batch: 4000                     # 每判这么多对写一次缓存
 
+verifiers:                        # 现成的校验器，第 2、6 项的对手（计划 11-09；scripts/evaluation/verifiers.py）
+  hhem:                           # HHEM-2.1-Open（vectara/hallucination_evaluation_model，Apache-2.0）：推理照它的代码另写，它仓库里的代码不执行（用户 11-09）
+    model: /data/t_2014041/models/hallucination_evaluation_model   # download_model.py 下载这个提交
+    revision: de9a5e6ba9ba49531a022dba17e35ffeb2a6fad8
+    weights_sha256: 634de18a38cf1e991c1acd0f7a9e0d30f7ea187fba42bb4798f862d3edd31e72   # model.safetensors（Hub 上这个提交的 LFS sha256）
+    foundation: /data/t_2014041/models/flan-t5-base   # google/flan-t5-base 的配置和分词器，不下它的权重（HHEM 自己的代码不钉版本地取它）
+    foundation_revision: 7bcac572ce56db69c1ea7c8af255c5d7c9672fc2
+    prompt: "<pad> Determine if the hypothesis is true given the premise?\n\nPremise: {text1}\n\nHypothesis: {text2}"   # 模型卡和它代码里的原样
+    batch: 32
+
 sufficient_context:               # 对比行 Sufficient Context 的完整版（计划 11-03、11-04；scripts/evaluation/sufficient_context.py）
   rater: /data/t_2014041/models/Qwen2.5-32B-Instruct   # 判够不够（论文用 Gemini 1.5 Pro 和 FLAMe，我们都没有）
   prompt_commit: 801b465eb3be5bf5216fbe3301e61daee85ff99c   # github.com/hljoren/sufficientcontext 的 README 里的提示词（同论文附录 C.1，CC BY 4.0）

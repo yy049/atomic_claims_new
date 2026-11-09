@@ -1075,6 +1075,18 @@ python scripts/evaluation/whole_question.py report   # 不用卡（要 nltk）�
 - **整题选择的上界：** 按判官自己判的每题无据比例拒答，阈值选法同上。用了评测的标签，只报不判。
 - 题和重抽样同 `posthoc.py report`（部分证据题、`posthoc.seed`、`posthoc.resamples`）；有的行缺部分证据题就停下。作答率、AC_answered、F1_AC 并排报，不进判定。
 
+### 现成的校验器（计划 11-09，下一步第 2、6 项的对手）
+
+```bash
+python scripts/evaluation/download_model.py vectara/hallucination_evaluation_model <verifiers.hhem.model> --revision <verifiers.hhem.revision>
+python scripts/evaluation/download_model.py google/flan-t5-base <verifiers.hhem.foundation> --revision <verifiers.hhem.foundation_revision> \
+    --exclude "*.bin" --exclude "*.msgpack" --exclude "*.h5" --exclude "model.safetensors"   # 只要配置和分词器
+python scripts/evaluation/verifiers.py check hhem     # 卡或 CPU 都行：模型卡的 7 对例子，和卡上的分数比
+```
+
+- **HHEM-2.1-Open：** 推理照它仓库里 `modeling_hhem_v2.py` 另写，不开 `trust_remote_code`，它的代码不执行。flan-t5-base 的编码器加二分类头，权重只读 `model.safetensors` 里的张量并核对 sha256；"前提、假设"填进模型卡的提示词，分数是第一个位置上类别 1（consistent）的 softmax 概率。flan-t5-base 只下配置和分词器，两个仓库都钉提交。
+- `check` 一批和逐对各算一遍，和卡上的分数差超过 0.001 就停下，不能用。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。
