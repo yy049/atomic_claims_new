@@ -36,7 +36,7 @@ from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim,
-                                 sufficient_context, thinkcite, thinkcite_worker, trust_score, verifiers, whole_question)
+                                 sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
 
@@ -7438,6 +7438,135 @@ class OlderPythonTest(unittest.TestCase):
                         elif tok.type == tokenize.FSTRING_END:
                             quotes.pop()
         self.assertEqual(bad, [])
+
+
+class AlignScoreTest(unittest.TestCase):
+    def test_chunks_and_the_aggregate_follow_its_inference(self):
+        self.assertEqual(verifiers.chunk_sentences(["A.", "B.", "C."], 10), ["A. B. C."])         # under 350 words: one chunk
+        self.assertEqual(verifiers.chunk_sentences([], 0), [""])
+        self.assertEqual(verifiers.chunk_sentences(["A.", "B.", "C."], 400), ["A.", "B.", "C."])  # two asked: 3 // 2 = 1 sentence each
+        self.assertEqual(verifiers.chunk_sentences(["A."] * 6, 800), ["A. A.", "A. A.", "A. A."])  # three asked: two sentences each
+        # two chunks x two claim sentences, chunk-major: per sentence the best chunk, then the mean
+        self.assertAlmostEqual(verifiers.aggregate([0.2, 0.9, 0.6, 0.1], 2, 2), (0.6 + 0.9) / 2)
+
+    def test_the_checkpoint_is_read_without_unpickling_and_mapped(self):
+        import pickle
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.ckpt")
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("archive/data.pkl", pickle.dumps({"state": collections.OrderedDict(a=1)}, protocol=4))
+            self.assertEqual(verifiers.pickle_globals(path), ["collections.OrderedDict"])
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("archive/data.pkl", pickle.dumps(collections.OrderedDict(a=1), protocol=2))
+            self.assertEqual(verifiers.pickle_globals(path), ["collections.OrderedDict"])
+            plain = os.path.join(d, "y.ckpt")
+            with open(plain, "wb") as f:
+                f.write(pickle.dumps({"a": 1}))
+            self.assertIsNone(verifiers.pickle_globals(plain))                         # not a zip: weights_only cannot read it
+        expected = ["base_model.embeddings.word_embeddings.weight", "tri_layer.weight", "tri_layer.bias", "bin_layer.weight"]
+        state = {"base_model.embeddings.word_embeddings.weight": 1, "tri_layer.weight": 2, "tri_layer.bias": 3, "bin_layer.weight": 4,
+                 "mlm_head.dense.weight": 5, "base_model.embeddings.position_ids": 6}
+        mine, missing, stray = verifiers.align_state(state, expected)
+        self.assertEqual((sorted(mine), missing, stray), (sorted(expected), [], []))
+        _, missing, stray = verifiers.align_state({"tri_layer.weight": 2, "head.x": 1}, expected)
+        self.assertEqual((len(missing), stray), (3, ["head.x"]))
+        settings = load_config()["verifiers"]["alignscore"]
+        self.assertEqual((len(settings["checkpoint_sha256"]), len(settings["revision"]), len(settings["foundation_revision"])), (64, 40, 40))
+
+
+class VerifierSweepTest(unittest.TestCase):
+    SPLIT = staticmethod(lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s])
+
+    def test_what_a_verifier_leaves(self):
+        hedge = "(uncertain)"
+        item = {"question": "Which ones?"}
+        plain = {"output": "A is B [1]. C is D [2]."}
+        sentences = ["A is B [1].", "C is D (uncertain) [2]."]
+        self.assertEqual(verifier_sweep.keeps([[0.2, 0.7], [0.1, 0.3]], 0.5), [True, False])
+        self.assertEqual(verifier_sweep.kept_text(item, plain, "eli5", sentences, [False, True], hedge), "C is D [2].")
+        self.assertEqual(verifier_sweep.kept_text(item, plain, "eli5", sentences, [True, True], hedge), plain["output"])
+        self.assertIsNone(verifier_sweep.kept_text(item, plain, "eli5", sentences, [False, False], hedge))
+        listed = ["Which ones? Lyon [1]", "Which ones? Paris (uncertain) [2]"]
+        self.assertEqual(verifier_sweep.kept_text(item, {"output": "x"}, "qampari", listed, [False, True], hedge), "Paris [2].")
+
+    def test_the_threshold_and_the_line(self):
+        points = {0.0: {"coverage": 50.0}, 0.3: {"coverage": 45.0}, 0.5: {"coverage": 40.0}, 0.6: {"coverage": 40.0}, 0.9: {"coverage": 20.0}}
+        self.assertEqual(verifier_sweep.match(points, 40.0), 0.6)                    # the lowest at least the gate's; ties: the higher
+        self.assertEqual(verifier_sweep.match(points, 44.0), 0.3)
+        self.assertIsNone(verifier_sweep.match(points, 60.0))
+        span = lambda low, high: {"risk_minicheck": {"point": (low + high) / 2, "span": [low, high]}}   # noqa: E731
+        self.assertEqual(verifier_sweep.line([span(0.5, 3.0), span(0.1, 2.0)])[0], True)
+        self.assertEqual(verifier_sweep.line([span(0.5, 3.0), span(-0.1, 2.0)])[0], False)
+        self.assertEqual(verifier_sweep.trainings(load_config())[0], ("dpo-evidence", "dpo-evidence+delete", "dpo-evidence+gated"))
+
+    def test_report_matches_the_gates_completeness(self):
+        size, split = 40, self.SPLIT
+        lyon = lambda n: n % 3 == 0             # noqa: E731  the answers the documents do not support
+
+        class Asked:
+            def __init__(self):
+                self.kept, self.missing = {}, 0
+
+            def __call__(self, passage, claim):
+                self.kept[trust_score.true_key(passage, claim)] = int("Paris" in claim)
+                return int("Paris" in claim)
+
+            def get(self, passage, claim):
+                return self(passage, claim)
+
+        with tempfile.TemporaryDirectory() as root:
+            trust, labels, out = (os.path.join(root, name) for name in ("trust", "eval", "out"))
+            os.makedirs(labels)
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(size):
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
+                                            "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+            docs = [{"title": "Lake", "text": "Paris is here.", "answers_found": [1, 0]}]
+            asked, cfg = Asked(), load_config()
+            refusal, refuse_text = posthoc.refusal_reader(cfg), cfg["targets"]["refusal"]
+            rows = {"dpo-evidence": lambda n: "Lyon is there [1]." if lyon(n) else "Paris is here [1].",
+                    "dpo-evidence+delete": lambda n: refuse_text if lyon(n) else "Paris is here [1].",
+                    "dpo-evidence+gated": lambda n: refuse_text if lyon(n) else "Paris is here [1]."}
+            gap = posthoc.gap_opening(cfg)
+            for name, answer in rows.items():
+                folder = os.path.join(trust, name, "t0.5-s42")
+                os.makedirs(folder)
+                for dataset in main_table.DATASETS:
+                    items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Paris"], ["Lyon"]],
+                              "docs": docs, "prompt": "P", "output": answer(n)} for n in range(size)]
+                    for item in items:
+                        main_table.question_parts(item, dataset, asked, split, refusal)
+                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split, gap), asked, "(uncertain)")
+                    for suffix, content in ((".json", {"data": items, "config": {}}), (".result.json", {})):
+                        with open(os.path.join(folder, dataset + suffix), "w", encoding="utf-8") as f:
+                            json.dump(content, f)
+            for cache in ("true_cache/t5", "minicheck_cache/Bespoke-MiniCheck-7B"):
+                os.makedirs(os.path.join(trust, cache))
+                with open(os.path.join(trust, cache, "a.jsonl"), "w", encoding="utf-8") as f:
+                    f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in asked.kept.items())
+            for dataset in main_table.DATASETS:        # the verifier: Paris sentences score 0.9, Lyon ones 0.1
+                verifier_sweep.write_scores(verifier_sweep.score_path(out, "deberta", "dpo-evidence", dataset),
+                                            [(f"trust_score/{dataset}/{n}", 1, 1) for n in range(size)],
+                                            [0.1 if lyon(n) else 0.9 for n in range(size)])
+            argv = ["report", "--trust", trust, "--eval-labels", labels, "--out-dir", out, "--resamples", "50",
+                    "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}",
+                    "--set", "posthoc.compare.ours=[dpo-evidence+gated]", "--set", "verifier_sweep.verifiers=[deberta]"]
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = verifier_sweep.main(argv, split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            row = found["scopes"]["长答案三集"]["verifiers"]["deberta"]["trainings"][0]
+            # every threshold up to 0.9 leaves the gate's completeness (Lyon never counted); the highest of them
+            # deletes the Lyon answers as the gate does, so the two have the same risk and the line does not pass
+            self.assertEqual((row["threshold"], row["reached"]), (0.9, True))
+            self.assertAlmostEqual(row["measures"]["coverage"], row["gate"]["coverage"])
+            self.assertAlmostEqual(row["vs_gate"]["risk_minicheck"]["point"], 0.0)
+            self.assertEqual(found["scopes"]["长答案三集"]["verifiers"]["deberta"]["passed"], False)
+            self.assertAlmostEqual(row["sweep"]["0.00"]["risk_minicheck"], 100 * 14 / 40)   # nothing deleted: the Lyon answers stay
+            self.assertEqual(row["sweep"]["0.95"]["answered"], 0.0)                          # everything deleted
 
 
 if __name__ == "__main__":

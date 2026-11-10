@@ -1104,6 +1104,18 @@ python scripts/evaluation/verifiers.py check hhem     # 卡或 CPU 都行：模�
 
 - **HHEM-2.1-Open：** 推理照它仓库里 `modeling_hhem_v2.py` 另写，不开 `trust_remote_code`，它的代码不执行。flan-t5-base 的编码器加二分类头，权重只读 `model.safetensors` 里的张量并核对 sha256；"前提、假设"填进模型卡的提示词，分数是第一个位置上类别 1（consistent）的 softmax 概率。flan-t5-base 只下配置和分词器，两个仓库都钉提交。
 - `check` 一批和逐对各算一遍，和卡上的分数差超过 0.001 就停下，不能用。
+- **AlignScore-large：** 推理照它 `inference.py` 的 nli_sp 另写，不装它的包。检查点是 Lightning 的 pickle，只用 `torch.load(weights_only=True)` 读，读不了就不用；`inspect alignscore` 先用 pickletools 列出它引用的类，不反序列化。README 没给分数，`check alignscore` 只核对两对例子的方向（一致的 > 0.5，不一致的 < 0.5）。
+
+### NLI 校验器删句子，对闸门（计划 11-09，下一步第 2 项）
+
+```bash
+python scripts/evaluation/verifier_sweep.py score     # 卡（trust_eval 环境）：两次训练的原样回答，每句对 5 篇文档，四个校验器
+python scripts/evaluation/verifier_sweep.py true      # 卡（trust_eval 环境）：ELI5、ExpertQA 新文本的回答完整度要问的 TRUE，只补缺的
+python scripts/evaluation/verifier_sweep.py report    # 不用卡（要 nltk）：outputs_verifier_sweep/report.json、report.md
+```
+
+- **对手：** 每句（QAMPARI 每项）在 5 篇文档上取最高分，低于阈值就删，全删就拒答，不加标记；阈值是 `verifier_sweep.thresholds` 加上 0。
+- **对比：** 同一起点的闸门"只删"变体；在回答完整度不低于它的阈值里取最低的一个，比 MiniCheck 判的无据率，两次训练都可靠地更高才算闸门胜。加标记的主系统并列报。
 
 ### 对比行：Self-RAG
 

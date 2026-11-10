@@ -206,6 +206,10 @@ stability_probe:                  # 稳定关的 C、D（计划 11-09；scripts/
   min_kept: 3                     # D：意思不变（两个 NLI 双向都蕴含）的改写少于这么多条，D 不去标记
   seed: 1                         # 第 i 次裁决用 seed + i - 1；改写用 seed
 
+verifier_sweep:                   # 第 2 项：NLI 校验器删句子，对闸门（计划 11-09；scripts/evaluation/verifier_sweep.py）
+  verifiers: [deberta, true, hhem, alignscore]   # AlignScore 载不进来（weights_only）就自动不用，报告里写明
+  thresholds: [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]   # 外加 0（不删）
+
 verifiers:                        # 现成的校验器，第 2、6 项的对手（计划 11-09；scripts/evaluation/verifiers.py）
   hhem:                           # HHEM-2.1-Open（vectara/hallucination_evaluation_model，Apache-2.0）：推理照它的代码另写，它仓库里的代码不执行（用户 11-09）
     model: /data/t_2014041/models/hallucination_evaluation_model   # download_model.py 下载这个提交
@@ -214,6 +218,15 @@ verifiers:                        # 现成的校验器，第 2、6 项的对手�
     foundation: /data/t_2014041/models/flan-t5-base   # google/flan-t5-base 的配置和分词器，不下它的权重（HHEM 自己的代码不钉版本地取它）
     foundation_revision: 7bcac572ce56db69c1ea7c8af255c5d7c9672fc2
     prompt: "<pad> Determine if the hypothesis is true given the premise?\n\nPremise: {text1}\n\nHypothesis: {text2}"   # 模型卡和它代码里的原样
+    batch: 32
+  alignscore:                     # AlignScore-large（yzha/AlignScore，MIT）：推理照它的 inference.py 另写，它的包不装；检查点只用 torch.load(weights_only=True) 读，读不了就不用（用户 11-09）
+    model: /data/t_2014041/models/AlignScore   # download_model.py 下载这个提交，只要 large（--exclude AlignScore-base.ckpt）
+    revision: 8509e78d25bb914939fc585c626500c9b2944249
+    file: AlignScore-large.ckpt
+    checkpoint_sha256: ff4336312b377edcbcdad5694a2d09d73dc4225422c0422d810aa7e78485e32d   # Hub 上这个提交的 LFS sha256
+    code: a0936d5afee642a46b22f6c02a163478447aa493   # github.com/yuh-zha/AlignScore 照着读的提交
+    foundation: /data/t_2014041/models/roberta-large   # FacebookAI/roberta-large 的配置和分词器，不下权重（检查点里有）
+    foundation_revision: 722cf37b1afa9454edce342e7895e588b6ff1d59
     batch: 32
 
 sufficient_context:               # 对比行 Sufficient Context 的完整版（计划 11-03、11-04；scripts/evaluation/sufficient_context.py）

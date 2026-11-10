@@ -14,6 +14,21 @@ verifiers.hhem.foundation_revision without its weights: HHEM's own code fetches 
 weights are read from HHEM's model.safetensors (tensors only, its sha256 checked against
 verifiers.hhem.weights_sha256), in float32 as published. `check` scores the card's seven example pairs, in one
 batch and one at a time, and stops when a score differs from the card's by more than CHECK_TOLERANCE.
+
+    python scripts/evaluation/verifiers.py inspect alignscore   # anywhere: the classes its checkpoint's pickle names, none unpickled
+    python scripts/evaluation/verifiers.py check alignscore     # GPU node or CPU: torch.load(weights_only=True), README's two pairs
+
+AlignScore-large (yzha/AlignScore at verifiers.alignscore.revision, MIT; code github.com/yuh-zha/AlignScore at
+verifiers.alignscore.code, read, not installed). Its checkpoint is a PyTorch Lightning one, a pickle: it is opened
+only by torch.load(weights_only=True) (user, 11-09), and when that refuses it, AlignScore is not used. `inspect`
+lists what the pickle refers to without unpickling it (pickletools over the archive's data.pkl). What its
+inference does (inference.py, "nli_sp", the default): RoBERTa-large (config and tokenizer from
+verifiers.alignscore.foundation, pinned, no weights: the checkpoint holds them) and its pooler, a three-way head on
+the pooled output, the score the softmax probability of class 0; the premise split into sentences (NLTK) and
+joined into chunks of about 350 words, the claim split into sentences, every (chunk, sentence) pair tokenised
+with truncation='only_first' and padding to 512; per claim sentence the best chunk, then the mean over the claim's
+sentences. The README gives no scores, so `check` only asks that its consistent pair score above 0.5 and its
+inconsistent one below (a weaker check than HHEM's).
 """
 import argparse
 import hashlib
@@ -122,6 +137,133 @@ class HHEM:
         return out
 
 
+# The README's two pairs (github.com/yuh-zha/AlignScore at verifiers.alignscore.code): (premise, claim, consistent).
+ALIGNSCORE_EXAMPLE = (
+    ("The NBA season of 1975 -- 76 was the 30th season of the National Basketball Association.",
+     "The 1975 -- 76 season of the National Basketball Association was the 30th season of the NBA.", True),
+    ("Children smiling and waving at camera.", "The kids are frowning.", False),
+)
+CHUNK_WORDS = 350
+ALIGN_HEADS = (("bin_layer", 2), ("tri_layer", 3), ("reg_layer", 1))
+
+
+def pickle_globals(path):
+    """The module.name of every class or function the pickle inside a torch checkpoint (a zip archive) refers to,
+    read with pickletools, nothing unpickled; None when the file is not a zip archive."""
+    import pickletools
+    import zipfile
+    if not zipfile.is_zipfile(path):
+        return None
+    with zipfile.ZipFile(path) as archive:
+        name = next(n for n in archive.namelist() if n.endswith("data.pkl"))
+        data = archive.read(name)
+    found, strings = set(), []
+    for opcode, arg, _ in pickletools.genops(data):
+        if opcode.name in ("SHORT_BINUNICODE", "BINUNICODE", "UNICODE", "BINUNICODE8"):
+            strings.append(arg)
+        elif opcode.name == "GLOBAL":
+            found.add(arg.replace(" ", "."))
+        elif opcode.name == "STACK_GLOBAL" and len(strings) >= 2:
+            found.add(f"{strings[-2]}.{strings[-1]}")
+    return sorted(found)
+
+
+def chunk_sentences(sentences, words):
+    """AlignScore's chunks of a premise: its sentences joined into about len(words) // CHUNK_WORDS + 1 pieces."""
+    sentences = sentences or [""]
+    pieces = words // CHUNK_WORDS + 1
+    size = max(len(sentences) // pieces, 1)
+    return [" ".join(sentences[i:i + size]) for i in range(0, len(sentences), size)]
+
+
+def aggregate(scores, chunks, sentences):
+    """AlignScore's score of a pair: per claim sentence its best chunk, then the mean over the sentences.
+    `scores`: class-0 probabilities in chunk-major order."""
+    rows = [scores[c * sentences:(c + 1) * sentences] for c in range(chunks)]
+    return sum(max(row[s] for row in rows) for s in range(sentences)) / sentences
+
+
+def align_state(state, expected):
+    """The checkpoint's tensors this model takes, and what is wrong: keys this model has that the checkpoint lacks,
+    and keys it has that this model does not (the masked-LM head, used only in training, and the position ids old
+    transformers saved are left out, nothing else)."""
+    mine = {k: v for k, v in state.items() if not k.startswith("mlm_head.") and not k.endswith("position_ids")}
+    stray = sorted(set(mine) - set(expected))
+    missing = sorted(k for k in set(expected) - set(mine) if not k.endswith("position_ids"))
+    return {k: v for k, v in mine.items() if k in expected}, missing, stray
+
+
+class AlignScore:
+    """AlignScore-large as its inference.py scores pairs ("nli_sp"), without its code."""
+
+    def __init__(self, settings, device=None, split=None):
+        import torch
+        from transformers import AutoTokenizer, RobertaConfig, RobertaModel
+
+        path = os.path.join(settings["model"], settings["file"])
+        digest = sha256(path)
+        if digest != settings["checkpoint_sha256"]:
+            raise ValueError(f"{path} 的 sha256 是 {digest}，不是 verifiers.alignscore.checkpoint_sha256")
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)   # refuses anything but plain data
+        config = RobertaConfig.from_pretrained(settings["foundation"])
+
+        class Aligner(torch.nn.Module):            # BERTAlignModel at inference: the base model and its heads
+            def __init__(self):
+                super().__init__()
+                self.base_model = RobertaModel(config)
+                for name, size in ALIGN_HEADS:
+                    setattr(self, name, torch.nn.Linear(config.hidden_size, size))
+
+            def forward(self, input_ids, attention_mask):
+                pooled = self.base_model(input_ids=input_ids, attention_mask=attention_mask).pooler_output
+                return self.tri_layer(pooled)       # dropout is off at inference
+
+        model = Aligner()
+        state, missing, stray = align_state(checkpoint["state_dict"], model.state_dict().keys())
+        if missing or stray:
+            raise ValueError(f"AlignScore 的权重和这里搭的模型对不上：缺 {missing[:5]}，多 {stray[:5]}")
+        model.load_state_dict(state, strict=False)
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.model = model.to(self.device).eval()
+        self.tokenizer = AutoTokenizer.from_pretrained(settings["foundation"])
+        if split is None:
+            from nltk import sent_tokenize as split
+        self.split, self.torch = split, torch
+        self.info = {"checkpoint_sha256": digest, "device": self.device, "revision": settings["revision"],
+                     "foundation_revision": settings["foundation_revision"],
+                     "checkpoint_keys": sorted(k for k in checkpoint if k != "state_dict")}
+
+    def _probabilities(self, firsts, seconds, batch):
+        torch, out = self.torch, []
+        for start in range(0, len(firsts), batch):
+            a, b = firsts[start:start + batch], seconds[start:start + batch]
+            try:
+                inputs = self.tokenizer(a, b, truncation="only_first", padding="max_length", max_length=self.tokenizer.model_max_length,
+                                        return_tensors="pt")
+            except Exception:                        # inference.py falls back alike when the claim alone is too long
+                inputs = self.tokenizer(a, b, truncation=True, padding="max_length", max_length=self.tokenizer.model_max_length,
+                                        return_tensors="pt")
+            inputs = inputs.to(self.device)
+            with torch.no_grad():
+                logits = self.model(inputs["input_ids"], inputs["attention_mask"])
+            out += torch.softmax(logits.float(), dim=-1)[:, 0].tolist()
+        return out
+
+    def __call__(self, pairs, batch=32):
+        """The scores of (premise, claim) pairs, in order."""
+        plans, firsts, seconds = [], [], []
+        for premise, claim in pairs:
+            chunks = chunk_sentences(self.split(premise), len(premise.strip().split()))
+            sentences = self.split(claim) or [claim]
+            plans.append((len(firsts), len(chunks), len(sentences)))
+            for chunk in chunks:
+                for sentence in sentences:
+                    firsts.append(chunk)
+                    seconds.append(sentence)
+        found = self._probabilities(firsts, seconds, batch)
+        return [aggregate(found[start:start + c * s], c, s) for start, c, s in plans]
+
+
 def versions():
     found = {}
     for module in ("torch", "transformers", "safetensors"):
@@ -132,7 +274,45 @@ def versions():
     return found
 
 
+def inspect(args, cfg):
+    settings = cfg["verifiers"][args.name]
+    path = os.path.join(settings["model"], settings["file"])
+    if not os.path.exists(path):
+        print(f"{path} 不在，先用 download_model.py 下载。", file=sys.stderr)
+        return 1
+    found = pickle_globals(path)
+    if found is None:
+        print(f"{path} 不是 zip 格式的 torch 检查点，torch.load(weights_only=True) 读不了它。", file=sys.stderr)
+        return 1
+    print(json.dumps({"file": path, "globals": found}, indent=2, ensure_ascii=False))
+    return 0
+
+
+def check_alignscore(args, cfg):
+    settings = cfg["verifiers"]["alignscore"]
+    for path in (os.path.join(settings["model"], settings["file"]), os.path.join(settings["foundation"], "config.json")):
+        if not os.path.exists(path):
+            print(f"{path} 不在，先用 download_model.py 下载。", file=sys.stderr)
+            return 1
+    try:
+        model = AlignScore(settings, args.device)
+    except Exception as error:                       # weights_only refusing the pickle lands here: then it is not used
+        print(f"载入 AlignScore 失败（{type(error).__name__}：{error}）。按 11-09 的约定，载入不了就不用它。", file=sys.stderr)
+        return 1
+    scores = model([(p, c) for p, c, _ in ALIGNSCORE_EXAMPLE])
+    passed = all((s > 0.5) == consistent for s, (_, _, consistent) in zip(scores, ALIGNSCORE_EXAMPLE))
+    print(json.dumps({"versions": versions(), **model.info, "scores": [round(s, 6) for s in scores], "passed": passed},
+                     indent=2, ensure_ascii=False))
+    if not passed:
+        print("README 的两对例子方向不对，不能用。", file=sys.stderr)
+        return 1
+    print("README 的两对例子方向对（一致的高于 0.5，不一致的低于 0.5）。")
+    return 0
+
+
 def check(args, cfg):
+    if args.name == "alignscore":
+        return check_alignscore(args, cfg)
     settings = cfg["verifiers"][args.name]
     for key in ("model", "foundation"):
         if not os.path.exists(os.path.join(settings[key], "config.json")):
@@ -160,13 +340,18 @@ def check(args, cfg):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("check",))
-    parser.add_argument("name", choices=("hhem",))
+    parser.add_argument("command", choices=("check", "inspect"))
+    parser.add_argument("name", choices=("hhem", "alignscore"))
     parser.add_argument("--device", choices=("cuda", "cpu"), default=None)
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     args = parser.parse_args(argv)
     cfg = load_config(args.config, args.set)
+    if args.command == "inspect":
+        if args.name != "alignscore":
+            print("只有 AlignScore 的检查点是 pickle。", file=sys.stderr)
+            return 1
+        return inspect(args, cfg)
     return check(args, cfg)
 
 
