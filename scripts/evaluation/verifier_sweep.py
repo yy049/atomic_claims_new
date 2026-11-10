@@ -392,7 +392,13 @@ def report(args, cfg):
                 vs_gate = posthoc.difference_spans(figures, name, gate, partial, datasets, draws)
                 vs_gated = posthoc.difference_spans(figures, name, gated, partial, datasets, draws)
                 spans.append(vs_gate)
-                rows.append({"start": start, "threshold": chosen, "reached": reached, "measures": points[chosen], "gate": gate_m,
+                at = {}
+                for fixed in settings.get("also", []):      # descriptive: the verifier at its own decision point
+                    other = f"{start}+{verifier}@{float(fixed):.2f}"
+                    found_at = posthoc.difference_spans(figures, other, gate, partial, datasets, draws)
+                    at[f"{float(fixed):.2f}"] = {"measures": points[float(fixed)],
+                                                 "vs_gate": {k: found_at[k] for k in ("coverage", "risk", "risk_minicheck")}}
+                rows.append({"start": start, "threshold": chosen, "reached": reached, "measures": points[chosen], "gate": gate_m, "at": at,
                              "vs_gate": {k: vs_gate[k] for k in ("coverage", "risk", "risk_minicheck", "risk_all_minicheck")},
                              "vs_gated": {k: vs_gated[k] for k in ("coverage", "risk", "risk_minicheck")},
                              "sweep": {f"{t:.2f}": {k: points[t][k] for k in ("answered", "coverage", "risk", "risk_minicheck")} for t in points}})
@@ -437,6 +443,16 @@ def report_lines(out):
                              f"{_span(row['vs_gate']['risk'])}{true_note} | {_span(row['vs_gate']['coverage'])} | "
                              f"{_span(row['vs_gated']['risk_minicheck'])} | {verdict} |")
         lines.append("")
+        fixed = [(v, row) for v, ve in entry["verifiers"].items() for row in ve["trainings"] if row.get("at")]
+        if fixed:
+            lines += [f"{scope}：校验器在自己的默认阈值上（只报不判，不改上面的判定）", "",
+                      "| 校验器 | 训练 | 阈值 | 回答完整度：它 / 闸门 | 回答完整度差 | 无据率差 MiniCheck | 无据率差 TRUE |", "|---|---|---|---|---|---|---|"]
+            for verifier, row in fixed:
+                for threshold, a in row["at"].items():
+                    lines.append(f"| {NAMES.get(verifier, verifier)} | {row['start']} | {threshold} | {_num(a['measures']['coverage'])} / "
+                                 f"{_num(row['gate']['coverage'])} | {_span(a['vs_gate']['coverage'])} | {_span(a['vs_gate']['risk_minicheck'])} | "
+                                 f"{_span(a['vs_gate']['risk'])} |")
+            lines.append("")
     return lines
 
 

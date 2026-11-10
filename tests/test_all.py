@@ -7571,6 +7571,7 @@ class VerifierSweepTest(unittest.TestCase):
             self.assertEqual(found["scopes"]["长答案三集"]["verifiers"]["deberta"]["passed"], False)
             self.assertAlmostEqual(row["sweep"]["0.00"]["risk_minicheck"], 100 * 14 / 40)   # nothing deleted: the Lyon answers stay
             self.assertEqual(row["sweep"]["0.95"]["answered"], 0.0)                          # everything deleted
+            self.assertAlmostEqual(row["at"]["0.50"]["vs_gate"]["risk_minicheck"]["point"], 0.0)   # at 0.5 it deletes as the gate does
 
 
 if __name__ == "__main__":
