@@ -7499,6 +7499,10 @@ class VerifierSweepTest(unittest.TestCase):
         self.assertEqual(verifier_sweep.line([span(0.5, 3.0), span(0.1, 2.0)])[0], True)
         self.assertEqual(verifier_sweep.line([span(0.5, 3.0), span(-0.1, 2.0)])[0], False)
         self.assertEqual(verifier_sweep.trainings(load_config())[0], ("dpo-evidence", "dpo-evidence+delete", "dpo-evidence+gated"))
+        # the configured names are strings (an unquoted true in YAML is a boolean: 11-10, the first run stopped on it)
+        self.assertEqual(verifier_sweep.verifier_names(load_config()["verifier_sweep"]["verifiers"]), ["deberta", "true", "hhem", "alignscore"])
+        with self.assertRaises(ValueError):
+            verifier_sweep.verifier_names(["deberta", True])
 
     def test_report_matches_the_gates_completeness(self):
         size, split = 40, self.SPLIT

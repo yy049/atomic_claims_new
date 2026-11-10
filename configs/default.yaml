@@ -207,7 +207,7 @@ stability_probe:                  # 稳定关的 C、D（计划 11-09；scripts/
   seed: 1                         # 第 i 次裁决用 seed + i - 1；改写用 seed
 
 verifier_sweep:                   # 第 2 项：NLI 校验器删句子，对闸门（计划 11-09；scripts/evaluation/verifier_sweep.py）
-  verifiers: [deberta, true, hhem, alignscore]   # AlignScore 载不进来（weights_only）就自动不用，报告里写明
+  verifiers: [deberta, "true", hhem, alignscore]   # "true" 要加引号，不然 YAML 读成布尔值；AlignScore 载不进来（weights_only）就自动不用，报告里写明
   thresholds: [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]   # 外加 0（不删）
 
 verifiers:                        # 现成的校验器，第 2、6 项的对手（计划 11-09；scripts/evaluation/verifiers.py）

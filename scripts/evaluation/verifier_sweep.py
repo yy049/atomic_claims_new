@@ -56,6 +56,17 @@ def trainings(cfg):
     return out
 
 
+KNOWN = ("deberta", "true", "hhem", "alignscore")
+
+
+def verifier_names(names):
+    """The verifiers asked for, checked: YAML reads an unquoted true as a boolean, not the name "true"."""
+    bad = [n for n in names if not isinstance(n, str) or n not in KNOWN]
+    if bad:
+        raise ValueError(f"不认识的校验器 {bad}：只能是 {'、'.join(KNOWN)}（YAML 里 true 要写成 \"true\"）")
+    return list(names)
+
+
 def thresholds(cfg):
     return [0.0] + [float(t) for t in cfg["verifier_sweep"]["thresholds"]]
 
@@ -175,7 +186,7 @@ def write_scores(path, shape, values):
 
 def score(args, cfg):
     settings, hedge, gap = cfg["verifier_sweep"], cfg["targets"]["hedge_mark"], posthoc.gap_opening(cfg)
-    wanted = args.names or settings["verifiers"]
+    wanted = verifier_names(args.names or settings["verifiers"])
     split = args.split or nltk_splitter()
     found, partial = start_items(cfg, args.trust, args.eval_labels)
     jobs = []                                  # (verifiers to do, start, set, [(id, sentences, documents)], pairs)
@@ -227,7 +238,7 @@ def needed_pairs(cfg, found, partial, out_dir, split, refusal, known):
     from scripts.evaluation.trust_score import true_key
     hedge, gap = cfg["targets"]["hedge_mark"], posthoc.gap_opening(cfg)
     pairs = {}
-    for verifier in cfg["verifier_sweep"]["verifiers"]:
+    for verifier in verifier_names(cfg["verifier_sweep"]["verifiers"]):
         for start in found:
             for dataset in CLAIM_SETS:
                 scores = read_scores(out_dir, verifier, start, dataset)
@@ -334,8 +345,8 @@ def report(args, cfg):
                     continue
                 figures[name][dataset], _ = posthoc.row_figures(os.path.dirname(result), dataset, true_judge, split, args.refusal,
                                                                 hedge, gap, minicheck)
-    done = {v for v in settings["verifiers"] if all(read_scores(args.out_dir, v, s, d) is not None for s in found for d in posthoc.DATASETS)}
-    left_out = [v for v in settings["verifiers"] if v not in done]
+    done = {v for v in verifier_names(settings["verifiers"]) if all(read_scores(args.out_dir, v, s, d) is not None for s in found for d in posthoc.DATASETS)}
+    left_out = [v for v in verifier_names(settings["verifiers"]) if v not in done]
     for verifier in sorted(done):
         for start in found:
             for dataset in posthoc.DATASETS:
