@@ -90,8 +90,10 @@ def _save(path, text):
 
 # ------------------------------------------------------------------ what verifying leaves
 
-def verify(record, marks=True, background=False):
-    """(the sentences an answer keeps, or None when it becomes a refusal; what happened to the others)."""
+def verify(record, marks=True, background=False, fates=None):
+    """(the sentences an answer keeps, or None when it becomes a refusal; what happened to the others). `fates`,
+    a list, gets what happened to each of the record's sentences in turn ("kept", or a key of the counts); it
+    stays empty when no claim is on an ask-point."""
     counts = collections.Counter()
     claims = record["claims"] if record["behaviour"] != "refuse" else []
     if not any(claim["label"] in ON_TOPIC for claim in claims):
@@ -107,21 +109,26 @@ def verify(record, marks=True, background=False):
         useful = [claim for claim in found if claim["label"] in useful_labels]
         unsupported = any(claim["label"] in UNSUPPORTED for claim in found)
         if not found:
-            counts["unverified"] += 1
+            fate = "unverified"
         elif not useful:
-            counts["deleted_unsupported" if unsupported else "deleted_background"] += 1
+            fate = "deleted_unsupported" if unsupported else "deleted_background"
         elif unsupported and record.get("form") == "list":
-            counts["deleted_unsupported"] += 1
+            fate = "deleted_unsupported"
         elif unsupported:
-            counts["rewritten"] += 1
+            fate = "rewritten"
             for claim in useful:
                 if normalize(claim["text"]) not in seen:
                     seen.add(normalize(claim["text"]))
                     kept.append({"text": claim["text"], "citations": sentence["citations"],
                                  "marked": marks and claim["fact"]["unstable"]})
         else:
+            fate = "kept"
             kept.append({"text": sentence["text"], "citations": sentence["citations"],
                          "marked": marks and any(claim["fact"]["unstable"] for claim in found)})
+        if fate != "kept":
+            counts[fate] += 1
+        if fates is not None:
+            fates.append(fate)
     return kept or None, counts
 
 

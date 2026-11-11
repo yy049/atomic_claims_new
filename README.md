@@ -1117,6 +1117,23 @@ python scripts/evaluation/verifier_sweep.py report    # 不用卡（要 nltk）�
 - **对手：** 每句（QAMPARI 每项）在 5 篇文档上取最高分，低于阈值就删，全删就拒答，不加标记；阈值是 `verifier_sweep.thresholds` 加上 0。
 - **对比：** 同一起点的闸门"只删"变体；在回答完整度不低于它的阈值里取最低的一个，比 MiniCheck 判的无据率，两次训练都可靠地更高才算闸门胜。加标记的主系统并列报。
 
+### 闸门和逐句过滤哪里不一致、逐句过滤对整题做法（计划 11-11，第 2 项的 d、b）
+
+```bash
+python scripts/evaluation/gate_vs_filter.py report                     # 不用卡（要 nltk）：outputs_gate_vs_filter/report.json、report.md、units.jsonl
+python scripts/evaluation/whole_question.py report --ours true@0.50    # 不用卡（要 nltk）：outputs_whole_question_true/report.json、report.md
+```
+
+- **d（只描述，不判）：** 部分证据题上，TRUE 过滤（0.50）读的每个句子（QAMPARI 每项）按文本重叠对到第 16 步记录里的句子，分成两边都留、只闸门留、只 TRUE 留、都删，闸门改写、对不上另列。每格报：
+  - MiniCheck 判的有据比例；
+  - TRUE 最高分那篇在不在所引文档里；
+  - QAMPARI 的项是不是标准答案；
+  - 闸门删它的原因；
+  - 裁决的两种读法下闸门怎么处理（裁决过的全当不支持，或全当支持）。
+
+  `units.jsonl` 每个单位一行。
+- **b：** `--ours <校验器>@<阈值>` 把整题做法比较里"我们"那一行换成第 2 项的逐句过滤，对手另加离线重拟合的 SC；只用 MiniCheck 判、定阈值。加标记的闸门走同样的做法和线，作参照。不加 `--ours` 时同上面"整题做法再补两种"一节。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。

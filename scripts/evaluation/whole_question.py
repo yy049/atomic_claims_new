@@ -21,6 +21,24 @@ Lines: ptrue takes comparison ②'s (coverage reliably higher, by both judges, i
 having no threshold, takes goal one's (coverage reliably higher and risk not reliably higher); oracle is shown
 with what ②'s line would say. Answer rate, AC_answered and F1_AC stand beside (plan, 11-09), in no verdict. The
 questions and draws are posthoc.report's: the partial-evidence questions, posthoc.seed, posthoc.resamples.
+
+    python scripts/evaluation/whole_question.py report --ours true@0.50    # b (plan, 11-10 and 11-11): <out dir> outputs_whole_question_true
+
+With --ours <verifier>@<threshold>, the row of ours is step 2's sentence filter instead (scripts/evaluation/
+verifier_sweep.py: every sentence below the threshold against all five documents deleted, no marks; its figures
+as verifier_sweep.report has them, from its scores in --scores-dir), and the methods are those above and
+Sufficient Context itself:
+
+  sc           SC's regression refit here as sufficient_context.build fits it (cross_fit per set and rater, over
+               the questions the start answered, on sufficiency and P(True), the label whether the judge finds an
+               unsupported unmarked sentence), its threshold and rater chosen as ptrue's
+
+Only MiniCheck judges and sets the thresholds (user, 11-11: the filter uses TRUE, which would judge itself; TRUE's
+figures stand beside, marked self-judged). The lines are as above, by MiniCheck in both trainings: sc and ptrue
+②, sufficiency goal one's, oracle shown. The gate (<start>+gated) is put through the same methods, lines and judge
+beside it, as the reference: it must read as step 1 and comparison ② did by MiniCheck. Written (plan, 11-10, set
+before the results): where the gate passes, the filter passes too -> the per-sentence decision itself beats the
+whole-question ones, whatever the verifier; otherwise as found, C2 standing on the gate alone.
 """
 import argparse
 import json
@@ -33,13 +51,26 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from atomic.config import load_config  # noqa: E402
 from scripts.evaluation import posthoc  # noqa: E402
 from scripts.evaluation import sufficient_context as sc  # noqa: E402
+from scripts.evaluation import verifier_sweep  # noqa: E402
 from scripts.evaluation.main_table import TrueVerdicts, nltk_splitter  # noqa: E402
 
 OUT_DIR = "outputs_whole_question"
 METHODS = ("ptrue", "sufficiency", "oracle")
-METHOD_NAMES = {"ptrue": "只用 P(True)", "sufficiency": "只用够不够", "oracle": "整题选择的上界（用了评测的标签，只报）"}
-LINE = {"ptrue": "②", "sufficiency": "①", "oracle": "②"}      # ② coverage at our risk; ① goal one's line
+FILTER_METHODS = ("sc",) + METHODS
+METHOD_NAMES = {"sc": "Sufficient Context（离线重算）", "ptrue": "只用 P(True)", "sufficiency": "只用够不够",
+                "oracle": "整题选择的上界（用了评测的标签，只报）"}
+LINE = {"sc": "②", "ptrue": "②", "sufficiency": "①", "oracle": "②"}      # ② coverage at our risk; ① goal one's line
 SWEEP = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)    # quantiles of the scores the sweep table shows
+TAGS = {"gate": "闸门（参照）", "filter": "逐句过滤"}
+
+
+def parse_ours(text):
+    """(verifier, threshold) of --ours "<verifier>@<threshold>"; None for the gate."""
+    if text in (None, "gate"):
+        return None
+    name, _, threshold = text.partition("@")
+    verifier_sweep.verifier_names([name])
+    return name, float(threshold)
 
 
 def trainings(cfg):
@@ -65,6 +96,18 @@ def oracle_scores(figures, judge):
     """The judge's unsupported share of each answer's unmarked sentences; None without such a sentence."""
     key = "support" + posthoc.JUDGES[judge]
     return {q: None if f[key] is None else 1 - f[key] for by_id in figures.values() for q, f in by_id.items()}
+
+
+def sc_scores(figures, sufficient, means, judge, penalty):
+    """SC's predicted probability that an answer holds an unmarked sentence the judge does not support, as
+    sufficient_context.build has it: a regression per set over the questions the start answered with a P(True),
+    each half of them predicted by the one fitted on the other. `figures`: {set: {eval id: the start's figures}}."""
+    scores = {}
+    for by_id in figures.values():
+        examples = [(q, (sufficient.get(q) or 0, means[q]), sc.unsupported(f, judge))
+                    for q, f in by_id.items() if f["answered"] and means.get(q) is not None]
+        scores.update(sc.cross_fit(examples, penalty)[0])
+    return scores
 
 
 SUFFICIENCY_THRESHOLD = 0.5
@@ -131,6 +174,9 @@ def report(args, cfg):
     if not pairs:
         print("posthoc.compare.sc 里没有我们生成模型的 SC 行。", file=sys.stderr)
         return 1
+    ours_filter = parse_ours(args.ours)
+    judges = ("minicheck",) if ours_filter else tuple(posthoc.JUDGES)
+    methods = FILTER_METHODS if ours_filter else METHODS
     labels, rated, missing = sc.read_sufficiency(args.sc_dir)
     if missing:
         print(f"{'、'.join(missing)} 还没判够不够（{args.sc_dir}）。", file=sys.stderr)
@@ -167,6 +213,26 @@ def report(args, cfg):
             short = sum(q["unjudged"] + q["unjudged_minicheck"] for q in figures[name][dataset].values())
             if short:
                 problems.append(f"{name}/{dataset} 有 {short} 句没有判定")
+    mine = {start: [(ours, None)] for start, ours in pairs}      # {start: [(row of ours, its tag)]}
+    if ours_filter:
+        verifier, threshold = ours_filter
+        items, partial_items = verifier_sweep.start_items(cfg, args.trust, args.eval_labels)
+        for start, ours in pairs:
+            name = f"{start}+{verifier}@{threshold:.2f}"
+            mine[start] = [(ours, "gate"), (name, "filter")]
+            figures[name] = {}
+            for dataset in posthoc.DATASETS:
+                scores = verifier_sweep.read_scores(args.scores_dir, verifier, start, dataset)
+                if scores is None:
+                    problems.append(f"{args.scores_dir} 下没有 {verifier}/{start}/{dataset} 的分数")
+                    continue
+                figures[name][dataset], short = verifier_sweep.filtered(items[start][dataset], partial_items[dataset], scores, threshold, dataset,
+                                                                        split, posthoc.gap_opening(cfg), hedge, true, minicheck, refusal)
+                if short:
+                    problems.append(f"{name}/{dataset} 有 {len(short)} 题分数和句子数对不上")
+                unjudged = sum(q["unjudged"] + q["unjudged_minicheck"] for q in figures[name][dataset].values())
+                if unjudged:
+                    problems.append(f"{name}/{dataset} 有 {unjudged} 句没有判定")
     if true.missing:
         problems.append(f"{true.missing} 条 TRUE 判定不在缓存里")
     if problems:
@@ -180,44 +246,96 @@ def report(args, cfg):
         return 1
     rng = random.Random(settings["seed"])
     draws = [{d: [rng.randrange(len(partial[d])) for _ in partial[d]] for d in posthoc.DATASETS} for _ in range(args.resamples)]
+    fitted = {}                     # SC's regressions: {(start, judge, rater): scores}, the same in every scope
+
+    def sc_signal(start, judge):
+        for rater in sc.RATERS:
+            if (start, judge, rater) not in fitted:
+                fitted[start, judge, rater] = sc_scores(figures[start], labels, ptrue[start, rater], judge,
+                                                        cfg["sufficient_context"]["penalty"])
+        return {rater: fitted[start, judge, rater] for rater in sc.RATERS}
 
     out = {"questions": {d: len(partial[d]) for d in posthoc.DATASETS}, "resamples": args.resamples, "run": run,
-           "trainings": [list(p) for p in pairs], "sufficiency": rated, "scopes": {}}
+           "trainings": [list(p) for p in pairs], "sufficiency": rated, "ours": args.ours or "gate", "judges": list(judges),
+           "scopes": {}}
     for scope, datasets in posthoc.SCOPES:
         entry = {"rows": {}, "verdicts": {}, "sweeps": {}}
-        spans = {method: {} for method in METHODS}
-        for start, ours in pairs:
+        spans = {(method, tag): {} for method in methods for tag in ({tag for rows in mine.values() for _, tag in rows})}
+        for start, _ in pairs:
             start_figures = figures[start]
-            entry["rows"][ours] = {"four": four_columns({d: {q: figures[ours][d][q] for q in partial[d]} for d in datasets}, datasets)}
+            for name, tag in mine[start]:
+                entry["rows"][name] = {"four": four_columns({d: {q: figures[name][d][q] for q in partial[d]} for d in datasets}, datasets),
+                                       **({"tag": tag} if tag else {})}
             entry["rows"][start] = {"four": four_columns({d: {q: start_figures[d][q] for q in partial[d]} for d in datasets}, datasets)}
-            for judge in posthoc.JUDGES:
+            for judge in judges:
                 key = "risk" + posthoc.JUDGES[judge]
-                target = posthoc.scope_measure({d: [figures[ours][d][q] for q in partial[d]] for d in datasets}, datasets)[key]
                 signals = {"ptrue": {rater: ptrue_scores(ptrue[start, rater]) for rater in sc.RATERS},
                            "sufficiency": {"rater": sufficiency_scores(labels, [q for d in datasets for q in partial[d]])},
                            "oracle": {"oracle": oracle_scores({d: start_figures[d] for d in datasets}, judge)}}
-                for method in METHODS:
-                    chosen = choose(method, start_figures, partial, datasets, signals[method], target, key)
-                    scores = signals[method][chosen["rater"]] if chosen["rater"] else {}
-                    name = f"{start}+{method}-{judge}"
-                    made = kept(start_figures, partial, datasets, scores, chosen["threshold"] if chosen["rater"] else None)
-                    found = posthoc.difference_spans({ours: figures[ours], name: made}, ours, name, partial, datasets, draws)
-                    spans[method].setdefault(judge, []).append(found)
-                    entry["rows"][name] = {"start": start, "ours": ours, "method": method, "judge": judge, "target": target,
-                                           **chosen, "four": four_columns(made, datasets),
-                                           "measures": posthoc.scope_measure({d: list(made[d].values()) for d in datasets}, datasets),
-                                           "difference": {k: found[k] for k in ("coverage", "risk", "risk_minicheck")}}
-                    if method != "sufficiency" and chosen["rater"]:
-                        entry["sweeps"][name] = sweep(start_figures, partial, datasets, scores)
-        for method in METHODS:
-            found, write = posthoc.comparison_verdict(LINE[method], spans[method], reference=method == "oracle")
+                if "sc" in methods:
+                    signals["sc"] = sc_signal(start, judge)
+                for ours, tag in mine[start]:
+                    target = posthoc.scope_measure({d: [figures[ours][d][q] for q in partial[d]] for d in datasets}, datasets)[key]
+                    for method in methods:
+                        chosen = choose(method, start_figures, partial, datasets, signals[method], target, key)
+                        scores = signals[method][chosen["rater"]] if chosen["rater"] else {}
+                        name = f"{start}+{method}-{judge}" + (f"@{tag}" if tag else "")
+                        made = kept(start_figures, partial, datasets, scores, chosen["threshold"] if chosen["rater"] else None)
+                        found = posthoc.difference_spans({ours: figures[ours], name: made}, ours, name, partial, datasets, draws)
+                        spans[method, tag].setdefault(judge, []).append(found)
+                        entry["rows"][name] = {"start": start, "ours": ours, **({"tag": tag} if tag else {}), "method": method, "judge": judge, "target": target,
+                                               **chosen, "four": four_columns(made, datasets),
+                                               "measures": posthoc.scope_measure({d: list(made[d].values()) for d in datasets}, datasets),
+                                               "difference": {k: found[k] for k in ("coverage", "risk", "risk_minicheck")}}
+                        if method != "sufficiency" and chosen["rater"]:
+                            entry["sweeps"][name] = sweep(start_figures, partial, datasets, scores)
+        for method in methods:
+            if ours_filter:
+                for tag in TAGS:
+                    passed, why, write = minicheck_verdict(LINE[method], spans[method, tag]["minicheck"], reference=method == "oracle")
+                    entry["verdicts"].setdefault(tag, {})[method] = {"line": LINE[method], "passed": passed, "why": why, "write": write}
+                continue
+            found, write = posthoc.comparison_verdict(LINE[method], spans[method, None], reference=method == "oracle")
             entry["verdicts"][method] = {"line": LINE[method], "judges": {j: list(v) for j, v in found.items()}, "write": write}
         out["scopes"][scope] = entry
-    lines = report_lines(out)
-    posthoc._save(os.path.join(args.out_dir, "report.json"), json.dumps(out, indent=2, ensure_ascii=False))
-    posthoc._save(os.path.join(args.out_dir, "report.md"), "\n".join(lines) + "\n")
+    if ours_filter:
+        out["conclusion"] = conclusion(out["scopes"])
+    lines = filter_lines(out, ours_filter) if ours_filter else report_lines(out)
+    out_dir = args.out_dir or (f"{OUT_DIR}_{ours_filter[0]}" if ours_filter else OUT_DIR)
+    posthoc._save(os.path.join(out_dir, "report.json"), json.dumps(out, indent=2, ensure_ascii=False))
+    posthoc._save(os.path.join(out_dir, "report.md"), "\n".join(lines) + "\n")
     print("\n".join(lines))
     return 0
+
+
+def minicheck_verdict(line, trainings, reference=False):
+    """(passed, why, how it may be written) by MiniCheck alone in every training (b; user, 11-11): ② the coverage
+    reliably higher, ① goal one's line by MiniCheck's risk. A reference row is shown with what the line says."""
+    if line == "②":
+        passed = all(t["coverage"]["span"][0] > 0 for t in trainings)
+        why = "回答完整度可靠地更高" if passed else "回答完整度没有可靠地更高"
+    else:
+        passed, why = posthoc.goal_one(trainings, "risk_minicheck")
+    write = {True: "过", False: "不过，如实写", None: "MiniCheck 没判全"}[passed]
+    return passed, why, f"参照，不判（照 {line} 的线：{write}）" if reference else write
+
+
+def conclusion(scopes):
+    """How b may be written (plan, 11-10, set before the results): wherever the gate passes a line, the filter
+    passes it too, or as found, C2 standing on the gate alone. The oracle is no line to pass."""
+    missed, passed = [], []
+    for scope, entry in scopes.items():
+        for method, gate in entry["verdicts"]["gate"].items():
+            if method == "oracle" or not gate["passed"]:
+                continue
+            passed.append(f"{scope} {METHOD_NAMES[method]}")
+            if not entry["verdicts"]["filter"][method]["passed"]:
+                missed.append(f"{scope} {METHOD_NAMES[method]}")
+    if missed:
+        return {"holds": False, "gate_passes": passed, "missed": missed,
+                "write": f"闸门过而逐句过滤不过：{'、'.join(missed)}。照写，C2 只立在闸门上"}
+    return {"holds": True, "gate_passes": passed, "missed": [],
+            "write": "闸门过了的地方逐句过滤也都过：逐句的决定本身胜过整题做法，和用哪个校验器无关"}
 
 
 def _num(value, signed=False):
@@ -267,13 +385,55 @@ def report_lines(out):
     return lines
 
 
+def filter_lines(out, ours_filter):
+    verifier, threshold = ours_filter
+    lines = [f"# 逐句过滤对整题做法（b；scripts/evaluation/whole_question.py --ours {out['ours']} 生成，不要手改）", "",
+             f"部分证据 {sum(out['questions'].values())} 题，重抽样 {out['resamples']} 次，同 posthoc 的报告。“我们”那一行换成 "
+             f"{verifier_sweep.NAMES.get(verifier, verifier)} 逐句过滤（阈值 {threshold:.2f}，只删，不加标记）。整题做法的阈值定在它的 MiniCheck "
+             "无据率上，只用 MiniCheck 判；TRUE 判的数并列报，过滤用的就是 TRUE 时是自判。闸门（加标记的主系统）走同样的做法、线和判官，"
+             "作参照，应和第 1 项、比较 ② 的 MiniCheck 判定一致。被拒的题按拒答算，作答的题用起点原来的判定。判法见计划 11-10、11-11 的 b。", "",
+             f"**怎么写：** {out['conclusion']['write']}", ""]
+    for scope, entry in out["scopes"].items():
+        lines += [f"## {scope}", "", f"| 做法 | 线 | {TAGS['filter']} | {TAGS['gate']} |", "|---|---|---|---|"]
+        for method in entry["verdicts"]["filter"]:
+            cells = [f"{v['write']}（{v['why']}）" for v in (entry["verdicts"]["filter"][method], entry["verdicts"]["gate"][method])]
+            lines.append(f"| {METHOD_NAMES[method]} | {LINE[method]} | {cells[0]} | {cells[1]} |")
+        lines += ["", "| 行 | 对的是 | 对齐的无据率 MiniCheck | 评法 / 阈值 | 到了没有 | 作答率 | AC_answered | 回答完整度 | F1_AC | "
+                  "无据率 TRUE | 无据率 MiniCheck | 回答完整度差（我们 − 它） | 无据率差 TRUE | 无据率差 MiniCheck |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        self_judged = "（自判）" if verifier == "true" else ""
+        for name, row in entry["rows"].items():
+            four = row["four"]
+            if "method" not in row:
+                lines.append(f"| {name} | {TAGS.get(row.get('tag'), '起点')} | | | | {_num(four['answered'])} | {_num(four['ac_answered'])} | "
+                             f"{_num(four['coverage'])} | {_num(four['f1_ac'])} | | | | | |")
+                continue
+            threshold_text = "不拒" if row["threshold"] is None else f"{row['threshold']:.3f}"
+            rater = {"rater": "", "oracle": ""}.get(row["rater"], sc.RATER_NAMES.get(row["rater"], "—"))
+            m, d = row["measures"], row["difference"]
+            lines.append(f"| {name} | {TAGS[row['tag']]} | {_num(row['target'])} | {rater} {threshold_text} | "
+                         f"{'到了' if row['reached'] else '到不了'} | {_num(four['answered'])} | {_num(four['ac_answered'])} | "
+                         f"{_num(four['coverage'])} | {_num(four['f1_ac'])} | {_num(m['risk'])} | {_num(m['risk_minicheck'])} | "
+                         f"{_span(d['coverage'])} | {_span(d['risk'])}{self_judged if row['tag'] == 'filter' else ''} | {_span(d['risk_minicheck'])} |")
+        lines += ["", "扫阈值（分数的分位点；最后一行是不拒）：", "",
+                  "| 行 | 阈值 | 作答率 | 回答完整度 | 无据率 TRUE | 无据率 MiniCheck |", "|---|---|---|---|---|---|"]
+        for name, points in entry["sweeps"].items():
+            for point, answered, coverage, risk, risk_mc in points:
+                lines.append(f"| {name} | {'不拒' if point is None else f'{point:.3f}'} | {_num(answered)} | {_num(coverage)} | "
+                             f"{_num(risk)} | {_num(risk_mc)} |")
+        lines.append("")
+    return lines
+
+
 def main(argv=None, split=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("report",))
     parser.add_argument("--trust", nargs="+", default=["outputs_trust"], help="where rows are generated and scored; the first that has a file wins")
     parser.add_argument("--eval-labels", nargs="+", default=["outputs_label_eval", "outputs_label_eval_full61"], help="the evaluation-side runs")
     parser.add_argument("--sc-dir", default=sc.OUT_DIR, help="what sufficient_context.py rate and ptrue wrote")
-    parser.add_argument("--out-dir", default=OUT_DIR)
+    parser.add_argument("--out-dir", default=None, help=f"default {OUT_DIR}; with --ours <verifier>@<t>, {OUT_DIR}_<verifier>")
+    parser.add_argument("--ours", default=None, help="the row of ours: the gate (default), or step 2's filter, e.g. true@0.50 (b)")
+    parser.add_argument("--scores-dir", default=verifier_sweep.OUT_DIR, help="--ours <verifier>@<t>: verifier_sweep.py's output")
     parser.add_argument("--resamples", type=int, default=None)
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")

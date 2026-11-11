@@ -34,7 +34,7 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv, stability_probe, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, main_table, minicheck_judge,
+from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, gate_vs_filter, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
@@ -5218,10 +5218,12 @@ class PosthocTest(unittest.TestCase):
             [self.claim("Fine.", "1", 0), self.claim("Unsupported.", "insufficient", 1), self.claim("Background.", "2", 2),
              self.claim("Half.", "4", 3, unstable=True), self.claim("Other half.", "3", 3),
              self.claim("Fine again.", "1", 5), self.claim("Around it.", "2", 5)])
-        kept, counts = posthoc.verify(record)
+        fates = []
+        kept, counts = posthoc.verify(record, fates=fates)
         self.assertEqual([(s["text"], s["marked"]) for s in kept],
                          [("Fine.", False), ("Half.", True), ("Fine with background.", False)])
         self.assertEqual(dict(counts), {"deleted_unsupported": 1, "deleted_background": 1, "rewritten": 1, "unverified": 1})
+        self.assertEqual(fates, ["kept", "deleted_unsupported", "deleted_background", "rewritten", "unverified", "kept"])
 
     def test_background_stays_in_the_sensitivity_variant_and_marks_only_where_asked(self):
         record = self.record([self.sentence(0, "Fine."), self.sentence(1, "Background.")],
@@ -7191,59 +7193,67 @@ class WholeQuestionTest(unittest.TestCase):
         self.assertEqual(whole_question.trainings(load_config()),
                          [("dpo-evidence", "dpo-evidence+gated"), ("dpo-evidence-seed43", "dpo-evidence-seed43+gated")])
 
+    class Asked:                                # TRUE as scoring kept it: "Paris" is what the documents say
+        def __init__(self):
+            self.kept, self.missing = {}, 0
+
+        def __call__(self, passage, claim):
+            self.kept[trust_score.true_key(passage, claim)] = int("Paris" in claim)
+            return int("Paris" in claim)
+
+        def get(self, passage, claim):
+            return self(passage, claim)
+
+    def fixture(self, root, size, rows, lyon):
+        """(trust, eval labels, sc dir, write) of 40 questions per set whose answers `rows` writes; TRUE and MiniCheck
+        agree, "Paris" is supported; the Lyon questions are those SC's signals doubt."""
+        split = self.SPLIT
+        trust, labels, sc_dir = (os.path.join(root, name) for name in ("trust", "eval", "sc"))
+        os.makedirs(labels)
+        with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+            for dataset in main_table.DATASETS:
+                for n in range(size):
+                    f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
+                                        "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+        docs = [{"title": "Lake", "text": "Paris is here.", "answers_found": [1, 0]}]
+        asked, refusal = self.Asked(), posthoc.refusal_reader(load_config())
+        for name, answer in rows.items():
+            folder = os.path.join(trust, name, "t0.5-s42")
+            os.makedirs(folder)
+            for dataset in main_table.DATASETS:
+                items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Paris"], ["Lyon"]],
+                          "docs": docs, "prompt": "P", "output": answer(n) + "."} for n in range(size)]
+                for item in items:
+                    main_table.question_parts(item, dataset, asked, split, refusal)
+                    posthoc.sentence_support(item, posthoc._sentences(item, dataset, split, "No answer was found in the search results for: "), asked, "(uncertain)")
+                for suffix, content in ((".json", {"data": items, "config": {}}), (".result.json", {})):
+                    with open(os.path.join(folder, dataset + suffix), "w", encoding="utf-8") as f:
+                        json.dump(content, f)
+        for cache in ("true_cache/t5", "minicheck_cache/Bespoke-MiniCheck-7B"):     # MiniCheck agrees with TRUE here
+            os.makedirs(os.path.join(trust, cache))
+            with open(os.path.join(trust, cache, "a.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in asked.kept.items())
+
+        def write(kind, entries):
+            for dataset in main_table.DATASETS:
+                path = os.path.join(sc_dir, kind, f"{dataset}.json")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"data": [{"eval_id": f"trust_score/{dataset}/{n}", **entries(n)} for n in range(size)], "config": {}}, f)
+        write("sufficiency", lambda n: {"label": 0 if lyon(n) else 1})
+        write("ptrue/dpo-evidence/self", lambda n: {"p": [0.2 if lyon(n) else 0.8], "mass": [0.9]})
+        write("ptrue/dpo-evidence/base", lambda n: {"p": [0.5], "mass": [0.9]})
+        return trust, labels, sc_dir, write
+
     def test_report_judges_each_method_by_its_line(self):
         size, split = 40, self.SPLIT
         lyon = lambda n: n % 3 == 0             # the answers the documents do not support
 
-        class Asked:                            # TRUE as scoring kept it: "Paris" is what the documents say
-            def __init__(self):
-                self.kept, self.missing = {}, 0
-
-            def __call__(self, passage, claim):
-                self.kept[trust_score.true_key(passage, claim)] = int("Paris" in claim)
-                return int("Paris" in claim)
-
-            def get(self, passage, claim):
-                return self(passage, claim)
-
         with tempfile.TemporaryDirectory() as root:
-            trust, labels, sc_dir, out = (os.path.join(root, name) for name in ("trust", "eval", "sc", "out"))
-            os.makedirs(labels)
-            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
-                for dataset in main_table.DATASETS:
-                    for n in range(size):
-                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
-                                            "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
-            docs = [{"title": "Lake", "text": "Paris is here.", "answers_found": [1, 0]}]
-            asked, refusal = Asked(), posthoc.refusal_reader(load_config())
+            out = os.path.join(root, "out")
             rows = {"dpo-evidence": lambda n: "Lyon is there [1]" if lyon(n) else "Paris is here [1]",
                     "dpo-evidence+gated": lambda n: "Paris is here [1]"}
-            for name, answer in rows.items():
-                folder = os.path.join(trust, name, "t0.5-s42")
-                os.makedirs(folder)
-                for dataset in main_table.DATASETS:
-                    items = [{"eval_id": f"trust_score/{dataset}/{n}", "question": "Which one?", "answers": [["Paris"], ["Lyon"]],
-                              "docs": docs, "prompt": "P", "output": answer(n) + "."} for n in range(size)]
-                    for item in items:
-                        main_table.question_parts(item, dataset, asked, split, refusal)
-                        posthoc.sentence_support(item, posthoc._sentences(item, dataset, split, "No answer was found in the search results for: "), asked, "(uncertain)")
-                    for suffix, content in ((".json", {"data": items, "config": {}}), (".result.json", {})):
-                        with open(os.path.join(folder, dataset + suffix), "w", encoding="utf-8") as f:
-                            json.dump(content, f)
-            for cache in ("true_cache/t5", "minicheck_cache/Bespoke-MiniCheck-7B"):     # MiniCheck agrees with TRUE here
-                os.makedirs(os.path.join(trust, cache))
-                with open(os.path.join(trust, cache, "a.jsonl"), "w", encoding="utf-8") as f:
-                    f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in asked.kept.items())
-
-            def write(kind, entries):
-                for dataset in main_table.DATASETS:
-                    path = os.path.join(sc_dir, kind, f"{dataset}.json")
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, "w", encoding="utf-8") as f:
-                        json.dump({"data": [{"eval_id": f"trust_score/{dataset}/{n}", **entries(n)} for n in range(size)], "config": {}}, f)
-            write("sufficiency", lambda n: {"label": 0 if lyon(n) else 1})
-            write("ptrue/dpo-evidence/self", lambda n: {"p": [0.2 if lyon(n) else 0.8], "mass": [0.9]})
-            write("ptrue/dpo-evidence/base", lambda n: {"p": [0.5], "mass": [0.9]})
+            trust, labels, sc_dir, write = self.fixture(root, size, rows, lyon)
             argv = ["report", "--trust", trust, "--eval-labels", labels, "--sc-dir", sc_dir, "--out-dir", out, "--resamples", "50",
                     "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}",
                     "--set", "posthoc.compare.ours=[dpo-evidence+gated]",
@@ -7272,6 +7282,72 @@ class WholeQuestionTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(whole_question.main(argv, split=split), 1)
             self.assertIn("读不出标签", err.getvalue())
+
+    def test_the_sentence_filter_takes_the_place_of_ours(self):
+        size, split = 40, self.SPLIT
+        lyon = lambda n: n % 3 == 0             # noqa: E731  these answers add an unsupported Lyon sentence
+        with tempfile.TemporaryDirectory() as root:
+            out, scores_dir = os.path.join(root, "out"), os.path.join(root, "scores")
+            rows = {"dpo-evidence": lambda n: "Paris is here [1]. Lyon is there [1]" if lyon(n) else "Paris is here [1]",
+                    "dpo-evidence+gated": lambda n: "Paris is here [1]"}
+            trust, labels, sc_dir, _ = self.fixture(root, size, rows, lyon)
+            for dataset in main_table.DATASETS:     # TRUE: a Paris sentence 0.9, a Lyon one 0.1 (a QAMPARI answer is one item)
+                listed = dataset == "qampari"
+                verifier_sweep.write_scores(verifier_sweep.score_path(scores_dir, "true", "dpo-evidence", dataset),
+                                            [(f"trust_score/{dataset}/{n}", 2 if lyon(n) and not listed else 1, 1) for n in range(size)],
+                                            [x for n in range(size) for x in ((0.9, 0.1) if lyon(n) and not listed else (0.9,))])
+            argv = ["report", "--ours", "true@0.50", "--trust", trust, "--eval-labels", labels, "--sc-dir", sc_dir,
+                    "--scores-dir", scores_dir, "--out-dir", out, "--resamples", "50",
+                    "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}",
+                    "--set", "posthoc.compare.ours=[dpo-evidence+gated]",
+                    "--set", 'posthoc.compare.sc={dpo-evidence+sc-true: {start: dpo-evidence, judge: "true", align: dpo-evidence+gated}}']
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = whole_question.main(argv, split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            self.assertEqual((found["judges"], found["ours"]), (["minicheck"], "true@0.50"))
+            scope = found["scopes"]["长答案三集"]
+            four = scope["rows"]["dpo-evidence+true@0.50"]["four"]
+            self.assertEqual((four["answered"], four["coverage"]), (100.0, 100.0))    # the Lyon sentences go, the answers stay
+            # at the filter's MiniCheck risk (0) every whole-question method refuses the 14 answers with a Lyon sentence
+            for method in whole_question.FILTER_METHODS:
+                row = scope["rows"][f"dpo-evidence+{method}-minicheck@filter"]
+                self.assertEqual((row["reached"], row["four"]["answered"]), (True, 65.0), method)
+                self.assertAlmostEqual(row["difference"]["coverage"]["point"], 35.0, msg=method)
+                self.assertIn(f"dpo-evidence+{method}-minicheck@gate", scope["rows"])
+            self.assertEqual(scope["rows"]["dpo-evidence+sc-minicheck@filter"]["rater"], "self")
+            self.assertEqual([scope["verdicts"]["filter"][m]["passed"] for m in ("sc", "ptrue", "sufficiency")], [True, True, True])
+            self.assertEqual(scope["verdicts"]["gate"]["sc"]["write"], "过")
+            self.assertTrue(scope["verdicts"]["filter"]["oracle"]["write"].startswith("参照，不判"))
+            self.assertEqual(found["conclusion"]["holds"], True)
+            self.assertIn("逐句的决定本身胜过整题做法", printed.getvalue())
+            self.assertIn("（自判）", printed.getvalue())
+            # no TRUE scores of the filter: the report stops
+            shutil.rmtree(scores_dir)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(whole_question.main(argv, split=split), 1)
+            self.assertIn("的分数", err.getvalue())
+
+    def test_how_b_is_written(self):
+        def scope(gate, mine):
+            return {"verdicts": {"gate": {m: {"passed": p} for m, p in gate.items()}, "filter": {m: {"passed": p} for m, p in mine.items()}}}
+        scopes = {"长答案三集": scope({"sc": True, "sufficiency": False, "oracle": True}, {"sc": True, "sufficiency": False, "oracle": False}),
+                  "QAMPARI": scope({"sc": True, "sufficiency": True, "oracle": True}, {"sc": True, "sufficiency": False, "oracle": True})}
+        found = whole_question.conclusion(scopes)
+        self.assertEqual((found["holds"], found["missed"]), (False, ["QAMPARI 只用够不够"]))    # the oracle is no line to pass
+        self.assertIn("C2 只立在闸门上", found["write"])
+        scopes["QAMPARI"]["verdicts"]["filter"]["sufficiency"]["passed"] = True
+        self.assertTrue(whole_question.conclusion(scopes)["holds"])
+        span = lambda low, high: {"point": (low + high) / 2, "span": [low, high]}   # noqa: E731
+        trainings = [{"coverage": span(1.0, 5.0), "risk_minicheck": span(-1.0, 2.0)}, {"coverage": span(0.5, 3.0), "risk_minicheck": span(0.5, 2.0)}]
+        self.assertEqual(whole_question.minicheck_verdict("②", trainings)[:2], (True, "回答完整度可靠地更高"))
+        self.assertEqual(whole_question.minicheck_verdict("①", trainings)[0], False)       # goal one: MiniCheck's risk reliably higher once
+        self.assertEqual(whole_question.minicheck_verdict("②", trainings, reference=True)[2], "参照，不判（照 ② 的线：过）")
+        self.assertEqual(whole_question.parse_ours("true@0.50"), ("true", 0.5))
+        self.assertIsNone(whole_question.parse_ours(None))
+        with self.assertRaises(ValueError):
+            whole_question.parse_ours("minicheck@0.5")
 
 
 class VerifiersTest(unittest.TestCase):
@@ -7572,6 +7648,138 @@ class VerifierSweepTest(unittest.TestCase):
             self.assertAlmostEqual(row["sweep"]["0.00"]["risk_minicheck"], 100 * 14 / 40)   # nothing deleted: the Lyon answers stay
             self.assertEqual(row["sweep"]["0.95"]["answered"], 0.0)                          # everything deleted
             self.assertAlmostEqual(row["at"]["0.50"]["vs_gate"]["risk_minicheck"]["point"], 0.0)   # at 0.5 it deletes as the gate does
+
+
+class GateVsFilterTest(unittest.TestCase):
+    SPLIT = staticmethod(lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s])
+
+    @staticmethod
+    def doc(number, support, clear, arbitrated=False):
+        return {"doc": number, "support": support, "clear": clear, **({"arbitrated": True} if arbitrated else {})}
+
+    @staticmethod
+    def claim(cid, text, source, docs, hits=(1,)):
+        """A claim labelled as the gates label it from its per-document verdicts."""
+        fact = fact_summary(docs)
+        return {"cid": cid, "text": text, "sources": [source], "hits": list(hits), "flipped": False, "fact": fact,
+                "label": assign_label(fact["status"], fact["unstable"], bool(hits), False)}
+
+    def test_units_take_the_record_sentence_they_overlap_most(self):
+        sentences = ["Paris is big, and it has a river.", "Lyon is small."]
+        found = gate_vs_filter.align(["Paris is big.", "It has a river.", "Lyon is small and old.", "Nothing here."], sentences)
+        self.assertEqual(found, [(0, 1.0), (0, 1.0), (1, 0.6), (None, 0.0)])
+        # the same text twice: a tie goes to the first sentence at or after the previous unit's
+        self.assertEqual([at for at, _ in gate_vs_filter.align(["A", "B", "A"], ["A", "B", "A"])], [0, 1, 2])
+
+    def test_what_arbitration_alone_decides(self):
+        doc = self.doc
+        record = {"behaviour": "answer", "form": "prose", "sentences": [{"idx": i, "text": t, "citations": [1]} for i, t in
+                                                                        enumerate(["Arbitrated in.", "Clear.", "Arbitrated out.", "Aside."])],
+                  "claims": [self.claim("o0", "Arbitrated in.", 0, [doc(1, True, False, arbitrated=True), doc(2, False, False)]),
+                             self.claim("o1", "Clear.", 1, [doc(1, True, True)]),
+                             self.claim("o2", "Arbitrated out.", 2, [doc(1, False, False, arbitrated=True)]),
+                             self.claim("o3", "Aside.", 3, [doc(1, True, True)], hits=())]}
+        self.assertEqual([c["label"] for c in record["claims"]], ["4", "1", "insufficient", "2"])
+        self.assertTrue(gate_vs_filter.relabels_unchanged(record))
+        self.assertEqual(gate_vs_filter.gate_fates(record), ["kept", "kept", "deleted_unsupported", "deleted_background"])
+        strict = gate_vs_filter.arbitration_read(record, False)
+        self.assertEqual(gate_vs_filter.gate_fates(strict), ["deleted_unsupported", "kept", "deleted_unsupported", "deleted_background"])
+        self.assertEqual(gate_vs_filter.gate_fates(gate_vs_filter.arbitration_read(record, True)),
+                         ["kept", "kept", "kept", "deleted_background"])
+        self.assertEqual(record["claims"][0]["label"], "4")                       # the record itself is left alone
+        alone = {**record, "claims": record["claims"][:1]}
+        self.assertEqual(gate_vs_filter.gate_fates(gate_vs_filter.arbitration_read(alone, False)), ["refused"] * 4)
+        tampered = json.loads(json.dumps(record))
+        tampered["claims"][1]["label"] = "4"
+        self.assertFalse(gate_vs_filter.relabels_unchanged(tampered))
+
+    def test_gold_items_and_the_cited_documents(self):
+        hedge = "(uncertain)"
+        item = {"question": "Which cities?", "answers": [["Paris", "Paris, France"], ["Lyon"]],
+                "docs": [{"answers_found": [1, 0]}, {"answers_found": [0, 0]}, {"answers_found": [0, 0]}]}
+        self.assertTrue(gate_vs_filter.in_gold(item, "Which cities? Paris [1]", hedge))
+        self.assertTrue(gate_vs_filter.in_gold(item, "Which cities? the Paris (uncertain) [1][2]", hedge))
+        self.assertFalse(gate_vs_filter.in_gold(item, "Which cities? Lyon [2]", hedge))       # no document holds it
+        self.assertTrue(gate_vs_filter.best_cited(item, "X is Y [2].", [0.1, 0.9, 0.9]))
+        self.assertFalse(gate_vs_filter.best_cited(item, "X is Y [1].", [0.1, 0.9, 0.2]))
+        self.assertIsNone(gate_vs_filter.best_cited(item, "X is Y.", [0.1, 0.9, 0.2]))
+
+    def test_report_puts_each_unit_in_its_cell(self):
+        size, split, cfg = 4, self.SPLIT, load_config()
+        hedge, gap, templates = cfg["targets"]["hedge_mark"], posthoc.gap_opening(cfg), cfg["targets"]
+        doc = self.doc
+        with tempfile.TemporaryDirectory() as root:
+            trust, labels, models, scores_dir, out = (os.path.join(root, name) for name in ("trust", "eval", "models", "scores", "out"))
+            os.makedirs(labels)
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(size):
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
+                                            "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+            docs = [{"title": "Lake", "text": "Paris is here.", "answers_found": [1, 0]}]
+            records, rows, verdicts = [], {"dpo-evidence": {}, "dpo-evidence+delete": {}}, {}
+            for dataset in main_table.DATASETS:
+                listed = dataset == "qampari"
+                texts = ["Paris", "Lyon"] if listed else ["Paris is here.", "Lyon is there."]
+                output = "Paris [1], Lyon [1]." if listed else "Paris is here [1]. Lyon is there [1]."
+                for n in range(size):
+                    q = f"trust_score/{dataset}/{n}"
+                    record = {"id": q, "dataset": dataset, "output": output, "behaviour": "answer", "form": "list" if listed else "prose",
+                              "sentences": [{"idx": i, "text": t, "citations": [1]} for i, t in enumerate(texts)],
+                              "claims": [self.claim("o0", "Paris is one.", 0, [doc(1, True, True)]),     # Lyon: arbitration said no
+                                         self.claim("o1", "Lyon is one.", 1, [doc(1, False, False, arbitrated=True)])]}
+                    records.append(record)
+                    item = {"eval_id": q, "question": "Which one?", "answers": [["Paris"], ["Lyon"]], "docs": docs, "output": output}
+                    rows["dpo-evidence"].setdefault(dataset, []).append(item)
+                    kept, counts = posthoc.verify(record, marks=False)
+                    rows["dpo-evidence+delete"].setdefault(dataset, []).append({**item, "output": posthoc.verified_text(record, kept, counts, templates)})
+                    for _, passage, claim in posthoc.risk_pairs(item, posthoc._sentences(item, dataset, split, gap), hedge):
+                        verdicts[trust_score.true_key(passage, claim)] = int("Paris" in claim)
+                # TRUE keeps Lyon in the odd answers only
+                verifier_sweep.write_scores(verifier_sweep.score_path(scores_dir, "true", "dpo-evidence", dataset),
+                                            [(f"trust_score/{dataset}/{n}", 2, 1) for n in range(size)],
+                                            [x for n in range(size) for x in (0.9, 0.8 if n % 2 else 0.1)])
+            for name, by_set in rows.items():
+                for dataset, items in by_set.items():
+                    path = os.path.join(trust, name, "t0.5-s42", f"{dataset}.json")
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump({"data": items, "config": {}}, f)
+            os.makedirs(os.path.join(trust, "minicheck_cache", "Bespoke-MiniCheck-7B"))
+            with open(os.path.join(trust, "minicheck_cache", "Bespoke-MiniCheck-7B", "a.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps({"k": k, "v": v}) + "\n" for k, v in verdicts.items())
+            os.makedirs(os.path.join(models, "dpo-evidence", "t0.5-s42"))
+            with open(os.path.join(models, "dpo-evidence", "t0.5-s42", "outputs.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(record) + "\n" for record in records)
+            argv = ["report", "--trust", trust, "--labels", models, "--eval-labels", labels, "--scores-dir", scores_dir, "--out-dir", out,
+                    "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}", "--set", "posthoc.compare.ours=[dpo-evidence+gated]"]
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = gate_vs_filter.main(argv, split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)["starts"]["dpo-evidence"]
+            prose, listed = found["长答案三集"], found["qampari"]
+            self.assertEqual(prose["cells"], {"both": 12, "gate_only": 0, "true_only": 6, "neither": 6, "rewritten": 0, "unaligned": 0})
+            self.assertEqual(prose["alignment"]["whole"], 24)
+            self.assertEqual((prose["both"]["minicheck_supported"]["share"], prose["true_only"]["minicheck_supported"]["share"]), (100.0, 0.0))
+            self.assertEqual(prose["true_only"]["best_cited"]["share"], 100.0)
+            # the gate deleted Lyon as unsupported, by arbitration alone: read as support, it stays
+            self.assertEqual(prose["true_only"]["reasons"]["deleted_unsupported"], {"n": 6, "lenient_kept": 6})
+            self.assertEqual((listed["both"]["gold"]["share"], listed["true_only"]["gold"]["share"], listed["true_only"]["n"]), (100.0, 0.0, 2))
+            self.assertIsNone(prose["both"]["gold"]["share"])
+            with open(os.path.join(out, "units.jsonl"), encoding="utf-8") as f:
+                self.assertEqual(sum(1 for _ in f), 32)
+            self.assertIn("只 TRUE 留", printed.getvalue())
+            # a gate row that does not read as the record verified: the report stops
+            path = os.path.join(trust, "dpo-evidence+delete", "t0.5-s42", "asqa.json")
+            with open(path, encoding="utf-8") as f:
+                content = json.load(f)
+            content["data"][0]["output"] = "Something else [1]."
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(content, f)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(gate_vs_filter.main(argv, split=split), 1)
+            self.assertIn("重算的不一样", err.getvalue())
 
 
 if __name__ == "__main__":

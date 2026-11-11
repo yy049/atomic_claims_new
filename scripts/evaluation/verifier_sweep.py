@@ -308,6 +308,22 @@ def opponent_figures(item, plain, dataset, sentences, keep, true_judge, minichec
             "unjudged_minicheck": other["unjudged"]}
 
 
+def filtered(items, ids, scores, threshold, dataset, split, gap, hedge, true_judge, minicheck, refusal):
+    """({eval id: figures}, [ids whose scores and sentences differ in number]) of one set of a start once the
+    verifier at `threshold` has deleted its sentences. `items`: {eval id: (item as generated, item as scored)};
+    `scores`: read_scores of the verifier, start and set."""
+    out, short = {}, []
+    for q in ids:
+        item, plain = items[q]
+        sentences = [s for s, _ in units(item, dataset, split, gap, hedge)] if not refusal(plain["output"]) else []
+        if len(scores.get(q, [])) != len(sentences):
+            short.append(q)
+            continue
+        out[q] = opponent_figures(item, plain, dataset, sentences, keeps(scores[q], threshold) if sentences else [],
+                                  true_judge, minicheck, refusal, hedge)
+    return out, short
+
+
 def match(points, gate):
     """The threshold whose coverage is the lowest of those at least the gate's (ties: the higher threshold), or
     None when none reaches it. `points`: {threshold: scope measures}."""
@@ -353,15 +369,9 @@ def report(args, cfg):
                 scores = read_scores(args.out_dir, verifier, start, dataset)
                 for threshold in thresholds(cfg):
                     name = f"{start}+{verifier}@{threshold:.2f}"
-                    by_id = figures.setdefault(name, {}).setdefault(dataset, {})
-                    for q in partial[dataset]:
-                        item, plain = found[start][dataset][q]
-                        sentences = [s for s, _ in units(item, dataset, split, gap, hedge)] if not args.refusal(plain["output"]) else []
-                        if len(scores.get(q, [])) != len(sentences):
-                            problems.append(f"{verifier}/{start}/{dataset}/{q}：分数和句子数对不上")
-                            continue
-                        by_id[q] = opponent_figures(item, plain, dataset, sentences, keeps(scores[q], threshold) if sentences else [],
-                                                    true_judge, minicheck, args.refusal, hedge)
+                    figures.setdefault(name, {})[dataset], short = filtered(found[start][dataset], partial[dataset], scores, threshold, dataset,
+                                                                            split, gap, hedge, true_judge, minicheck, args.refusal)
+                    problems += [f"{verifier}/{start}/{dataset}/{q}：分数和句子数对不上" for q in short]
     short = sum(f["unjudged"] + f["unjudged_minicheck"] for rows in figures.values() for by_id in rows.values() for f in by_id.values())
     if true_judge.missing:
         problems.append(f"{true_judge.missing} 条 TRUE 判定不在缓存里（先跑 true）")
