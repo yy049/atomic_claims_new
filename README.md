@@ -1134,6 +1134,18 @@ python scripts/evaluation/whole_question.py report --ours true@0.50    # 不用�
   `units.jsonl` 每个单位一行。
 - **b：** `--ours <校验器>@<阈值>` 把整题做法比较里"我们"那一行换成第 2 项的逐句过滤，对手另加离线重拟合的 SC；只用 MiniCheck 判、定阈值。加标记的闸门走同样的做法和线，作参照。不加 `--ours` 时同上面"整题做法再补两种"一节。
 
+### 不要 Qwen 裁决的事实关（计划 11-11，第 2 项的 c）
+
+```bash
+python scripts/evaluation/posthoc.py build                       # 不用卡：<起点>+strict、<起点>+strict-gated（posthoc.rows 里的两次 DPO 训练）
+python scripts/evaluation/trust_score.py score <这 4 行>          # 卡：TRUE
+python scripts/evaluation/minicheck_judge.py judge <这 4 行>      # 卡：句子换成陈述以后有新文本
+python scripts/evaluation/strict_gate.py report                  # 不用卡（要 nltk）：outputs_strict_gate/report.json、report.md
+```
+
+- **strict：** 两个 NLI 不一致、由 Qwen 裁决的逐篇判定一律算不支持，从第 16 步记录里存的判定重新定类（`posthoc.arbitration_read`），其余同闸门；`strict-gated` 加标记。不改判定重新定类和记录不一致时不建。
+- **判：** strict 对闸门（都只删），MiniCheck 无据率差的区间上界 < 0、两次训练都过，才写"裁决放进了无据的内容"。`strict-gated` 对加标记的闸门、strict 对 TRUE 逐句过滤（0.50，和按 strict 的回答完整度重新选的阈值）只报。strict 只作变体，主系统不换。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。

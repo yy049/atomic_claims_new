@@ -146,8 +146,8 @@ gap_pilot:                        # 缺口的小试点（scripts/evaluation/gap_
 posthoc:                          # 完整系统（scripts/evaluation/posthoc.py；计划 11-02）：生成之后删句、加标记、整题拒答
   run: t0.5-s42                   # 第 16 步只标了这个生成 seed
   rows:                           # 第 15 步的行 -> 要做的变体，写到 <行>+<变体>/
-    dpo-evidence: [delete, gated, gated-bg, light]
-    dpo-evidence-seed43: [delete, gated, gated-bg, light]
+    dpo-evidence: [delete, gated, gated-bg, light, strict, strict-gated]   # strict：不要 Qwen 裁决的事实关（11-10 c，只作变体）
+    dpo-evidence-seed43: [delete, gated, gated-bg, light, strict, strict-gated]
     evidence: [gated]
     evidence-seed43: [gated]
     align: [gated]

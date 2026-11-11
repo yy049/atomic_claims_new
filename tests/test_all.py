@@ -35,7 +35,7 @@ from scripts.annotation import export_annotation, export_csv, stability_probe, s
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, gate_vs_filter, main_table, minicheck_judge,
-                                 pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim,
+                                 pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
 from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
@@ -7650,6 +7650,77 @@ class VerifierSweepTest(unittest.TestCase):
             self.assertAlmostEqual(row["at"]["0.50"]["vs_gate"]["risk_minicheck"]["point"], 0.0)   # at 0.5 it deletes as the gate does
 
 
+class StrictGateTest(unittest.TestCase):
+    SPLIT = staticmethod(WholeQuestionTest.SPLIT)
+    Asked = WholeQuestionTest.Asked
+
+    def test_the_strict_variant_is_built_from_the_stored_verdicts(self):
+        doc = GateVsFilterTest.doc
+        claim = GateVsFilterTest.claim
+        cfg = load_config()
+        record = {"id": "q", "output": "Paris is here [1]. Lyon is there [1].", "behaviour": "answer", "form": "prose",
+                  "sentences": [{"idx": i, "text": t, "citations": [1], "marked": False} for i, t in enumerate(["Paris is here.", "Lyon is there."])],
+                  "claims": [claim("o0", "Paris is here.", 0, [doc(1, True, True)]),
+                             claim("o1", "Lyon is there.", 1, [doc(1, True, False, arbitrated=True)])]}
+        self.assertEqual(cfg["posthoc"]["rows"]["dpo-evidence"][-2:], ["strict", "strict-gated"])
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "asqa.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"data": [{"eval_id": "q", "output": record["output"]}], "config": {}}, f)
+            made = {v: posthoc.build_file(path, "asqa", v, cfg, {"q": record}, {}) for v in ("delete", "gated", "strict", "strict-gated")}
+            self.assertEqual(made["delete"][0]["data"][0]["output"], "Paris is here [1]. Lyon is there [1].")
+            self.assertEqual(made["gated"][0]["data"][0]["output"], "Paris is here [1]. Lyon is there (uncertain) [1].")
+            self.assertEqual(made["strict"][0]["data"][0]["output"], "Paris is here [1].")      # arbitration no longer supports Lyon
+            self.assertEqual((made["strict"][1]["deleted_unsupported"], made["strict"][1]["arbitrated_support"]), (1, 1))
+            self.assertEqual(made["strict-gated"][0]["data"][0]["output"], "Paris is here [1].")
+            self.assertEqual(record["claims"][1]["label"], "4")                       # the record itself is left alone
+            record["claims"][0]["label"] = "4"                                       # a label the stored verdicts do not give
+            with self.assertRaises(ValueError):
+                posthoc.build_file(path, "asqa", "strict", cfg, {"q": record}, {})
+
+    def test_report_judges_strict_against_the_gate(self):
+        size, split = 40, self.SPLIT
+        lyon = lambda n: n % 3 == 0             # noqa: E731  arbitration let an unsupported Lyon sentence in
+        both = lambda n: "Paris is here [1]. Lyon is there [1]" if lyon(n) else "Paris is here [1]"   # noqa: E731
+        with tempfile.TemporaryDirectory() as root:
+            out, scores_dir = os.path.join(root, "out"), os.path.join(root, "scores")
+            rows = {"dpo-evidence": both, "dpo-evidence+delete": both,
+                    "dpo-evidence+gated": lambda n: "Paris is here [1]. Lyon is there (uncertain) [1]" if lyon(n) else "Paris is here [1]",
+                    "dpo-evidence+strict": lambda n: "Paris is here [1]", "dpo-evidence+strict-gated": lambda n: "Paris is here [1]"}
+            trust, labels, _, _ = WholeQuestionTest.fixture(self, root, size, rows, lyon)
+            with open(os.path.join(trust, "dpo-evidence+strict", "t0.5-s42", "posthoc.json"), "w", encoding="utf-8") as f:
+                json.dump({"answered_before": 160, "answered_after": 160, "deleted_unsupported": 14, "arbitrated_support": 14}, f)
+            for dataset in main_table.DATASETS:     # TRUE: a Paris sentence 0.9, a Lyon one 0.1 (a QAMPARI answer is one item)
+                listed = dataset == "qampari"
+                verifier_sweep.write_scores(verifier_sweep.score_path(scores_dir, "true", "dpo-evidence", dataset),
+                                            [(f"trust_score/{dataset}/{n}", 2 if lyon(n) and not listed else 1, 1) for n in range(size)],
+                                            [x for n in range(size) for x in ((0.9, 0.1) if lyon(n) and not listed else (0.9,))])
+            argv = ["report", "--trust", trust, "--eval-labels", labels, "--scores-dir", scores_dir, "--out-dir", out, "--resamples", "50",
+                    "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}", "--set", "posthoc.compare.ours=[dpo-evidence+gated]"]
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = strict_gate.main(argv, split=split)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            prose = found["scopes"]["长答案三集"]
+            # the gate keeps the 14 Lyon sentences: half of those answers unsupported, 17.5 points; strict deletes them
+            self.assertEqual((prose["passed"], prose["why"]), (True, "Qwen 裁决放进了无据的内容"))
+            t = prose["trainings"][0]
+            self.assertAlmostEqual(t["strict_vs_gate"]["risk_minicheck"]["point"], -17.5)
+            self.assertAlmostEqual(t["strict_vs_gate"]["coverage"]["point"], 0.0)
+            # the filter deletes the Lyon sentences as strict does; every threshold up to 0.90 keeps Paris, ties take the highest
+            self.assertEqual(t["matched"], {"threshold": 0.9, "reached": True})
+            self.assertAlmostEqual(t["shown"]["strict_vs_filter_at"]["risk_minicheck"]["point"], 0.0)
+            self.assertAlmostEqual(t["measures"]["gated"]["marked"], 100 * 14 / 54)           # 14 marked of 54 sentences, pooled
+            self.assertEqual(t["measures"]["strict"]["marked"], 0.0)
+            self.assertEqual(found["scopes"]["QAMPARI"]["passed"], False)       # an item there is "question + answer": no Lyon alone
+            self.assertIn("| dpo-evidence+strict | 160 → 160 |", printed.getvalue())
+            self.assertIn("Qwen 裁决放进了无据的内容", printed.getvalue())
+            shutil.rmtree(os.path.join(trust, "dpo-evidence+strict"))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(strict_gate.main(argv, split=split), 1)
+            self.assertIn("还没打分", err.getvalue())
+
 class GateVsFilterTest(unittest.TestCase):
     SPLIT = staticmethod(lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s])
 
@@ -7680,18 +7751,18 @@ class GateVsFilterTest(unittest.TestCase):
                              self.claim("o2", "Arbitrated out.", 2, [doc(1, False, False, arbitrated=True)]),
                              self.claim("o3", "Aside.", 3, [doc(1, True, True)], hits=())]}
         self.assertEqual([c["label"] for c in record["claims"]], ["4", "1", "insufficient", "2"])
-        self.assertTrue(gate_vs_filter.relabels_unchanged(record))
+        self.assertTrue(posthoc.relabels_unchanged(record))
         self.assertEqual(gate_vs_filter.gate_fates(record), ["kept", "kept", "deleted_unsupported", "deleted_background"])
-        strict = gate_vs_filter.arbitration_read(record, False)
+        strict = posthoc.arbitration_read(record, False)
         self.assertEqual(gate_vs_filter.gate_fates(strict), ["deleted_unsupported", "kept", "deleted_unsupported", "deleted_background"])
-        self.assertEqual(gate_vs_filter.gate_fates(gate_vs_filter.arbitration_read(record, True)),
+        self.assertEqual(gate_vs_filter.gate_fates(posthoc.arbitration_read(record, True)),
                          ["kept", "kept", "kept", "deleted_background"])
         self.assertEqual(record["claims"][0]["label"], "4")                       # the record itself is left alone
         alone = {**record, "claims": record["claims"][:1]}
-        self.assertEqual(gate_vs_filter.gate_fates(gate_vs_filter.arbitration_read(alone, False)), ["refused"] * 4)
+        self.assertEqual(gate_vs_filter.gate_fates(posthoc.arbitration_read(alone, False)), ["refused"] * 4)
         tampered = json.loads(json.dumps(record))
         tampered["claims"][1]["label"] = "4"
-        self.assertFalse(gate_vs_filter.relabels_unchanged(tampered))
+        self.assertFalse(posthoc.relabels_unchanged(tampered))
 
     def test_gold_items_and_the_cited_documents(self):
         hedge = "(uncertain)"

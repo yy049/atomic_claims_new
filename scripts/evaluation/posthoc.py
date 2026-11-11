@@ -22,6 +22,10 @@ sentences go. The model's own marks go too: a mark is what verifying puts on a c
   gated-bg  as gated, but supported claims on no ask-point stay (sensitivity: the answer gate finds 80% of them)
   light     needs no Qwen: sentences as a reader splits them, DeBERTa alone, no check of being on topic. A sentence
             stays at posthoc.light.support_line, marked below posthoc.light.clear_line (the method's band)
+  strict    as delete, but the fact gate without Qwen's arbitration (plan, 11-10 c): a per-document verdict Qwen
+            arbitrated (the two NLI models disagreed) reads as no support, and the claims are relabelled from the
+            verdicts stored (arbitration_read). A variant only; the main system stays
+  strict-gated  as gated, the fact gate read so (shown, not judged)
 
 `report` judges every system of posthoc.systems against posthoc.baseline on the partial-evidence questions (both
 Trust-Score's marks and our gates find part of the gold answer), the three prose sets together and QAMPARI apart:
@@ -51,6 +55,7 @@ so goal one's questions do not change.
 import argparse
 import asyncio
 import collections
+import copy
 import json
 import os
 import random
@@ -60,6 +65,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
+from atomic import gates  # noqa: E402
 from atomic.checks import normalize  # noqa: E402
 from atomic.config import load_config  # noqa: E402
 from atomic.evidence import reads_as_refusal  # noqa: E402
@@ -75,7 +81,9 @@ from scripts.evaluation.trust_score import _json, figures as result_figures, str
 
 ON_TOPIC = ("1", "4")
 VARIANTS = {"delete": {"marks": False, "background": False}, "gated": {"marks": True, "background": False},
-            "gated-bg": {"marks": True, "background": True}, "light": {}}
+            "gated-bg": {"marks": True, "background": True}, "light": {},
+            "strict": {"marks": False, "background": False, "strict": True},
+            "strict-gated": {"marks": True, "background": False, "strict": True}}
 MEASURES = ("coverage", "risk", "risk_all", "risk_minicheck", "risk_all_minicheck")
 JUDGES = {"true": "", "minicheck": "_minicheck"}  # judge of the risk -> suffix of its figures
 JUDGE_NAMES = {"true": "TRUE", "minicheck": "MiniCheck"}
@@ -130,6 +138,25 @@ def verify(record, marks=True, background=False, fates=None):
         if fates is not None:
             fates.append(fate)
     return kept or None, counts
+
+
+def arbitration_read(record, support):
+    """A copy of a step-16 record with every per-document verdict Qwen arbitrated read as `support` (not clear),
+    its claims relabelled (gates.relabel_claims): False is the strict fact gate (plan, 11-10 c), True the lenient
+    reading of plan 11-11 d. A verdict changed so is no contradiction: none was asked about."""
+    out = copy.deepcopy(record)
+    for claim in out["claims"]:
+        for verdict in claim["fact"]["docs"]:
+            if verdict.get("arbitrated"):
+                verdict["support"], verdict["clear"] = support, False
+    gates.relabel_claims(out["claims"])
+    return out
+
+
+def relabels_unchanged(record):
+    """Whether relabelling a record's claims from the verdicts it stores gives back its labels and marks."""
+    again = gates.relabel_claims(copy.deepcopy(record["claims"]))
+    return all(a["label"] == b["label"] and a["fact"]["unstable"] == b["fact"]["unstable"] for a, b in zip(record["claims"], again))
 
 
 def render(sentences, form, hedge):
@@ -290,6 +317,12 @@ def build_file(path, dataset, variant, cfg, records, light_entries):
                 continue
             if record["output"] != item["output"]:
                 raise ValueError(f"{item['eval_id']}：第 16 步标的回答和生成文件里的不一样（{path}）")
+            if options.get("strict"):
+                if not relabels_unchanged(record):
+                    raise ValueError(f"{item['eval_id']}：不改判定重新定类，标签和记录里的不一样，不能做 {variant}")
+                counts["arbitrated_support"] += sum(v.get("arbitrated", False) and v["support"]
+                                                    for claim in record["claims"] for v in claim["fact"]["docs"])
+                record = arbitration_read(record, False)
             kept, happened = verify(record, options["marks"], options["background"])
             text = verified_text(record, kept, happened, templates)
             answered, sentences = record["behaviour"] != "refuse", len(record["sentences"])

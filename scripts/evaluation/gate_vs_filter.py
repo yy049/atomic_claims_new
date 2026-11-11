@@ -23,15 +23,14 @@ Of the units in each cell:
   - on QAMPARI, whether the item is a gold answer as em5 counts precision.
 Of the units only TRUE keeps, why the gate deleted them (posthoc.verify: unsupported, off topic, no claim, the
 whole answer refused), and whether arbitration alone deleted them: relabelled with every arbitrated per-document
-verdict read as support (lenient), the gate keeps the sentence as written. Of the units only the gate keeps,
-whether arbitration alone kept them: relabelled with every arbitrated verdict read as no support (c's strict gate;
-user, 11-11), the gate no longer keeps it as written. Both readings change only the stored verdicts and call
-gates.relabel_claims; relabelling a record without a change must give back the labels it stores, and the gate rows
-already built (<start>+delete) must read as posthoc.verified_text has them, or the report stops.
+verdict read as support (lenient; user, 11-11), the gate keeps the sentence as written. Of the units only the
+gate keeps, whether arbitration alone kept them: relabelled with every arbitrated verdict read as no support (c's
+strict gate; user, 11-11), the gate no longer keeps it as written. Both readings are posthoc.arbitration_read: they
+change only the stored verdicts. Relabelling a record without a change must give back the labels it stores, and the
+gate rows already built (<start>+delete) must read as posthoc.verified_text has them, or the report stops.
 """
 import argparse
 import collections
-import copy
 import difflib
 import json
 import os
@@ -40,7 +39,6 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
-from atomic import gates  # noqa: E402
 from atomic.config import load_config  # noqa: E402
 from atomic.evidence import normalize_answer  # noqa: E402
 from atomic.label import read_records  # noqa: E402
@@ -67,24 +65,6 @@ def gate_fates(record):
     fates = []
     kept, _ = posthoc.verify(record, marks=False, fates=fates)
     return ["refused"] * len(record["sentences"]) if kept is None else fates
-
-
-def arbitration_read(record, support):
-    """A copy of a step-16 record with every arbitrated per-document verdict read as `support` (not clear), its
-    claims relabelled: False is c's strict gate, True the lenient reading. A changed verdict is no contradiction."""
-    out = copy.deepcopy(record)
-    for claim in out["claims"]:
-        for verdict in claim["fact"]["docs"]:
-            if verdict.get("arbitrated"):
-                verdict["support"], verdict["clear"] = support, False
-    gates.relabel_claims(out["claims"])
-    return out
-
-
-def relabels_unchanged(record):
-    """Whether relabelling a record's claims from the verdicts it stores gives back its labels and marks."""
-    again = gates.relabel_claims(copy.deepcopy(record["claims"]))
-    return all(a["label"] == b["label"] and a["fact"]["unstable"] == b["fact"]["unstable"] for a, b in zip(record["claims"], again))
 
 
 # ------------------------------------------------------------------ the alignment
@@ -153,8 +133,8 @@ def answer_units(item, dataset, record, scores, threshold, split, gap, hedge, mi
     pairs = verifier_sweep.units(item, dataset, split, gap, hedge)
     if len(scores) != len(pairs):
         raise ValueError(f"{item['eval_id']}：TRUE 的分数 {len(scores)} 句，NLTK 分出 {len(pairs)} 句")
-    fates, strict = gate_fates(record), gate_fates(arbitration_read(record, False))
-    lenient = gate_fates(arbitration_read(record, True))
+    fates, strict = gate_fates(record), gate_fates(posthoc.arbitration_read(record, False))
+    lenient = gate_fates(posthoc.arbitration_read(record, True))
     where = align([unit_text(claim, item, dataset) for _, claim in pairs], [s["text"] for s in record["sentences"]])
     out = []
     for position, ((sentence, claim), row, kept, (at, share)) in enumerate(zip(pairs, scores, verifier_sweep.keeps(scores, threshold), where)):
@@ -249,7 +229,7 @@ def report(args, cfg):
                     problems.append(f"{start}/{q}：第 16 步没有这题的记录，或标的回答和生成文件里的不一样")
                     continue
                 check["records"] += 1
-                if not relabels_unchanged(record):
+                if not posthoc.relabels_unchanged(record):
                     problems.append(f"{start}/{q}：不改判定重新定类，标签和记录里的不一样")
                     continue
                 kept, counts = posthoc.verify(record, marks=False)
