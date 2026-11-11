@@ -34,7 +34,7 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv, stability_probe, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, gate_vs_filter, main_table, minicheck_judge,
+from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, gate_cost, gate_vs_filter, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
@@ -7649,6 +7649,125 @@ class VerifierSweepTest(unittest.TestCase):
             self.assertEqual(row["sweep"]["0.95"]["answered"], 0.0)                          # everything deleted
             self.assertAlmostEqual(row["at"]["0.50"]["vs_gate"]["risk_minicheck"]["point"], 0.0)   # at 0.5 it deletes as the gate does
 
+
+class GateCostTest(unittest.TestCase):
+    SPLIT = staticmethod(WholeQuestionTest.SPLIT)
+
+    def test_counting_pieces(self):
+        self.assertEqual(gate_cost.delta({"a": 5, "b": 2, "nli_replicas.x": 2, "c": "s"}, {"a": 3, "b": 2}), {"a": 2})
+        cfg = load_config()
+        self.assertTrue(gate_cost.nothing_to_verify(cfg["targets"]["refusal"], cfg))
+        self.assertTrue(gate_cost.nothing_to_verify("No answer was found in the search results for: Where?", cfg))
+        self.assertFalse(gate_cost.nothing_to_verify("Paris is the capital [1].", cfg))
+        params = {"qwen": {"through": 1e9}, "t5_true": {"through": 2e9}, "deberta": None}
+        self.assertAlmostEqual(gate_cost.compute({"qwen": 1000, "t5_true": 500, "deberta": 0}, params), (2e12 + 2e12) / 1e12)
+        self.assertIsNone(gate_cost.compute({"deberta": 10}, params))          # a model whose size is unknown
+        self.assertEqual(set(gate_cost.models(cfg)), {"qwen", "deberta", "t5_true", "generator"})
+
+    def test_the_nli_models_count_the_tokens_they_read(self):
+        from atomic.nli import _Batcher
+
+        class Counting:
+            name, batch_size = "counting", 8
+
+            def __init__(self):
+                self.tokens = 0
+
+            def predict(self, pairs):
+                self.tokens += sum(len(p.split()) + len(h.split()) for p, h in pairs)
+                return [{"entail": True, "score": 1.0, "contradiction": None} for _ in pairs]
+
+        async def go():
+            stats = {}
+            service = NLIService({"backend": "none"}, stats)
+            service._batchers = [_Batcher(Counting(), 0.001, stats)]
+            service.names = ["counting"]
+            await asyncio.gather(service.score("a b c", "d"), service.score("e f", "g h"))
+            await service.score("a b c", "d")                       # kept: not computed again
+            first = dict(stats)
+            service.clear_cache()
+            await service.score("a b c", "d")                       # forgotten: computed again
+            service.close()
+            return first, stats
+        first, stats = asyncio.run(go())
+        self.assertEqual((first["nli_pairs"], first["nli_batch_pairs.counting"], first["nli_tokens.counting"]), (3, 2, 8))
+        self.assertEqual((stats["nli_batch_pairs.counting"], stats["nli_tokens.counting"]), (3, 12))
+
+    def test_gate_count_and_report(self):
+        cfg, size = load_config(), 2
+        docs = [{"idx": 1, "title": "France", "text": "Paris is the capital of France."},
+                {"idx": 2, "title": "Lyon", "text": "Lyon is a large city in France."}]
+        with tempfile.TemporaryDirectory() as root:
+            trust, labels, models, out = (os.path.join(root, name) for name in ("trust", "eval", "models", "out"))
+            os.makedirs(labels)
+            stored = []
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    listed = dataset == "qampari"
+                    items = []
+                    for n in range(size):
+                        q = f"trust_score/{dataset}/{n}"
+                        f.write(json.dumps({"id": q, "dataset": dataset, "question": "Which cities are in France?",
+                                            "trust_score": {"found": [1, 0]}, "claims": [{"label": "1"}, {"label": "3"}],
+                                            "ask_points": ["Which cities are in France?"], "variants": [],
+                                            "coverage": {"points": ["answered"], "behaviour": "answer"}, "docs": docs}) + "\n")
+                        output = (cfg["targets"]["refusal"] if n == 0 else
+                                  "Paris [1], Lyon [2]." if listed else "Paris is the capital of France [1]. Lyon is a large city [2].")
+                        items.append({"eval_id": q, "question": "Which cities are in France?", "answers": [["Paris"], ["Lyon"]],
+                                      "docs": [{**d, "answers_found": [1, 0]} for d in docs], "output": output,
+                                      "prompt_tokens": 1000, "output_tokens": 20})
+                        stored.append({"id": q, "behaviour": "refuse" if n == 0 else "answer", "output": output, "form": "prose",
+                                       "sentences": [], "claims": []})
+                    folder = os.path.join(trust, "dpo-evidence", "t0.5-s42")
+                    os.makedirs(folder, exist_ok=True)
+                    with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as g:
+                        json.dump({"data": items, "config": {}}, g)
+            os.makedirs(os.path.join(models, "dpo-evidence", "t0.5-s42"))
+            with open(os.path.join(models, "dpo-evidence", "t0.5-s42", "outputs.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in stored)
+            common = ["--trust", trust, "--eval-labels", labels, "--out-dir", out]
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = gate_cost.main(["gate", "--mock", "--labels", models] + common)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "gate.json"), encoding="utf-8") as f:
+                passes = json.load(f)["passes"]
+            for dataset in main_table.DATASETS:
+                first, again = passes["inference"][dataset], passes["as-run"][dataset]
+                self.assertEqual((first["questions"], first["answered"], first["refused_by_step16_too"]), (2, 1, 1))
+                c1, c2 = first["counts"], again["counts"]
+                self.assertEqual(c1["llm_calls.ask_points"], 1)                         # the question's ask-points, once
+                self.assertNotIn("llm_calls.paraphrase", c1)
+                self.assertEqual(c2["llm_calls.paraphrase"], 1)                         # as run: the reworded questions too
+                self.assertEqual(c2["llm_calls.answer_gate"], 3 * c1["llm_calls.answer_gate"])
+                self.assertEqual(c1["nli_batch_pairs.mock"], c2["nli_batch_pairs.mock"])   # fresh caches in each pass
+                self.assertTrue(c1["llm_prompt_tokens.answer_gate"] > 0)
+            words = lambda texts: [len(t.split()) for t in texts]                    # noqa: E731
+            sizes = lambda path, kind: {"total": 3e9, "embedding": 1e9, "through": 2e9}   # noqa: E731
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                code = gate_cost.main(["count"] + common, split=self.SPLIT, tools={"tokenizer": words, "parameters": sizes})
+            self.assertEqual(code, 0, err.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = gate_cost.main(["report"] + common)
+            self.assertEqual(code, 0, err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            prose, listed = found["scopes"]["长答案三集"], found["scopes"]["QAMPARI"]
+            self.assertEqual((prose["filter"]["answers"], prose["filter"]["units"], prose["filter"]["pairs"]), (3, 2.0, 4.0))
+            self.assertEqual((listed["filter"]["units"], listed["filter"]["pairs"]), (2.0, 4.0))   # two items x two documents
+            self.assertEqual((prose["generation"]["answers"], prose["generation"]["prompt"]), (3, 1000.0))
+            self.assertAlmostEqual(prose["generation"]["tflops"], 2 * 2e9 * 1020 / 1e12)
+            self.assertAlmostEqual(prose["filter"]["tflops"], 2 * 2e9 * prose["filter"]["tokens"] / 1e12)
+            self.assertEqual(prose["passes"]["inference"]["answered"], 3)
+            self.assertIn("TRUE 逐句过滤", printed.getvalue())
+            gate_file = os.path.join(out, "gate.json")
+            with open(gate_file, encoding="utf-8") as f:
+                broken = json.load(f)
+            broken["passes"]["inference"]["asqa"]["failed"] = 1
+            with open(gate_file, "w", encoding="utf-8") as f:
+                json.dump(broken, f)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(gate_cost.main(["report"] + common), 1)               # counts from a run with errors are not used
+            self.assertIn("出错", err.getvalue())
 
 class StrictGateTest(unittest.TestCase):
     SPLIT = staticmethod(WholeQuestionTest.SPLIT)

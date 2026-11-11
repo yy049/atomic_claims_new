@@ -121,8 +121,10 @@ async def gold_points(gates, record, answer):
     return points
 
 
-async def label_output(pipeline, gates, record, text, cfg):
-    """An answer to the question of an evaluation-side record, read and labelled."""
+async def label_output(pipeline, gates, record, text, cfg, evaluate=True):
+    """An answer to the question of an evaluation-side record, read and labelled. Without `evaluate`, nothing
+    only the evaluation needs is asked (the gold claims the answer gives, the ask-points its gap sentences name):
+    what the gate costs at inference (scripts/evaluation/gate_cost.py)."""
     labeling, templates, select = cfg["labeling"], cfg["targets"], cfg["select"]
     hedge = templates["hedge_mark"]
     forms = fixed_forms(text, templates)
@@ -159,6 +161,9 @@ async def label_output(pipeline, gates, record, text, cfg):
         answer = (" ".join(claim["text"] for claim in claims) if out["form"] == "list"
                   else strip_marks(forms["body"], hedge)[0])
     out["coverage"] = coverage(record["ask_points"], out["claims"])
+    if not evaluate:
+        out["gold_points"] = []
+        return out
     out["gold_points"] = await gold_points(gates, record, answer)
     if forms["gaps"]:
         matches = await gates.match(record["question"], forms["gaps"], record["ask_points"])

@@ -48,6 +48,7 @@ class T5TrueNLI:
         self.score_at = next((i for i, (a, b) in enumerate(zip(yes, no)) if a != b), None)
         self.score_ids = None if self.score_at is None else [yes[self.score_at], no[self.score_at]]
         self._score_failed = False
+        self.tokens = 0                       # the input tokens it has read (stats nli_tokens.<name>)
 
     def _scores(self, out, decisions):
         """P(entail) per row; falls back to the hard decision if the logits are unusable."""
@@ -70,6 +71,7 @@ class T5TrueNLI:
                 [texts[i] for i in chunk], return_tensors="pt", padding=True,
                 truncation=True, max_length=self.max_length,
             ).to(self.device)
+            self.tokens += int(enc["attention_mask"].sum())
             with self.torch.inference_mode():
                 out = self.model.generate(**enc, max_new_tokens=4, do_sample=False,
                                           output_scores=True, return_dict_in_generate=True)
@@ -89,6 +91,7 @@ class ClassifierNLI:
         self.torch = torch
         self.name, self.batch_size, self.max_length = cfg["name"], cfg["batch_size"], cfg["max_length"]
         self.threshold = cfg.get("threshold", 0.5)
+        self.tokens = 0                       # the input tokens it has read (stats nli_tokens.<name>)
         self.device = (device or cfg.get("device", "cuda:0")) if torch.cuda.is_available() else "cpu"
         dtype = getattr(torch, cfg.get("dtype", "float32")) if self.device != "cpu" else torch.float32
         self.tokenizer = AutoTokenizer.from_pretrained(cfg["path"])
@@ -119,6 +122,7 @@ class ClassifierNLI:
                 [pairs[i][0] for i in chunk], [pairs[i][1] for i in chunk], return_tensors="pt",
                 padding=True, truncation=True, max_length=self.max_length,
             ).to(self.device)
+            self.tokens += int(enc["attention_mask"].sum())
             with self.torch.inference_mode():
                 probs = self.model(**enc).logits.float().softmax(dim=-1).tolist()
             for i, row in zip(chunk, probs):
@@ -204,7 +208,7 @@ class _Batcher:
                 except asyncio.TimeoutError:
                     break
             pairs = [(premise, hypothesis) for _, premise, hypothesis in batch]
-            started = time.monotonic()
+            started, tokens = time.monotonic(), getattr(model, "tokens", 0)
             try:
                 results = await loop.run_in_executor(executor, model.predict, pairs)
             except Exception as err:  # surface the failure to every waiting unit
@@ -214,7 +218,7 @@ class _Batcher:
                         future.set_exception(err)
                 continue
             for key, value in (("nli_seconds", time.monotonic() - started), ("nli_batches", 1),
-                               ("nli_batch_pairs", len(batch))):
+                               ("nli_batch_pairs", len(batch)), ("nli_tokens", getattr(model, "tokens", 0) - tokens)):
                 name = f"{key}.{self.model.name}"
                 self.stats[name] = self.stats.get(name, 0) + value
             for (key, _, _), result in zip(batch, results):
@@ -266,6 +270,11 @@ class NLIService:
     async def entail(self, premise, hypothesis):
         """Decision of every model, in config order: [bool, ...]."""
         return [verdict["entail"] for verdict in (await self.score(premise, hypothesis)).values()]
+
+    def clear_cache(self):
+        """Forget the verdicts kept so far, so the next pairs are all computed (scripts/evaluation/gate_cost.py)."""
+        for batcher in self._batchers:
+            batcher.cache.clear()
 
     def close(self):
         for batcher in self._batchers:

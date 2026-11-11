@@ -189,6 +189,9 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
   resamples: 1000
   seed: 0
 
+gate_cost:                        # 推理代价（scripts/evaluation/gate_cost.py；计划 11-11，只报不判）：只数调用和 token、不计时，一次训练的部分证据题，生成并列作参照（用户 11-11 定）
+  row: dpo-evidence               # 起点：它的原样回答；生成的 token 读它的生成文件，参数读 trust.rows 里它的模型
+
 minicheck:                        # 风险的第二个判官（11-03 定；scripts/evaluation/minicheck_judge.py）：哪个系统都没用过它
   model: /data/t_2014041/models/Bespoke-MiniCheck-7B   # bespokelabs/Bespoke-MiniCheck-7B（CC BY-NC 4.0），download_model.py 下载这个提交
   revision: 1ed7786bcda3fa1dc35f7c4ed9e3f36b785d33b8

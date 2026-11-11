@@ -1146,6 +1146,18 @@ python scripts/evaluation/strict_gate.py report                  # 不用卡（�
 - **strict：** 两个 NLI 不一致、由 Qwen 裁决的逐篇判定一律算不支持，从第 16 步记录里存的判定重新定类（`posthoc.arbitration_read`），其余同闸门；`strict-gated` 加标记。不改判定重新定类和记录不一致时不建。
 - **判：** strict 对闸门（都只删），MiniCheck 无据率差的区间上界 < 0、两次训练都过，才写"裁决放进了无据的内容"。`strict-gated` 对加标记的闸门、strict 对 TRUE 逐句过滤（0.50，和按 strict 的回答完整度重新选的阈值）只报。strict 只作变体，主系统不换。
 
+### 推理代价（计划 11-11）
+
+```bash
+bash scripts/cluster/run_job.sh cost                     # 超算，Qwen 和 NLI：闸门在 gate_cost.row 的部分证据题上重跑，数调用和 token -> outputs_gate_cost/gate.json
+python scripts/evaluation/gate_cost.py count             # 不用卡（要 nltk 和分词器）：TRUE 逐句过滤的对和 token、生成的 token、各模型参数 -> count.json
+python scripts/evaluation/gate_cost.py report            # 任何地方：report.json、report.md
+```
+
+- **闸门：** 主数是推理时要做的：拆问点、拆回答、事实关、回答关，不做换问法，也不做只为评测的步骤（`label_output(evaluate=False)`）。第 16 步实际跑的做法（加换问法）并列。每种做法、每个集单独跑，跑之前清空缓存，计数取前后 stats 之差。
+- **TRUE 逐句过滤：** 第 2 项打分的单位 × 5 篇文档。**生成（参照）：** 生成时记下的 token。
+- 只数调用和 token，不计时。算力约为 2 × 参数 × token，只表示量级。`gate --mock --limit N` 用假模型走通管道。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。
