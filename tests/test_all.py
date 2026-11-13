@@ -7094,6 +7094,21 @@ class PaperCheckTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(set(words), set(check_paper.BUDGET))
 
+    def test_crlf_line_ends_do_not_count_as_a_changed_style_file(self):
+        """git on Windows may check acl.sty out with CRLF line ends (the user's laptop, 11-13)."""
+        with tempfile.TemporaryDirectory() as root:
+            paper = self.fixture(root)
+            for name in ("acl.sty", "acl_natbib.bst"):
+                path = os.path.join(paper, name)
+                with open(path, "rb") as f:
+                    data = f.read()
+                with open(path, "wb") as f:
+                    f.write(data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            self.assertEqual([e for e in check_paper.check(paper)[0] if "样式" in e], [])
+            with open(os.path.join(paper, "acl.sty"), "ab") as f:
+                f.write(b"% changed\r\n")
+            self.assertTrue(any("acl.sty" in e for e in check_paper.check(paper)[0]))
+
     def test_final_fails_on_open_markers_and_ignores_commented_ones(self):
         with tempfile.TemporaryDirectory() as root:
             paper = self.fixture(root)

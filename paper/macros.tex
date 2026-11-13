@@ -3,13 +3,31 @@
 \newcommand{\tbd}{\textcolor{red}{\textbf{??}}}
 
 % A figure kept as .svg (the only format of new figures; user, 11-13). \includesvg turns it into a PDF under
-% svg-inkscape/ with Inkscape, which needs shell escape: latexmk takes it from paper/latexmkrc, and Overleaf has it on.
-% Without shell escape and without that PDF from an earlier run, a framed note stands in for the figure, so the rest
-% of the paper still compiles. #1: the options of \includesvg; #2: the file under figures/, without .svg.
+% svg-inkscape/ by running Inkscape, which needs shell escape (paper/latexmkrc turns it on; Overleaf has it on) and
+% Inkscape itself on the PATH. Whether Inkscape runs is tried once, below, from its --version. A PDF already in
+% svg-inkscape/ is used without Inkscape (inkscape=false); with neither, a framed note stands in for the figure, so
+% the rest of the paper still compiles (11-13: on a machine without Inkscape a bare \includesvg stopped the build).
+% #1: the options of \includesvg; #2: the file under figures/, without .svg.
+\makeatletter
+\newif\ifsvgfigure@inkscape
+\ifnum\ShellEscapeStatus=1
+  \ShellEscape{inkscape --version > \jobname-inkscape.tmp}%
+  \newread\svgfigure@in
+  \openin\svgfigure@in=\jobname-inkscape.tmp\relax
+  \ifeof\svgfigure@in\else
+    \readline\svgfigure@in to \svgfigure@line
+    \@expandtwoargs\in@{\detokenize{Inkscape}}{\svgfigure@line}%
+    \ifin@\svgfigure@inkscapetrue\fi
+    \closein\svgfigure@in
+  \fi
+\fi
 \newcommand{\svgfigure}[2][]{%
-  \IfFileExists{svg-inkscape/#2_svg-raw.pdf}{\includesvg[#1]{figures/#2}}{%
-    \ifnum\ShellEscapeStatus=1 \includesvg[#1]{figures/#2}%
-    \else\fbox{\parbox{0.9\linewidth}{\centering\ttfamily\detokenize{figures/#2.svg}: compile with -shell-escape and Inkscape (paper/latexmkrc)}}\fi}}
+  \IfFileExists{svg-inkscape/#2_svg-raw.pdf}{%
+    \ifsvgfigure@inkscape\includesvg[#1]{figures/#2}\else\includesvg[inkscape=false,#1]{figures/#2}\fi}{%
+    \ifsvgfigure@inkscape\includesvg[#1]{figures/#2}%
+    \else\fbox{\parbox{0.9\linewidth}{\centering\ttfamily\detokenize{figures/#2.svg}: install Inkscape (on the PATH)
+      and compile with shell escape (paper/latexmkrc)}}\fi}}
+\makeatother
 
 % Names of systems: change them here only.
 \newcommand{\ours}{\textsc{Evidence}}

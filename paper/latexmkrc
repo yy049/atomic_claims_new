@@ -1,4 +1,13 @@
-# latexmk reads this in paper/ (and Overleaf reads it too): shell escape lets \includesvg run Inkscape, which turns
-# the .svg figures into the PDFs under svg-inkscape/ (figures are kept as .svg and .drawio only; user, 11-13).
+# latexmk reads this in paper/ (Overleaf reads it too).
+#
+# Shell escape: \includesvg runs Inkscape to turn the .svg figures into PDFs under svg-inkscape/ (figures are kept as
+# .svg and .drawio only; user, 11-13). Without Inkscape the figures become framed notes (\svgfigure in macros.tex).
+#
+# The Chinese draft needs XeLaTeX (ctex, fontspec). Editors that run `latexmk -pdf` on every file, as VS Code's
+# LaTeX Workshop does by default, would run pdfLaTeX on it and stop at its font commands; so for main_zh the
+# pdfLaTeX command is XeLaTeX, which writes the PDF the same way. `latexmk -xelatex main_zh.tex` works as well.
 $pdflatex = 'pdflatex -shell-escape %O %S';
 $xelatex = 'xelatex -shell-escape %O %S';
+if (grep { /(^|[\/\\])main_zh(\.tex)?$/ } @ARGV) {
+    $pdflatex = 'xelatex -shell-escape %O %S';
+}

@@ -47,4 +47,5 @@ data_extra/
 /paper/*.xdv
 /paper/main.pdf
 /paper/svg-inkscape/
+/paper/*-inkscape.tmp
 /paper/main_zh.pdf

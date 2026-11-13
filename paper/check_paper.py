@@ -109,7 +109,8 @@ def check(root=ROOT, final=False, main=MAIN):
     errors = []
     for name, digest in STYLE_FILES.items():
         path = root / name
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        # git on Windows may check the files out with CRLF line ends: the official files are LF
+        if not path.is_file() or hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != digest:
             errors.append(f"{name}：不存在或被改过（ARR 不许改官方样式文件）")
     seen = {}
     source = expand(root, main, errors, seen)
