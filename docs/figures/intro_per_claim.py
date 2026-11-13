@@ -1,20 +1,27 @@
-"""The introduction's figure (draft): per-claim against whole-question decisions, panels (c) and (d) of
-innovation_one_bars.py side by side on one shared axis, in English for the paper and in Chinese for the draft.
+"""The introduction's figure: per-claim against whole-question decisions, panels (c) and (d) of
+innovation_one_bars.py side by side on one shared scale, in English for the paper and in Chinese for the draft.
 
-    python3 docs/figures/intro_per_claim.py --font-dir <folder with Noto Sans CJK SC>   # -> docs/draws/创新点一对比/
+    python3 docs/figures/intro_per_claim.py --font-dir <folder with Noto Sans CJK SC>   # -> paper/figures/
 
 For each set of questions (the prose sets together, QAMPARI), each whole-question method is set at the
 unsupported rate (MiniCheck) of a per-claim decision, and the bar is the per-claim decision's answer completeness
 minus the method's: the full gate and the support-only TRUE filter, each in both training runs (the second
 hatched), with the reports' 95% intervals. The numbers come from the same report as panels (c) and (d)
 (innovation_one_bars.WHOLE); nothing is typed here. The note that the image of (c) and (d) carries goes to the
-caption instead, so the image holds only the plot. The figure is a draft in docs/draws/ (not in git) until the
-user picks it.
+caption instead, so the image holds only the plot.
+
+Two files a language, the only formats the user wants for figures (11-13): <name>.svg, drawn by cairo with the
+text as glyph outlines, so that it looks the same wherever it is opened (the paper includes it with includesvg),
+and <name>.drawio, the same shapes as draw.io's own (rectangles, lines, text), to edit by hand. The user placed the
+figure in the introduction on 11-13, so both go to paper/figures/.
 """
 import argparse
 import math
 import os
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape, quoteattr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -27,12 +34,12 @@ TEXT = {
            "panels": {"长答案三集": "(a) Long-form answers", "QAMPARI": "(b) QAMPARI"},
            "series": {"gate": "Full gate", "filter": "TRUE filter"}, "runs": ("run 1", "run 2"),
            "xlabel": "Answer completeness, per-claim minus whole-question (points)",
-           "file": "intro_per_claim_vs_whole_question_en"},
+           "file": "per_claim_vs_whole_question"},
     "zh": {"groups": {"sc": "Sufficient Context", "ptrue": "只用 P(True)", "sufficiency": "只用够不够", "oracle": "整题上界（参照）"},
            "panels": {"长答案三集": "（a）长答案三集", "QAMPARI": "（b）QAMPARI"},
            "series": {"gate": "闸门", "filter": "TRUE 逐句过滤"}, "runs": ("第一次训练", "第二次训练"),
            "xlabel": "回答完整度差（百分点；逐句决定 − 整题决定）",
-           "file": "intro_逐句决策对整题决策_zh"},
+           "file": "per_claim_vs_whole_question_zh"},
 }
 W = 1400
 LABEL, TICK, VALUE, LEGEND, PANEL = 21, 19, 15.5, 19, 22
@@ -148,10 +155,53 @@ def draw(lang):
     return "\n".join(out) + "\n", t["file"]
 
 
+def _style(**kw):
+    return "".join(f"{k}={v};" for k, v in kw.items())
+
+
+def to_drawio(svg, name):
+    """The SVG's rectangles, lines and texts as draw.io's own shapes (the white background goes to the page)."""
+    NS = "{http://www.w3.org/2000/svg}"
+    root = ET.fromstring(svg)
+    w, h = float(root.get("width")), float(root.get("height"))
+    cells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>']
+    for n, el in enumerate(root, 2):
+        tag, a = el.tag.replace(NS, ""), el.attrib
+        if tag == "rect":
+            x, y, rw, rh = (float(a[k]) for k in ("x", "y", "width", "height"))
+            if rw >= w and rh >= h:
+                continue
+            st = _style(rounded=0, html=1, fillColor=a["fill"], strokeColor="none")
+            cells.append(f'<mxCell id="c{n}" value="" style={quoteattr(st)} vertex="1" parent="1">'
+                         f'<mxGeometry x="{x:.2f}" y="{y:.2f}" width="{rw:.2f}" height="{rh:.2f}" as="geometry"/></mxCell>')
+        elif tag == "line":
+            dash = _style(dashed=1, dashPattern=a["stroke-dasharray"].replace(",", " ")) if a.get("stroke-dasharray") else ""
+            st = _style(html=1, endArrow="none", strokeColor=a["stroke"], strokeWidth=a["stroke-width"]) + dash
+            cells.append(f'<mxCell id="c{n}" style={quoteattr(st)} edge="1" parent="1"><mxGeometry relative="1" as="geometry">'
+                         f'<mxPoint x="{a["x1"]}" y="{a["y1"]}" as="sourcePoint"/><mxPoint x="{a["x2"]}" y="{a["y2"]}" as="targetPoint"/>'
+                         '</mxGeometry></mxCell>')
+        elif tag == "text":
+            raw = a.get("font-weight", "400")
+            size, text = float(a["font-size"]), el.text or ""
+            weight = 700 if raw == "bold" else 400 if raw == "normal" else int(raw)
+            tw, th = svg_render.text_width(text, size, weight) + 6, size * 1.5
+            anchor = a.get("text-anchor", "start")
+            x = float(a["x"]) - {"start": 3, "middle": tw / 2, "end": tw - 3}[anchor]
+            st = ("text;html=1;whiteSpace=nowrap;" + _style(strokeColor="none", fillColor="none", fontFamily=bars.FONT,
+                  fontSize=f"{size:g}", fontStyle=1 if weight >= 700 else 0, fontColor=a.get("fill", bars.INK),
+                  align={"start": "left", "middle": "center", "end": "right"}[anchor], verticalAlign="middle", spacing=0))
+            cells.append(f'<mxCell id="c{n}" value={quoteattr(escape(text))} style={quoteattr(st)} vertex="1" parent="1">'
+                         f'<mxGeometry x="{x:.2f}" y="{float(a["y"]) - th / 2:.2f}" width="{tw:.2f}" height="{th:.2f}" as="geometry"/></mxCell>')
+    model = (f'<mxGraphModel dx="{w:.0f}" dy="{h:.0f}" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" '
+             f'fold="1" page="1" pageScale="1" pageWidth="{w:.0f}" pageHeight="{h:.0f}" math="0" shadow="0" background="#FFFFFF">'
+             '<root>' + "".join(cells) + '</root></mxGraphModel>')
+    return f'<mxfile host="app.diagrams.net" type="device"><diagram id="{name}" name="{name}">{model}</diagram></mxfile>\n'
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--font-dir", help="a folder holding Noto Sans CJK SC, when it is not installed")
-    parser.add_argument("--out", default=os.path.join(bars.ROOT, bars.OUT_DIR))
+    parser.add_argument("--out", default=os.path.join(bars.ROOT, "paper", "figures"))
     parser.add_argument("--lang", nargs="*", choices=sorted(TEXT), default=sorted(TEXT))
     args = parser.parse_args(argv)
     if args.font_dir:
@@ -161,12 +211,15 @@ def main(argv=None):
     for lang in args.lang:
         svg, name = draw(lang)
         base = os.path.join(args.out, name)
-        with open(base + ".svg", "w", encoding="utf-8") as f:
-            f.write(svg)
-        boxes = svg_render.render(base + ".svg", base + ".png", scale=3)
-        svg_render.render(base + ".svg", base + ".pdf")
+        with tempfile.TemporaryDirectory() as tmp:          # the drawn SVG, with text, is only the source
+            source = os.path.join(tmp, "source.svg")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write(svg)
+            boxes = svg_render.render(source, base + ".svg")
+        with open(base + ".drawio", "w", encoding="utf-8") as f:
+            f.write(to_drawio(svg, name))
         clash = bars.overlaps(boxes)
-        print(f"{name}：{len(boxes)} 段文字" + (f"，重叠 {clash}" if clash else ""))
+        print(f"{name}：{len(boxes)} 段文字" + (f"，重叠 {clash}" if clash else "") + f" -> {base}.svg、.drawio")
     return 0
 
 

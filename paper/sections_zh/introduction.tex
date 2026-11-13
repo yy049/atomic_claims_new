@@ -17,11 +17,23 @@
 我们给出两种实现：完整的闸门由一个 32B 的 LLM 在两个 NLI 模型之间裁决，并判断陈述回答了哪个问点；只看支持的过滤器只用一个现成的 NLI 模型。
 同一套判定还用来写训练目标、挑选偏好优化的负例（第~\ref{sec:method}~节）。
 
+\begin{figure*}[t]
+\centering
+\includesvg[width=\textwidth]{figures/per_claim_vs_whole_question_zh}
+\caption{部分证据题上的逐陈述决策对整题决策。
+每根柱子是逐陈述决策的回答完整度减去整题做法的回答完整度，整题做法的阈值定在逐陈述决策的无据率上（MiniCheck 判）；逐陈述决策有两种，完整的闸门和只看支持的 TRUE 过滤器，各有两次训练（第二次带斜纹）。
+逐陈述决策保留的答案远多于 Sufficient Context 和 P(True) 拒答。
+只用够不够的标签只有一个工作点，在长答案上它的无据率比这一水平高 4--6 个百分点。
+整题上界用评测的标签挑题，只作参照。
+误差线是按题重抽样 1{,}000 次的 95\% 区间。}
+\label{fig:per-claim}
+\end{figure*}
+
 本文的贡献是：
 \begin{itemize}
 \item \textbf{部分证据下的逐陈述决策。} 我们推导出一条陈述何时应照写、加标记或删去，并证明整题答或拒是被严格占优的特例（推论~\ref{cor:binary}）。
 实验上，在相同的无据率下，逐陈述决策保留的答案远多于整题决策：两次训练中，完整的闸门的回答完整度都比 Sufficient Context \citep{joren2025sufficient} 和 P(True) 拒答 \citep{kadavath2022language} 高，长答案高 14.6--29.7 个百分点，QAMPARI 高 21.3--29.4 个百分点；而在长答案上，Sufficient Context 要拒答 62\%--86\% 的问题才能达到这一无据率。
-收益来自决策的粒度，而不是某个特定的校验器：基于 TRUE \citep{honovich2022true} 的只看支持的过滤器，在闸门胜过的每一种整题做法上同样胜出（高 9.0--31.0 个百分点），估计算力只有闸门的 1/39--1/25；在 QAMPARI 上，两种实现甚至都超过了用评测标签挑题的整题上界（第~\ref{sec:posthoc}~节）。
+收益来自决策的粒度，而不是某个特定的校验器：基于 TRUE \citep{honovich2022true} 的只看支持的过滤器，在闸门胜过的每一种整题做法上同样胜出（高 9.0--31.0 个百分点），估计算力只有闸门的 1/39--1/25；在 QAMPARI 上，两种实现甚至都超过了用评测标签挑题的整题上界（图~\ref{fig:per-claim}，第~\ref{sec:posthoc}~节）。
 \item \textbf{与生成模型无关的核验层。} 接在五个生成模型之后——两个加提示的 LLM、Trust-Align \citep{song2025trustalign}，以及两个本身就会检查自身输出的系统 Self-RAG \citep{asai2024selfrag} 和 Think\&Cite \citep{li2025thinkcite}——闸门都可靠地降低了不带标记句子的无据率：长答案降 10.8--27.8 个百分点，QAMPARI 降 3.9--15.8 个百分点；把带标记的句子也算上，仍降 2.3--25.2 个百分点。
 无据率都由 MiniCheck \citep{tang2024minicheck} 判，任何系统都没用过它；在我们的生成模型上，人工标注者判不带标记的句子 98.5\% 完全有据。
 回答完整度在长答案上下降 0.8--9.6 个百分点，在 QAMPARI 上不降（第~\ref{sec:posthoc}~节）。

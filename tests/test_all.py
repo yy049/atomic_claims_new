@@ -7076,6 +7076,9 @@ class PaperCheckTest(unittest.TestCase):
         os.mkdir(os.path.join(paper, "figures"))
         with open(os.path.join(paper, "figures", "architecture_v5.pdf"), "wb") as f:
             f.write(b"%PDF")
+        for name in ("per_claim_vs_whole_question.svg", "per_claim_vs_whole_question_zh.svg"):   # included with includesvg
+            with open(os.path.join(paper, "figures", name), "w", encoding="utf-8") as f:
+                f.write("<svg/>")
         return paper
 
     def edit(self, paper, name, old, new):
@@ -7108,9 +7111,10 @@ class PaperCheckTest(unittest.TestCase):
             self.edit(paper, "main.tex", "\\usepackage[review]{acl}", "\\usepackage{acl}")
             self.edit(paper, "sections/conclusion.tex", "We trained",
                       "\\citep{nokey} \\ref{nolabel} \\label{sec:intro} \\begin{itemize} gitee 中文 We trained")
+            os.remove(os.path.join(paper, "figures", "per_claim_vs_whole_question.svg"))
             messages = "\n".join(check_paper.check(paper)[0])
             for expected in ("acl.sty", "Limitations", "[review]", "nokey", "nolabel", "标签重复：sec:intro",
-                             "\\begin{itemize} 没有结束", "非 ASCII", "gitee"):
+                             "\\begin{itemize} 没有结束", "非 ASCII", "gitee", "图不存在：figures/per_claim_vs_whole_question"):
                 self.assertIn(expected, messages)
 
     def test_limitations_must_come_between_the_conclusion_and_the_references(self):

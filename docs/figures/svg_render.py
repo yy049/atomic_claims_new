@@ -58,6 +58,7 @@ def libs():
             (cairo, "cairo_destroy", None, [P]), (cairo, "cairo_surface_destroy", None, [P]),
             (cairo, "cairo_surface_write_to_png", I, [P, ctypes.c_char_p]),
             (cairo, "cairo_pdf_surface_create", P, [ctypes.c_char_p, D, D]),
+            (cairo, "cairo_svg_surface_create", P, [ctypes.c_char_p, D, D]),
             (pc, "pango_cairo_create_layout", P, [P]), (pc, "pango_cairo_show_layout", None, [P, P]),
             (pango, "pango_font_description_from_string", P, [ctypes.c_char_p]),
             (pango, "pango_font_description_set_absolute_size", None, [P, D]),
@@ -205,19 +206,24 @@ def _draw(cr, el, boxes):
 
 
 def render(svg_path, out_path, scale=1.0):
-    """Draw the SVG into a PNG, or a PDF (vector, fonts embedded) when out_path ends in .pdf; returns
-    the box of every text, for overlap checks."""
+    """Draw the SVG into a PNG, a PDF (vector, fonts embedded) when out_path ends in .pdf, or an SVG whose
+    text is drawn as glyph outlines when it ends in .svg (it then looks the same wherever it is opened, with or
+    without the font); returns the box of every text, for overlap checks."""
     cairo = libs()[0]
     root = ET.parse(svg_path).getroot()
     w, h = float(root.get("width")), float(root.get("height"))
-    pdf = out_path.endswith(".pdf")
-    surface = (cairo.cairo_pdf_surface_create(out_path.encode(), w * scale, h * scale) if pdf
-               else cairo.cairo_image_surface_create(0, int(w * scale), int(h * scale)))
+    vector = out_path.endswith((".pdf", ".svg"))
+    if out_path.endswith(".svg"):
+        surface = cairo.cairo_svg_surface_create(out_path.encode(), w * scale, h * scale)
+    elif vector:
+        surface = cairo.cairo_pdf_surface_create(out_path.encode(), w * scale, h * scale)
+    else:
+        surface = cairo.cairo_image_surface_create(0, int(w * scale), int(h * scale))
     cr = cairo.cairo_create(surface)
     cairo.cairo_scale(cr, scale, scale)
     boxes = []
     _draw(cr, root, boxes)
-    if not pdf:
+    if not vector:
         cairo.cairo_surface_write_to_png(surface, out_path.encode())
     cairo.cairo_destroy(cr)
     cairo.cairo_surface_destroy(surface)
@@ -227,7 +233,7 @@ def render(svg_path, out_path, scale=1.0):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("svg")
-    parser.add_argument("out", help="a .png, or a .pdf")
+    parser.add_argument("out", help="a .png, a .pdf, or an .svg with the text outlined")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument("--boxes", help="also write the text boxes to this JSON file")
     args = parser.parse_args(argv)

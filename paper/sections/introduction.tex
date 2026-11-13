@@ -17,11 +17,23 @@ The resulting layer reads only the generated answer and the retrieved documents,
 We instantiate it as a full gate, in which a 32B LLM arbitrates between two NLI models and checks which aspect a claim answers, and as a support-only filter built on a single off-the-shelf NLI model.
 The same judgments also write the training targets and select the negatives for preference optimization (Section~\ref{sec:method}).
 
+\begin{figure*}[t]
+\centering
+\includesvg[width=\textwidth]{figures/per_claim_vs_whole_question}
+\caption{Per-claim versus whole-question decisions on partial-evidence questions.
+Each bar is the answer completeness of a per-claim decision minus that of a whole-question method whose threshold is set at the per-claim decision's unsupported rate (MiniCheck), for the full gate and the support-only TRUE filter, in two training runs (the second hatched).
+Deciding per claim keeps far more of the answer than Sufficient Context and P(True) abstention.
+The sufficiency label alone has a single operating point, which on long-form answers stays 4--6 points above that unsupported rate.
+The oracle selects whole questions with the evaluation labels and is shown for reference.
+Error bars are 95\% intervals over 1{,}000 resamples of the questions.}
+\label{fig:per-claim}
+\end{figure*}
+
 Our contributions are:
 \begin{itemize}
 \item \textbf{Claim-level decisions under partial evidence.} We derive when a claim should be asserted, hedged, or removed, and show that answering or refusing a whole question is a strictly dominated special case (Corollary~\ref{cor:binary}).
 Empirically, at the same unsupported rate, deciding per claim keeps far more of the answer than deciding per question: in both training runs, the full gate exceeds Sufficient Context \citep{joren2025sufficient} and P(True) abstention \citep{kadavath2022language} by 14.6--29.7 points of answer completeness on long-form answers and by 21.3--29.4 points on QAMPARI, whereas Sufficient Context must refuse 62\%--86\% of the long-form questions to reach that rate.
-The gain comes from the granularity of the decision rather than from a particular verifier: the support-only filter, built on TRUE \citep{honovich2022true}, beats every whole-question baseline that the full gate beats (by 9.0--31.0 points) at about 1/39--1/25 of its estimated compute, and on QAMPARI both instances even surpass an oracle that selects whole questions with the evaluation labels (Section~\ref{sec:posthoc}).
+The gain comes from the granularity of the decision rather than from a particular verifier: the support-only filter, built on TRUE \citep{honovich2022true}, beats every whole-question baseline that the full gate beats (by 9.0--31.0 points) at about 1/39--1/25 of its estimated compute, and on QAMPARI both instances even surpass an oracle that selects whole questions with the evaluation labels (Figure~\ref{fig:per-claim}; Section~\ref{sec:posthoc}).
 \item \textbf{A generator-agnostic verification layer.} Attached to five generators---two prompted LLMs, Trust-Align \citep{song2025trustalign}, and two systems that already critique their own outputs, Self-RAG \citep{asai2024selfrag} and Think\&Cite \citep{li2025thinkcite}---the gate reliably lowers the unsupported rate of unhedged sentences by 10.8--27.8 points on long-form answers and by 3.9--15.8 points on QAMPARI, and by 2.3--25.2 points when hedged sentences are counted as well.
 All rates are judged by MiniCheck \citep{tang2024minicheck}, which none of the systems uses, and on our generator human annotators find 98.5\% of the unhedged sentences fully supported.
 Answer completeness drops by 0.8--9.6 points on long-form answers and does not drop on QAMPARI (Section~\ref{sec:posthoc}).
