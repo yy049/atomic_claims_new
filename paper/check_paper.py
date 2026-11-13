@@ -29,12 +29,19 @@ INPUT = re.compile(r"\\input\{([^}]+)\}")
 CITE = re.compile(r"\\cite[a-z]*\*?(?:\[[^\]]*\])*\{([^}]+)\}")
 LABEL = re.compile(r"\\label\{([^}]+)\}")
 REF = re.compile(r"\\[a-z]*ref\{([^}]+)\}")
-GRAPHICS = re.compile(r"\\include(graphics|svg)(?:\[[^\]]*\])?\{([^}]+)\}")
+GRAPHICS = re.compile(r"\\(includegraphics|includesvg|svgfigure)(?:\[[^\]]*\])?\{([^}]+)\}")
 ENVIRONMENT = re.compile(r"\\(begin|end)\{([^}]+)\}")
 OPEN_MARK = re.compile(r"\\todo\{|\\tbd\b")
 EVIDENCE = re.compile(r"(?<![A-Za-z0-9])E\d+(?![A-Za-z0-9])")
 # XeTeX reads Chinese as letters, so "\ours模型" is one undefined command: it must be "\ours{}模型".
 GLUED = re.compile(r"(?<!\\)\\[A-Za-z]+[^\x00-\x7f]")
+
+
+def figure_path(kind, name):
+    """The file a figure command names: \\svgfigure{x} is figures/x.svg, \\includesvg adds .svg when it is left out."""
+    if kind == "svgfigure":
+        return f"figures/{name}.svg"
+    return name + ".svg" if kind == "includesvg" and not name.endswith(".svg") else name
 
 
 def strip_comments(text):
@@ -79,7 +86,7 @@ def balance_errors(name, text):
 def word_count(text):
     """Roughly the words a section prints: no commands, math or table cells' markup."""
     text = re.sub(r"\$[^$]*\$", " ", text)
-    text = re.sub(r"\\(?:label|ref|citep?|input|begin|end|includegraphics|includesvg)(?:\[[^\]]*\])?\{[^}]*\}", " ", text)
+    text = re.sub(r"\\(?:label|ref|citep?|input|begin|end|includegraphics|includesvg|svgfigure)(?:\[[^\]]*\])?\{[^}]*\}", " ", text)
     return len(re.findall(r"(?<![\\A-Za-z])[A-Za-z][A-Za-z'-]+", text))
 
 
@@ -114,8 +121,8 @@ def check(root=ROOT, final=False, main=MAIN):
     labels = LABEL.findall(source)
     errors += [f"标签重复：{label}" for label in sorted({x for x in labels if labels.count(x) > 1})]
     errors += [f"引用了不存在的标签 {ref}" for ref in sorted(set(REF.findall(source)) - set(labels))]
-    errors += [f"图不存在：{name}" for kind, name in GRAPHICS.findall(source)
-               if not (root / (name if kind == "graphics" or name.endswith(".svg") else name + ".svg")).is_file()]
+    errors += [f"图不存在：{figure_path(kind, name)}" for kind, name in GRAPHICS.findall(source)
+               if "#" not in name and not (root / figure_path(kind, name)).is_file()]
     positions = [(source.find(mark), mark) for mark in ORDER[main]]
     missing = [mark for at, mark in positions if at < 0]
     errors += [f"缺 {mark}（ARR 缺 Limitations 会直接拒稿）" for mark in missing]

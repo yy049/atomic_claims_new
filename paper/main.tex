@@ -1,3 +1,5 @@
+% Compile in paper/: latexmk -pdf main.tex (paper/latexmkrc turns on shell escape; the figures are .svg and need
+% Inkscape). Overleaf has shell escape and Inkscape.
 \documentclass[11pt]{article}
 
 % The official *ACL style, unmodified (paper/README.md has its commit and checksums).
@@ -11,7 +13,7 @@
 \usepackage{microtype}
 \usepackage{inconsolata}
 \usepackage{graphicx}
-\usepackage{svg}       % figures are .svg (text already outlined); compile with --shell-escape and Inkscape
+\usepackage{svg}       % figures are .svg (text already outlined): \svgfigure in macros.tex, shell escape from latexmkrc
 \svgsetup{inkscapelatex=false}
 
 \usepackage{amsmath}

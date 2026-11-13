@@ -1,0 +1,4 @@
+# latexmk reads this in paper/ (and Overleaf reads it too): shell escape lets \includesvg run Inkscape, which turns
+# the .svg figures into the PDFs under svg-inkscape/ (figures are kept as .svg and .drawio only; user, 11-13).
+$pdflatex = 'pdflatex -shell-escape %O %S';
+$xelatex = 'xelatex -shell-escape %O %S';

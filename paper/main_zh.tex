@@ -1,5 +1,6 @@
 % 中文工作稿，和 main.tex 一节一节对应，用来改内容，不用来投稿。
-% 用 XeLaTeX 编译：latexmk -xelatex main_zh.tex（Overleaf：编译器选 XeLaTeX，主文件选 main_zh.tex）。
+% 用 XeLaTeX 编译：在 paper/ 下 latexmk -xelatex main_zh.tex（paper/latexmkrc 打开 shell-escape）；图是 .svg，要装 Inkscape。
+% Overleaf：编译器选 XeLaTeX，主文件选 main_zh.tex（Overleaf 自带 shell-escape 和 Inkscape）。
 % 和 main.tex 共用 acl.sty、macros.tex、refs.bib、figures/。两版不自动同步，差异用 check_paper.py --zh 看。
 \documentclass[11pt]{article}
 
@@ -12,7 +13,7 @@
 
 \usepackage{latexsym}
 \usepackage{graphicx}
-\usepackage{svg}       % figures are .svg (text already outlined); compile with --shell-escape and Inkscape
+\usepackage{svg}       % figures are .svg (text already outlined): \svgfigure in macros.tex, shell escape from latexmkrc
 \svgsetup{inkscapelatex=false}
 
 \usepackage{amsmath}

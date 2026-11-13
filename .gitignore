@@ -46,4 +46,5 @@ data_extra/
 /paper/*.synctex.gz
 /paper/*.xdv
 /paper/main.pdf
+/paper/svg-inkscape/
 /paper/main_zh.pdf

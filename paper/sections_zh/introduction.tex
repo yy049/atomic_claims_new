@@ -1,6 +1,20 @@
 \section{引言}
 \label{sec:intro}
 
+% A double-column float can only go to the page after the one its code is on: placed here, on page 1, it
+% lands at the top of page 2, beside the contributions.
+\begin{figure*}[t]
+\centering
+\svgfigure[width=\textwidth]{per_claim_vs_whole_question_zh}
+\caption{部分证据题上的逐陈述决策对整题决策。
+每根柱子是逐陈述决策的回答完整度减去整题做法的回答完整度，整题做法的阈值定在逐陈述决策的无据率上（MiniCheck 判）；逐陈述决策有两种，完整的闸门和只看支持的 TRUE 过滤器，各有两次训练（第二次带斜纹）。
+逐陈述决策保留的答案远多于 Sufficient Context 和 P(True) 拒答。
+只用够不够的标签只有一个工作点，在长答案上它的无据率比这一水平高 4--6 个百分点。
+整题上界用评测的标签挑题，只作参照。
+误差线是按题重抽样 1{,}000 次的 95\% 区间。}
+\label{fig:per-claim}
+\end{figure*}
+
 检索增强生成（RAG）用在答案必须依据给定文档、答错比不答代价更大的场景。
 检索到的文档往往只回答问题的一部分：在 Trust-Score 的四个评测集上 \citep{song2025trustalign}，前 5 篇文档至少能回答一部分的问题中，69\%--93\% 只能回答一部分。
 现有的可信 RAG 方法对每个问题只做一次决定：或训练模型整题拒答 \citep{song2025trustalign,sim2025groundgrpo,sun2025divide}，或先判断证据是否充分、再决定是否作答 \citep{joren2025sufficient}。
@@ -16,18 +30,6 @@
 这一层只读取生成的回答和检索到的文档，因而可以接在任何生成模型之后、无需重新训练；它的决策规则也不依赖于用什么来判断支持。
 我们给出两种实现：完整的闸门由一个 32B 的 LLM 在两个 NLI 模型之间裁决，并判断陈述回答了哪个问点；只看支持的过滤器只用一个现成的 NLI 模型。
 同一套判定还用来写训练目标、挑选偏好优化的负例（第~\ref{sec:method}~节）。
-
-\begin{figure*}[t]
-\centering
-\includesvg[width=\textwidth]{figures/per_claim_vs_whole_question_zh}
-\caption{部分证据题上的逐陈述决策对整题决策。
-每根柱子是逐陈述决策的回答完整度减去整题做法的回答完整度，整题做法的阈值定在逐陈述决策的无据率上（MiniCheck 判）；逐陈述决策有两种，完整的闸门和只看支持的 TRUE 过滤器，各有两次训练（第二次带斜纹）。
-逐陈述决策保留的答案远多于 Sufficient Context 和 P(True) 拒答。
-只用够不够的标签只有一个工作点，在长答案上它的无据率比这一水平高 4--6 个百分点。
-整题上界用评测的标签挑题，只作参照。
-误差线是按题重抽样 1{,}000 次的 95\% 区间。}
-\label{fig:per-claim}
-\end{figure*}
 
 本文的贡献是：
 \begin{itemize}

@@ -1,6 +1,20 @@
 \section{Introduction}
 \label{sec:intro}
 
+% A double-column float can only go to the page after the one its code is on: placed here, on page 1, it
+% lands at the top of page 2, beside the contributions.
+\begin{figure*}[t]
+\centering
+\svgfigure[width=\textwidth]{per_claim_vs_whole_question}
+\caption{Per-claim versus whole-question decisions on partial-evidence questions.
+Each bar is the answer completeness of a per-claim decision minus that of a whole-question method whose threshold is set at the per-claim decision's unsupported rate (MiniCheck), for the full gate and the support-only TRUE filter, in two training runs (the second hatched).
+Deciding per claim keeps far more of the answer than Sufficient Context and P(True) abstention.
+The sufficiency label alone has a single operating point, which on long-form answers stays 4--6 points above that unsupported rate.
+The oracle selects whole questions with the evaluation labels and is shown for reference.
+Error bars are 95\% intervals over 1{,}000 resamples of the questions.}
+\label{fig:per-claim}
+\end{figure*}
+
 Retrieval-augmented generation (RAG) is used where an answer must rest on a given set of documents and a wrong answer costs more than no answer.
 The retrieved documents often answer only part of a question: on the four evaluation sets of Trust-Score \citep{song2025trustalign}, among the questions that the top five documents answer at least in part, 69\%--93\% are answered only in part.
 Existing methods for trustworthy RAG make one decision per question: they train the model to refuse \citep{song2025trustalign,sim2025groundgrpo,sun2025divide}, or judge whether the context suffices before answering \citep{joren2025sufficient}.
@@ -16,18 +30,6 @@ We therefore move the decision from the question to the atomic claim: a claim is
 The resulting layer reads only the generated answer and the retrieved documents, so it can follow any generator without retraining, and its decision rule does not depend on how support is judged.
 We instantiate it as a full gate, in which a 32B LLM arbitrates between two NLI models and checks which aspect a claim answers, and as a support-only filter built on a single off-the-shelf NLI model.
 The same judgments also write the training targets and select the negatives for preference optimization (Section~\ref{sec:method}).
-
-\begin{figure*}[t]
-\centering
-\includesvg[width=\textwidth]{figures/per_claim_vs_whole_question}
-\caption{Per-claim versus whole-question decisions on partial-evidence questions.
-Each bar is the answer completeness of a per-claim decision minus that of a whole-question method whose threshold is set at the per-claim decision's unsupported rate (MiniCheck), for the full gate and the support-only TRUE filter, in two training runs (the second hatched).
-Deciding per claim keeps far more of the answer than Sufficient Context and P(True) abstention.
-The sufficiency label alone has a single operating point, which on long-form answers stays 4--6 points above that unsupported rate.
-The oracle selects whole questions with the evaluation labels and is shown for reference.
-Error bars are 95\% intervals over 1{,}000 resamples of the questions.}
-\label{fig:per-claim}
-\end{figure*}
 
 Our contributions are:
 \begin{itemize}

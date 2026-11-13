@@ -2,6 +2,15 @@
 \newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 \newcommand{\tbd}{\textcolor{red}{\textbf{??}}}
 
+% A figure kept as .svg (the only format of new figures; user, 11-13). \includesvg turns it into a PDF under
+% svg-inkscape/ with Inkscape, which needs shell escape: latexmk takes it from paper/latexmkrc, and Overleaf has it on.
+% Without shell escape and without that PDF from an earlier run, a framed note stands in for the figure, so the rest
+% of the paper still compiles. #1: the options of \includesvg; #2: the file under figures/, without .svg.
+\newcommand{\svgfigure}[2][]{%
+  \IfFileExists{svg-inkscape/#2_svg-raw.pdf}{\includesvg[#1]{figures/#2}}{%
+    \ifnum\ShellEscapeStatus=1 \includesvg[#1]{figures/#2}%
+    \else\fbox{\parbox{0.9\linewidth}{\centering\ttfamily\detokenize{figures/#2.svg}: compile with -shell-escape and Inkscape (paper/latexmkrc)}}\fi}}
+
 % Names of systems: change them here only.
 \newcommand{\ours}{\textsc{Evidence}}
 \newcommand{\sysControl}{\textsc{Align}}
