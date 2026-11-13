@@ -56,6 +56,7 @@ PASS_NAMES = {"inference": "闸门（推理时要做的）", "as-run": "闸门�
 NLI_MODELS = ("deberta", "t5_true")
 SCOPES = posthoc.SCOPES
 KIND_NAMES = {"ask_points": "从问题拆问点", "paraphrase": "改写问题", "decompose": "拆成陈述", "form_judge": "形式检查",
+              "coverage_judge": "拆分的完整性裁决",
               "non_content_judge": "无内容句判断", "entail_judge": "NLI 不一致时裁决", "qampari": "QAMPARI 项写成陈述",
               "qampari_judge": "QAMPARI 陈述等价检查", "conflict_judge": "确认矛盾", "answer_gate": "回答关"}
 
