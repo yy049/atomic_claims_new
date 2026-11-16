@@ -230,10 +230,14 @@ factshuffle_report:               # 实验 B 的报告（scripts/evaluation/fact
   scope: [eli5, expertqa]         # 主张只限这两集（E2 看到提升以后选的，计划 11-15 写明）
   sensitivity: []                 # 只报：按第 14b 步规则挑的检查点，跑了再填，例如 [[evidence-plain-seed43, evidence-factshuffle-seed43-sel]]
 
-evidence_probe:                   # 实验 C（计划 11-15、11-16；scripts/evaluation/evidence_probe.py）：证据不足探针；先做泄露检验（不用卡），再定构造和线
-  per_dataset: 100                # 每个评测集从部分证据题里抽多少道
-  seed: 0
+evidence_probe:                   # 实验 C（计划 11-15、11-16；scripts/evaluation/evidence_probe.py）：证据不足探针；泄露检验、核替换文档、生成、判、报告
+  per_dataset: 100                # 每个评测集、每种探针从符合条件的部分证据题里抽多少道
+  seed: 0                         # 每集每种探针各用 "<seed>/<集>/<探针>" 作种子
   leak_line: 0.75                 # 一个表面特征区分"改过的"和原题的 AUROC 达到它，算明显泄露（11-15 写给用户的线）
+  # 探针本身（11-16 用户确认加 C：词重合匹配的替换；P2 单独抽"拿走一项后别的项还有支持"的题）
+  pairs: [[evidence, align], [evidence-seed43, align-seed43]]   # 判：evidence − align，两次训练都过才算过
+  shown: [dpo-evidence, dpo-evidence-seed43, trustalign]        # 只报
+  completeness_floor: -5          # P2：仍有支持的项回答完整度差（evidence − align）的区间下界要高于它
 
 verifiers:                        # 现成的校验器，第 2、6 项的对手（计划 11-09；scripts/evaluation/verifiers.py）
   hhem:                           # HHEM-2.1-Open（vectara/hallucination_evaluation_model，Apache-2.0）：推理照它的代码另写，它仓库里的代码不执行（用户 11-09）

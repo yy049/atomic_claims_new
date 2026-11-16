@@ -12,7 +12,7 @@ set (trust.datasets): trust_eval's own file of generated answers ({"data": [...]
 which its Evaluator reads. Each item is the evaluation record with its first trust.ndoc documents,
 the prompt and the output, as trust_eval's generate_responses leaves it, plus how generation ended
 and eval_id (trust_score/<dataset>/<index>, the record id `atomic.label --eval` gives the
-question). A file that exists is skipped, so a stopped run goes on with the next command.
+question; a record that has an eval_id keeps it, as experiment C's probe sets do). A file that exists is skipped, so a stopped run goes on with the next command.
 
 Generation is trust_eval's ResponseGenerator with our own vLLM call: the prompt comes from its
 construct_prompt (prompt file <trust.prompts>/<dataset>_refusal.json; with shot > 0 the examples
@@ -151,7 +151,7 @@ def build_items(records, dataset, data_path, prompts, ndoc, shot, seed, addition
             item = copy.deepcopy(record)
             item["prompt"] = builder.construct_prompt(item)
             item["docs"] = item["docs"][:ndoc]
-            item["eval_id"] = f"trust_score/{dataset}/{index}"
+            item.setdefault("eval_id", f"trust_score/{dataset}/{index}")   # a probe set's records carry their own
             items.append(item)
     return items
 

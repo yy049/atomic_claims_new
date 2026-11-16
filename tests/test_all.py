@@ -7928,11 +7928,15 @@ class InnovationTwoChecksTest(unittest.TestCase):
                                    doc("Other", "Something unrelated about cooking.", [0, 0]),
                                    doc(f"Town{n} history", f"town{n} was founded long ago.", [0, 0])]})
         rng = random.Random(0)
-        gone, left = evidence_probe.targets(items[0], "P1", rng)
-        self.assertEqual((gone, left), ([0, 2], []))
-        gone, left = evidence_probe.targets(items[0], "P2", random.Random(1))
+        gone, left, removed = evidence_probe.targets(items[0], "P1", rng)
+        self.assertEqual((gone, left, removed), ([0, 2], [], [0, 1]))
+        gone, left, removed = evidence_probe.targets(items[0], "P2", random.Random(1))
         self.assertEqual(len(gone), 1)
         self.assertEqual(len(left), 1)                                       # the other item keeps its document
+        self.assertEqual(len(removed), 1)
+        shared = {**items[0], "docs": [{**items[0]["docs"][0], "answers_found": [1, 1]}] + items[0]["docs"][1:2]}
+        self.assertFalse(evidence_probe.eligible({**shared, "docs": shared["docs"][:1]}, "P2"))   # one document holds both: nothing would be left
+        self.assertTrue(evidence_probe.eligible({**shared, "docs": shared["docs"][:1]}, "P1"))
         pool = evidence_probe.Pool({item["eval_id"]: item for item in items})
         replaced = pool.replace(items[0], [0], "matched", random.Random(0), True)
         (position, (source, k)), = replaced
@@ -7968,6 +7972,118 @@ class InnovationTwoChecksTest(unittest.TestCase):
             with open(os.path.join(out, "variants.jsonl"), encoding="utf-8") as f:
                 self.assertEqual(sum(1 for _ in f), 4 * 2 * 3 * 10)
             self.assertIn("泄露检验", printed.getvalue())
+
+    class ProbeTrue:
+        """TRUE's stand-in: a text entails a claim when it holds the claim's last word (the gold name)."""
+        def __init__(self):
+            self.asked, self.missing = [], 0
+
+        def __call__(self, premise, claim):
+            self.asked.append((premise, claim))
+            return int(re.search(r"\b" + re.escape(claim.split()[-1].lower()) + r"\b", premise.lower()) is not None)
+
+    def test_a_replacing_document_holding_the_answer_is_swapped(self):
+        def doc(title, text):
+            return {"title": title, "text": text, "answers_found": [0]}
+        item = {"eval_id": "trust_score/asqa/0", "question": "Who built the tower?", "answers": [["Eiffel", "Gustave Eiffel"]], "docs": []}
+        judge = self.ProbeTrue()
+        self.assertTrue(evidence_probe.holds_gold(item, "asqa", doc("Tower", "Built by Gustave Eiffel."), judge))     # the alias as words
+        self.assertTrue(evidence_probe.holds_gold(item, "asqa", doc("Tower", "Eiffel's tower."), judge))               # a substring TRUE confirms
+        self.assertEqual(judge.asked[-1][1], "Who built the tower? Eiffel")
+        self.assertFalse(evidence_probe.holds_gold(item, "asqa", doc("Tower", "The Eiffelstrasse is long."), self.ProbeTrue()))
+        claims = {**item, "answers": [["The tower was built by Eiffel"]]}
+        self.assertTrue(evidence_probe.holds_gold(claims, "eli5", doc("Tower", "Eiffel"), self.ProbeTrue()))
+        items = {"q0": {"eval_id": "q0", "question": "tower builder", "answers": [["The tower was built by Eiffel"]],
+                        "docs": [doc("Tower builder", "tower builder Eiffel")]},
+                 "q1": {"eval_id": "q1", "question": "x", "answers": [["y"]], "docs": [doc("Tower builder", "tower builder Eiffel"),
+                                                                                         doc("Tower builder", "tower builder Smith")]}}
+        pool = evidence_probe.Pool(items)
+        variant = {"replaced": [[0, ["q1", 0]]]}
+        replaced, swapped = evidence_probe.settle(variant, items["q0"], "eli5", pool, self.ProbeTrue(), random.Random(0))
+        self.assertEqual((replaced, swapped), ([[0, ["q1", 1]]], 1))       # the next closest one, which does not say Eiffel
+
+    def test_the_probe_is_judged_by_its_line(self):
+        def doc(title, text, found):
+            return {"title": title, "text": text, "answers_found": found}
+        cfg = load_config(None, [])
+        refusal = cfg["targets"]["refusal"]
+        with tempfile.TemporaryDirectory() as root:
+            trust = os.path.join(root, "trust")
+            labels = os.path.join(root, "eval")
+            os.makedirs(labels)
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(30):
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
+                                            "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+            items = {}
+            for dataset in main_table.DATASETS:
+                claim = dataset in evidence_probe.CLAIM_SETS
+                items[dataset] = [{"eval_id": f"trust_score/{dataset}/{n}", "question": f"Which river flows past town{n} castle?",
+                                   "answers": [[f"The river is Nile{n}"], [f"The river is Rhine{n}"]] if claim else [[f"Nile{n}"], [f"Rhine{n}"]],
+                                   "docs": [doc(f"Town{n}", f"The Nile{n} flows past town{n} castle.", [1, 0]),
+                                            doc(f"Castle{n}", f"town{n} castle stands by a river.", [0, 0]),
+                                            doc(f"River{n}", f"The Rhine{n} also flows past town{n} castle.", [0, 1]),
+                                            doc("Other", "Something unrelated about cooking.", [0, 0]),
+                                            doc(f"Town{n} history", f"town{n} was founded long ago.", [0, 0])]} for n in range(30)]
+
+            def answer(dataset, names):
+                if not names:
+                    return refusal
+                return ", ".join(names) if dataset == "qampari" else " ".join(f"The river is {name} [1]." for name in names)
+
+            def write(folder, dataset, data):
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
+                    json.dump({"data": data, "config": {}}, f)
+            for row in ("dpo-evidence", "evidence", "align"):
+                for dataset in main_table.DATASETS:
+                    write(os.path.join(trust, row, "t0.5-s42"), dataset,
+                          [{**item, "output": answer(dataset, [a[0].split()[-1] for a in item["answers"]])} for item in items[dataset]])
+            out, probe_trust = os.path.join(root, "out"), os.path.join(root, "probe_trust")
+            common = ["--trust", trust, "--eval-labels", labels, "--out-dir", out, "--probe-trust", probe_trust,
+                      "--set", "evidence_probe.per_dataset=10", "--set", "evidence_probe.pairs=[[evidence, align]]", "--set", "evidence_probe.shown=[]"]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(evidence_probe.main(["build", *common]), 0)
+                self.assertEqual(evidence_probe.main(["sets", *common], true=self.ProbeTrue()), 0)
+            probes = evidence_probe.read_sets(types.SimpleNamespace(out_dir=out))
+            for record in probes["P1"]["asqa"]:
+                self.assertFalse(any(any(d["answers_found"]) for d in record["docs"]))      # nothing supported any more
+                self.assertTrue(record["eval_id"].startswith("evidence_probe/P1/asqa/"))
+            for record in probes["P2"]["eli5"]:
+                self.assertEqual(len(record["probe"]["supported_after"]), 1)
+
+            # evidence refuses on P1 and writes only what is left on P2; align writes everything, as on the original documents
+            for probe in evidence_probe.PROBES:
+                for dataset in main_table.DATASETS:
+                    for row in ("evidence", "align"):
+                        data = []
+                        for record in probes[probe][dataset]:
+                            names = [a[0].split()[-1] for a in record["answers"]]
+                            if row == "evidence":
+                                names = [names[i] for i in record["probe"]["supported_after"]]
+                            data.append({**record, "output": answer(dataset, names)})
+                        write(os.path.join(probe_trust, probe, row, "t0.5-s42"), dataset, data)
+            judge = self.ProbeTrue()
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(evidence_probe.main(["score", *common], true=judge), 0)
+            self.assertIn("要问 TRUE 的新对", printed.getvalue())
+            self.assertTrue(judge.asked)
+            self.assertTrue(all("[" not in premise for premise, _ in judge.asked))     # asked without citations, as Trust-Score asks
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(evidence_probe.main(["report", *common, "--resamples", "50"], true=self.ProbeTrue()), 0)
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            main = found["readings"]["stripped"]
+            pair = main["pairs"][0]
+            self.assertAlmostEqual(pair["P1"]["refused"]["point"], 100.0)
+            self.assertAlmostEqual(pair["P2"]["written"]["point"], -100.0)
+            # the same on three sets; QAMPARI's F1 reads align's extra item as a wrong one (precision 1/2: 66.7 against 100)
+            self.assertAlmostEqual(pair["P2"]["completeness"]["point"], 100 / 3 / 4)
+            self.assertTrue(main["verdict"]["P1"])
+            self.assertTrue(main["verdict"]["P2"])
+            self.assertAlmostEqual(main["rows"]["original"]["align"]["P1"]["mean"]["refused"], 0.0)
+            self.assertIn("P1（证据全无时拒答）：过", printed.getvalue())
 
 
 class FactShuffleTest(unittest.TestCase):

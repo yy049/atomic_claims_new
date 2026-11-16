@@ -4,13 +4,15 @@
 # row, with its output in logs/trust-<generate|score|auroc|sc-sample|sc-ptrue>-<row>-<timestamp>.out. auroc runs
 # scripts/evaluation/refusal_auroc.py score (the refusal's log probability, for the AUROC; as generate for the GPUs);
 # sc-sample and sc-ptrue run scripts/evaluation/sufficient_context.py sample / ptrue for a start row of
-# Sufficient Context (20 more answers per question; P(True) of each, both raters one after the other).
+# Sufficient Context (20 more answers per question; P(True) of each, both raters one after the other). probe runs
+# scripts/evaluation/evidence_probe.py generate (experiment C: the row on both probes' sets, at posthoc.run).
 #
 #   bash scripts/evaluation/run_trust_score.sh generate base align evidence trustalign align-seed43 evidence-seed43
 #   TEMPERATURE=0.1 SEEDS=42 bash scripts/evaluation/run_trust_score.sh generate trustalign evidence align
 #   bash scripts/evaluation/run_trust_score.sh score base align evidence trustalign align-seed43 evidence-seed43
 #   bash scripts/evaluation/run_trust_score.sh auroc align evidence trustalign
 #   bash scripts/evaluation/run_trust_score.sh sc-sample dpo-evidence dpo-evidence-seed43 trustalign
+#   bash scripts/evaluation/run_trust_score.sh probe evidence align evidence-seed43 align-seed43
 #   python scripts/evaluation/trust_score.py report             # afterwards, anywhere (the results are small)
 #
 # generate runs every seed of the row (trust.seeds, or SEEDS="42 43") at trust.temperature (or
@@ -25,11 +27,11 @@
 # Follow a run: tail -f <its output>   Stop it: kill -- -<pid>
 
 set -euo pipefail
-[ $# -ge 2 ] || { echo "usage: run_trust_score.sh <generate|score|auroc|sc-sample|sc-ptrue> <row> [more rows]"; exit 1; }
+[ $# -ge 2 ] || { echo "usage: run_trust_score.sh <generate|score|auroc|sc-sample|sc-ptrue|probe> <row> [more rows]"; exit 1; }
 MODE=$1
 shift
-case "$MODE" in generate|score|auroc|sc-sample|sc-ptrue) ;;
-    *) echo "ERROR: the first argument is generate, score, auroc, sc-sample or sc-ptrue, not $MODE"; exit 1;; esac
+case "$MODE" in generate|score|auroc|sc-sample|sc-ptrue|probe) ;;
+    *) echo "ERROR: the first argument is generate, score, auroc, sc-sample, sc-ptrue or probe, not $MODE"; exit 1;; esac
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO"
 CONDA_ENV=${CONDA_ENV:-trust_eval}
@@ -72,6 +74,8 @@ for ROW in "$@"; do
         COMMAND=(scripts/evaluation/refusal_auroc.py score "$ROW")
     elif [ "$MODE" = sc-sample ] || [ "$MODE" = sc-ptrue ]; then
         COMMAND=(scripts/evaluation/sufficient_context.py "${MODE#sc-}" "$ROW")
+    elif [ "$MODE" = probe ]; then
+        COMMAND=(scripts/evaluation/evidence_probe.py generate "$ROW")
     else
         COMMAND=(scripts/evaluation/trust_score.py "$MODE" "$ROW" ${EXTRA[@]+"${EXTRA[@]}"})
     fi

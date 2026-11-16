@@ -1168,7 +1168,21 @@ python scripts/evaluation/evidence_probe.py build       # 本地即可：outputs
 
 - **A0：** 部分证据题上只换训练目标的两组（evidence 对 align），原样和接闸门，报差和区间。
 - **E17：** 复制度照 ASC 的定义：和提示中文档至少连续 5 个词逐字相同的部分，占一句的一半以上算照抄。分开报照抄句和自写句的 MiniCheck 无据率，看闸门降无据率是不是只靠多留照抄的句子。设置在 `copy_rate`。
-- **探针：** 每集 100 道部分证据题，P1 换掉全部支持文档，P2 换掉一个答案项的支持文档。删除、随机替换、词重合匹配的替换三种改法各造一份，看表面特征能不能看出"被改过"。设置在 `evidence_probe`。
+- **探针：** P1 换掉全部支持文档，P2 换掉一个答案项的支持文档。每集、每种探针各抽 100 道部分证据题；P2 只抽拿走一项后别的项还有支持的题（ELI5 只有 19 道）。删除、随机替换、词重合匹配的替换三种改法各造一份，看表面特征能不能看出"被改过"。设置在 `evidence_probe`。
+
+### 实验 C：证据不足探针（计划 11-15、11-16）
+
+```bash
+python scripts/evaluation/evidence_probe.py build                     # 不用卡：variants.jsonl、leakage.md
+python scripts/evaluation/evidence_probe.py sets                      # 卡（TRUE），trust_eval 环境：核替换文档，写 outputs_evidence_probe/sets/<P1|P2>/
+bash scripts/evaluation/run_trust_score.sh probe evidence align evidence-seed43 align-seed43 dpo-evidence dpo-evidence-seed43 trustalign
+python scripts/evaluation/evidence_probe.py score                     # 卡（TRUE）：ELI5、ExpertQA 的回答对标准陈述
+python scripts/evaluation/evidence_probe.py report                    # 任何地方：outputs_evidence_probe/report.md
+```
+
+- **题：** 用 build 的词重合匹配替换。`sets` 照 Trust-Align 给评测集标 `answers_found` 的办法核每篇替换进来的文档：ASQA、QAMPARI 是别名在文中且 TRUE 确认（别名作为整词出现也算），ELI5、ExpertQA 是 TRUE 判它支持某条标准陈述。含答案的换成下一篇最接近的。替换文档的标记全为 0，核完再报一次泄露检验。
+- **生成：** 第 15 步的 `trust_score.py generate` 原样，在 `posthoc.run`（t0.5-s42）上，输出到 `outputs_probe_trust/<探针>/<行>/t0.5-s42/`。探针题的 `eval_id` 是 `evidence_probe/<探针>/<集>/<序号>`。
+- **判：** 去掉标记和缺答句以后的回答，evidence − align，两次训练都要过：P1 拒答率差下界 > 0；P2 被拿走的项写出率差上界 < 0，且仍有支持的项回答完整度差下界 > −5。四个集各自平均再平均，各集内按题重抽样。dpo-evidence、Trust-Align 公开模型和原文档上的同一批题只报。设置在 `evidence_probe`。
 
 ### 实验 B：判定挑的事实对随机挑的事实（计划 11-15、11-16）
 
