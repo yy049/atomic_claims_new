@@ -214,6 +214,19 @@ verifier_sweep:                   # 第 2 项：NLI 校验器删句子，对闸�
   thresholds: [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95]   # 外加 0（不删）
   also: [0.50]                    # 只报不判（11-10 看过结果后加）：每个校验器在自己的默认阈值上对闸门的差和区间
 
+evidence_vs_align:                # A0（计划 11-15；scripts/evaluation/evidence_vs_align.py）：部分证据题上只换训练目标的两组，原样和接闸门；只报不判（看过点估计后加）
+  pairs: [[evidence, align], [evidence-seed43, align-seed43], [evidence+gated, align+gated], [evidence-seed43+gated, align-seed43+gated]]
+
+copy_rate:                        # E17（计划 11-02 定做，11-16 做；scripts/evaluation/copy_rate.py）：复制度，照 ASC（arXiv:2610.18442 第 3、6.1 节）；只报不判
+  min_words: 5                    # 和提示里的文档至少连续这么多个词逐字相同才算匹配（ASC 的 m）
+  threshold: 0.5                  # 一句里落在匹配里的词占比不小于它就算照抄，否则算自写（ASC 的 τ）
+  pairs: [[prompt-base, prompt-base+gated], [prompt-qwen, prompt-qwen+gated], [trustalign, trustalign+gated], [selfrag, selfrag+gated], [thinkcite, thinkcite+gated], [dpo-evidence, dpo-evidence+gated], [dpo-evidence-seed43, dpo-evidence-seed43+gated], [evidence, align], [evidence-seed43, align-seed43]]   # 前后两行之差（后 − 前）
+
+evidence_probe:                   # 实验 C（计划 11-15、11-16；scripts/evaluation/evidence_probe.py）：证据不足探针；先做泄露检验（不用卡），再定构造和线
+  per_dataset: 100                # 每个评测集从部分证据题里抽多少道
+  seed: 0
+  leak_line: 0.75                 # 一个表面特征区分"改过的"和原题的 AUROC 达到它，算明显泄露（11-15 写给用户的线）
+
 verifiers:                        # 现成的校验器，第 2、6 项的对手（计划 11-09；scripts/evaluation/verifiers.py）
   hhem:                           # HHEM-2.1-Open（vectara/hallucination_evaluation_model，Apache-2.0）：推理照它的代码另写，它仓库里的代码不执行（用户 11-09）
     model: /data/t_2014041/models/hallucination_evaluation_model   # download_model.py 下载这个提交

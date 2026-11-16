@@ -1158,6 +1158,18 @@ python scripts/evaluation/gate_cost.py report            # 任何地方：report
 - **TRUE 逐句过滤：** 第 2 项打分的单位 × 5 篇文档。**生成（参照）：** 生成时记下的 token。
 - 只数调用和 token，不计时。算力约为 2 × 参数 × token，只表示量级。`gate --mock --limit N` 用假模型走通管道。
 
+### 创新点二的三项检查（计划 11-15、11-16，都不用卡）
+
+```bash
+python scripts/evaluation/evidence_vs_align.py report   # 要 nltk：outputs_evidence_vs_align/（A0，只报不判）
+python scripts/evaluation/copy_rate.py report           # 要 nltk：outputs_copy_rate/（E17 复制度，只报不判）
+python scripts/evaluation/evidence_probe.py build       # 本地即可：outputs_evidence_probe/variants.jsonl、leakage.md（探针的变体和泄露检验）
+```
+
+- **A0：** 部分证据题上只换训练目标的两组（evidence 对 align），原样和接闸门，报差和区间。
+- **E17：** 复制度照 ASC 的定义：和提示中文档至少连续 5 个词逐字相同的部分，占一句的一半以上算照抄。分开报照抄句和自写句的 MiniCheck 无据率，看闸门降无据率是不是只靠多留照抄的句子。设置在 `copy_rate`。
+- **探针：** 每集 100 道部分证据题，P1 换掉全部支持文档，P2 换掉一个答案项的支持文档。删除、随机替换、词重合匹配的替换三种改法各造一份，看表面特征能不能看出"被改过"。设置在 `evidence_probe`。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。

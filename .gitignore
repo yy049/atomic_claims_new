@@ -31,6 +31,7 @@ data_extra/
 .vscode/
 /annotation/
 /docs/draws/
+/docs/questions/
 /docs/atomic_claims_架构图_初版_v1.*
 /docs/atomic_claims_架构图_v2.*
 /docs/atomic_claims_架构图_v3.*

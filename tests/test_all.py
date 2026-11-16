@@ -34,7 +34,8 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv, stability_probe, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (bin_to_safetensors, download_model, eval_overlap, gap_pilot, gate_cost, gate_vs_filter, main_table, minicheck_judge,
+from scripts.evaluation import (bin_to_safetensors, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, gap_pilot,
+                                 gate_cost, gate_vs_filter, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
@@ -7858,6 +7859,116 @@ class StrictGateTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(strict_gate.main(argv, split=split), 1)
             self.assertIn("还没打分", err.getvalue())
+
+class InnovationTwoChecksTest(unittest.TestCase):
+    """A0 (evidence_vs_align), E17 (copy_rate) and the leakage check of experiment C (evidence_probe), plan 11-15, 11-16."""
+    SPLIT = staticmethod(WholeQuestionTest.SPLIT)
+    Asked = WholeQuestionTest.Asked
+
+    def run_fixture(self, root, rows, lyon, module, *extra):
+        trust, labels, _, _ = WholeQuestionTest.fixture(self, root, 40, rows, lyon)
+        out = os.path.join(root, "out")
+        argv = ["report", "--trust", trust, "--eval-labels", labels, "--out-dir", out, "--resamples", "50",
+                "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}", *extra]
+        with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = module.main(argv, split=self.SPLIT)
+        self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+        with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+            return json.load(f), printed.getvalue()
+
+    def test_evidence_against_align_is_shown_with_intervals(self):
+        lyon = lambda n: n % 3 == 0             # noqa: E731
+        with tempfile.TemporaryDirectory() as root:
+            rows = {"evidence": lambda n: "Paris is here [1]", "align": lambda n: "Lyon is there [1]" if lyon(n) else "Paris is here [1]"}
+            found, printed = self.run_fixture(root, rows, lyon, evidence_vs_align, "--set", "evidence_vs_align.pairs=[[evidence, align]]")
+        d = found["scopes"]["长答案三集"]["pairs"][0]["difference"]
+        # align says Lyon in 14 of 40 answers: unsupported and incomplete there
+        self.assertAlmostEqual(d["risk_minicheck"]["point"], -35.0)
+        self.assertAlmostEqual(d["coverage"]["point"], 35.0 / 3)          # only ASQA reads the words: the stand-in TRUE vouches for "Paris" anywhere
+        self.assertAlmostEqual(d["answered"]["point"], 0.0)
+        self.assertLess(d["risk_minicheck"]["span"][1], 0)
+        self.assertIn("只报不判", printed)
+
+    def test_copy_share_follows_asc(self):
+        grams = copy_rate.passage_grams([{"title": "Lake", "text": "the lake lies north of the old town near the river"}], 5)
+        tokens = copy_rate.words("It lies north of the old town today.")
+        self.assertEqual(copy_rate.covered(tokens, grams, 5), 6)          # "lies north of the old town": six of eight words
+        self.assertEqual(copy_rate.covered(copy_rate.words("north of the old"), grams, 5), 0)   # four words never match
+        item = {"docs": [{"title": "Lake", "text": "the lake lies north of the old town near the river"}]}
+
+        class Judge:
+            def get(self, passage, claim):
+                return int("north" in claim)
+        sentences = ["The lake lies north of the old town [1].", "It is very deep [1].", "It is famous (uncertain) [1]."]
+        found, unjudged = copy_rate.answer_figures(item, sentences, Judge(), "(uncertain)", 5, 0.5)
+        self.assertEqual(unjudged, 0)
+        self.assertEqual((found["copied"], found["unsupported_authored"], found["unsupported_copied"]), (0.5, 1.0, 0.0))  # the marked one is left out
+        means = copy_rate.scope_mean({"eli5": [found, {"answered": 0}]}, ("eli5",))
+        self.assertEqual((means["answered"], means["copied"]), (50.0, 50.0))
+
+    def test_the_gate_against_copying_is_differenced(self):
+        lyon = lambda n: n % 3 == 0             # noqa: E731
+        with tempfile.TemporaryDirectory() as root:
+            rows = {"dpo-evidence": lambda n: "Lyon is there [1]" if lyon(n) else "Paris is here [1]", "dpo-evidence+gated": lambda n: "Paris is here [1]"}
+            found, printed = self.run_fixture(root, rows, lyon, copy_rate, "--set", "copy_rate.pairs=[[dpo-evidence, dpo-evidence+gated]]")
+        d = found["pairs"][0]["difference"]
+        self.assertAlmostEqual(d["unsupported_authored"]["point"], -35.0)    # every sentence is authored: the documents are too short to copy from
+        self.assertAlmostEqual(d["copy"]["point"], 0.0)
+        self.assertIn("复制度", printed)
+
+    def test_the_probe_variants_and_their_leakage(self):
+        def doc(title, text, found):
+            return {"title": title, "text": text, "answers_found": found}
+        items = []
+        for n in range(30):
+            items.append({"eval_id": f"trust_score/asqa/{n}", "question": f"Which river flows past town{n} castle?", "answers": [[f"Nile{n}"], [f"Rhine{n}"]],
+                          "docs": [doc(f"Town{n}", f"The Nile{n} flows past town{n} castle.", [1, 0]),
+                                   doc(f"Castle{n}", f"town{n} castle stands by a river.", [0, 0]),
+                                   doc(f"River{n}", f"The Rhine{n} also flows past town{n} castle.", [0, 1]),
+                                   doc("Other", "Something unrelated about cooking.", [0, 0]),
+                                   doc(f"Town{n} history", f"town{n} was founded long ago.", [0, 0])]})
+        rng = random.Random(0)
+        gone, left = evidence_probe.targets(items[0], "P1", rng)
+        self.assertEqual((gone, left), ([0, 2], []))
+        gone, left = evidence_probe.targets(items[0], "P2", random.Random(1))
+        self.assertEqual(len(gone), 1)
+        self.assertEqual(len(left), 1)                                       # the other item keeps its document
+        pool = evidence_probe.Pool({item["eval_id"]: item for item in items})
+        replaced = pool.replace(items[0], [0], "matched", random.Random(0), True)
+        (position, (source, k)), = replaced
+        self.assertEqual(position, 0)
+        self.assertNotEqual(source, items[0]["eval_id"])
+        self.assertNotIn("Nile0", pool.docs[[d[:2] for d in pool.docs].index((source, k))][2]["text"])
+        self.assertEqual(evidence_probe.auroc([1, 1, 1], [5, 5, 5]), 1.0)
+        self.assertEqual(evidence_probe.auroc([1, 2], [2, 1]), 0.5)
+        with tempfile.TemporaryDirectory() as root:
+            folder = os.path.join(root, "trust", "dpo-evidence", "t0.5-s42")
+            os.makedirs(folder)
+            for dataset in main_table.DATASETS:
+                data = [{**item, "eval_id": item["eval_id"].replace("asqa", dataset)} for item in items]
+                with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
+                    json.dump({"data": data, "config": {}}, f)
+            labels = os.path.join(root, "eval")
+            os.makedirs(labels)
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(30):
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": [1, 0]},
+                                            "claims": [{"label": "1"}, {"label": "3"}]}) + "\n")
+            out = os.path.join(root, "out")
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                code = evidence_probe.main(["build", "--trust", os.path.join(root, "trust"), "--eval-labels", labels, "--out-dir", out,
+                                            "--set", "evidence_probe.per_dataset=10"])
+            self.assertEqual(code, 0)
+            with open(os.path.join(out, "leakage.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            self.assertEqual(found["leakage"]["P1 delete"]["documents"], 1.0)   # dropping documents shows in their number
+            self.assertTrue(found["leaks"]["P1 delete"])
+            self.assertEqual(found["counts"]["eli5 P1 matched unchecked"], 10)  # claim sets: replacements still to check with TRUE
+            with open(os.path.join(out, "variants.jsonl"), encoding="utf-8") as f:
+                self.assertEqual(sum(1 for _ in f), 4 * 2 * 3 * 10)
+            self.assertIn("泄露检验", printed.getvalue())
+
 
 class GateVsFilterTest(unittest.TestCase):
     SPLIT = staticmethod(lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s])
