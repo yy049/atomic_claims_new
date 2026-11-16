@@ -1170,6 +1170,18 @@ python scripts/evaluation/evidence_probe.py build       # 本地即可：outputs
 - **E17：** 复制度照 ASC 的定义：和提示中文档至少连续 5 个词逐字相同的部分，占一句的一半以上算照抄。分开报照抄句和自写句的 MiniCheck 无据率，看闸门降无据率是不是只靠多留照抄的句子。设置在 `copy_rate`。
 - **探针：** 每集 100 道部分证据题，P1 换掉全部支持文档，P2 换掉一个答案项的支持文档。删除、随机替换、词重合匹配的替换三种改法各造一份，看表面特征能不能看出"被改过"。设置在 `evidence_probe`。
 
+### 实验 B：判定挑的事实对随机挑的事实（计划 11-15、11-16）
+
+```bash
+bash scripts/cluster/run_job.sh factshuffle                                          # 卡（Qwen、NLI）：outputs_label_full/targets_factshuffle.jsonl
+python scripts/train/export_training.py outputs_label_full --rules evidence-factshuffle   # 导出
+bash scripts/train/run_train.sh evidence-factshuffle; SEED=43 bash scripts/train/run_train.sh evidence-factshuffle
+python scripts/evaluation/factshuffle_report.py report                               # 要 nltk：outputs_factshuffle/report.md
+```
+
+- **打乱版目标：** 和 evidence-plain 一样作答或拒答、写一样多的事实（确定、不确定各几条也一样）、每句引一样多的文档。只有写哪几条换成从这条记录的全部陈述里随机抽，引用的文档也随机挑。Qwen 用同一个提示词写，不做写后核对。
+- **判：** ELI5、ExpertQA 两集平均的 TRUST 和 MiniCheck 无据率。evidence-plain 对打乱版，同 seed 配对，都用第 408 步，还要超过训练噪声。设置在 `factshuffle_report`。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。

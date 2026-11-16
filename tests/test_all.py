@@ -34,12 +34,12 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv, stability_probe, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (bin_to_safetensors, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, gap_pilot,
+from scripts.evaluation import (bin_to_safetensors, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, factshuffle_report, gap_pilot,
                                  gate_cost, gate_vs_filter, main_table, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
-from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, ta_lineage
+from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, factshuffle, ta_lineage
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -7968,6 +7968,101 @@ class InnovationTwoChecksTest(unittest.TestCase):
             with open(os.path.join(out, "variants.jsonl"), encoding="utf-8") as f:
                 self.assertEqual(sum(1 for _ in f), 4 * 2 * 3 * 10)
             self.assertIn("泄露检验", printed.getvalue())
+
+
+class FactShuffleTest(unittest.TestCase):
+    """Experiment B (plan 11-15, 11-16): scripts/train/factshuffle.py, export_training's evidence-factshuffle and
+    scripts/evaluation/factshuffle_report.py."""
+
+    class WriterLLM:
+        async def chat_json(self, messages, schema, name, max_tokens=None, temperature=None):
+            assert name == "write_answer", name
+            facts = [line for line in messages[-1]["content"].splitlines() if line[:1].isdigit()]
+            return {"sentences": [{"text": line.split(") ", 1)[1], "facts": [n]} for n, line in enumerate(facts, 1)]}
+
+    @staticmethod
+    def setup():
+        cfg = load_config()
+        cfg["nli"]["backend"] = "mock"
+        cfg["targets"]["audit"] = False
+        doc = GateVsFilterTest.doc
+        claim = GateVsFilterTest.claim
+        gold = {"id": "align/train/1", "dataset": "asqa", "question": "Who wrote Hallelujah?", "ask_points": ["Who wrote Hallelujah?"],
+                "evidence_key": "k1", "docs": [{"title": f"D{n}", "text": "x"} for n in range(5)],
+                "claims": [claim("g0", "Cohen wrote Hallelujah.", 0, [doc(1, True, True)]),
+                           claim("g1", "Hallelujah came out in 1984.", 0, [doc(1, False, False)]),
+                           claim("g2", "Cohen was Canadian.", 0, [doc(2, True, True)], hits=()),
+                           claim("g3", "Hallelujah was covered by Buckley.", 0, [doc(3, True, True)])]}
+        response = {"chosen": {"refusal": True, "claims": [], "text": "I apologize."}}
+        return cfg, gold, response
+
+    def evidence_target(self, cfg, gold, response):
+        stats = {}
+
+        async def go():
+            writer = targets.Writer(cfg, self.WriterLLM(), NLIService(cfg["nli"], stats), stats)
+            return writer, {**await writer.target(gold, response), "dataset": gold["dataset"], "question": gold["question"], "id": gold["id"]}
+        return asyncio.run(go())
+
+    def test_the_shuffled_target_keeps_how_much_and_how_it_cites(self):
+        cfg, gold, response = self.setup()
+        writer, target = self.evidence_target(cfg, gold, response)
+        behaviour, text, levels, cites, form = factshuffle.plan(target, cfg["targets"])
+        self.assertEqual((behaviour, levels, cites, form), ("answer", ["1", "1"], [1, 1], "prose"))   # g0 and g3: supported and on the ask-point
+        self.assertNotIn("(uncertain)", text)
+        pool = factshuffle.candidates(gold, response, cfg["targets"]["sources"], "prose")
+        self.assertEqual(len(pool), 4)                                      # every claim, whatever its label
+
+        def made():
+            return asyncio.run(factshuffle.shuffled(writer, gold, response, cfg["targets"], 42, (behaviour, text, levels, cites, form)))
+        first = made()
+        self.assertEqual(first, made())                                     # the seed fixes the draw and the citations
+        self.assertEqual((first["behaviour"], len(first["facts"]), first["levels"], first["drawn_from"]), ("answer", 2, ["1", "1"], 4))
+        self.assertTrue(set(first["facts"]) <= set(pool))
+        self.assertEqual([len(c) for c in first["citations"]], [1, 1])      # as many as evidence's sentences cite
+        self.assertTrue(all(1 <= d <= 5 for c in first["citations"] for d in c))
+        refused = asyncio.run(factshuffle.shuffled(writer, gold, response, cfg["targets"], 42, ("refuse", "", [], [], "prose")))
+        self.assertEqual(refused["text"], cfg["targets"]["refusal"])
+        listed = asyncio.run(factshuffle.shuffled(None, {**gold, "dataset": "qampari", "claims": [
+            {**c, "answer": name} for c, name in zip(gold["claims"], ["Cohen", "Buckley", "Cale", "Wainwright"])]}, response,
+            cfg["targets"], 42, ("answer", "", ["1", "4"], [2], "list")))
+        self.assertEqual(len(listed["facts"]), 2)
+        self.assertTrue(listed["text"].endswith("."))
+        self.assertEqual([len(c) for c in listed["citations"]], [2, 2])
+
+    def test_export_takes_the_shuffled_texts_only_from_the_same_targets(self):
+        cfg, gold, response = self.setup()
+        _, target = self.evidence_target(cfg, gold, response)
+        target["chosen_refuses"] = False
+        plain = targets.render(export_training.settled(target, "evidence", cfg["targets"]), cfg["targets"], marks=False)
+        entries = [(gold["id"], target, "train", "chosen")]
+        shuffled = {gold["id"]: {"id": gold["id"], "text": "Something else [2].", "behaviour": "answer", "evidence_text": plain}}
+        found = export_training.positives(entries, "evidence-factshuffle", cfg["targets"], 0, shuffled)
+        self.assertEqual(found[gold["id"]], ("Something else [2].", "answer"))
+        with self.assertRaises(ValueError):                                 # made from another evidence target
+            export_training.positives(entries, "evidence-factshuffle", cfg["targets"], 0,
+                                      {gold["id"]: {**shuffled[gold["id"]], "evidence_text": "Old text."}})
+        with self.assertRaises(ValueError):                                 # missing
+            export_training.positives(entries, "evidence-factshuffle", cfg["targets"], 0, {})
+
+    def test_the_report_judges_by_both_measures_and_the_noise(self):
+        def pair(t_point, t_span, m_point, m_span):
+            return ("a", "b", {"trust": {"point": t_point, "span": t_span}, "unsupported": {"point": m_point, "span": m_span}})
+        noise = {"trust": 0.6, "unsupported": 1.0}
+        good = pair(+2.0, [0.5, 3.5], -4.0, [-6.0, -2.0])
+        self.assertEqual(factshuffle_report.verdict([good, good], noise)[0], "both")
+        small = pair(+0.4, [0.1, 0.8], -4.0, [-6.0, -2.0])                  # reliably above 0, but within the training noise
+        self.assertEqual(factshuffle_report.verdict([good, small], noise)[0], "minicheck_only")
+        self.assertEqual(factshuffle_report.verdict([good, pair(+2.0, [0.5, 3.5], -0.5, [-2.0, +1.0])], noise)[0], "true_only")
+        self.assertEqual(factshuffle_report.verdict([pair(0.1, [-1, 1], 0.2, [-1, 1])] * 2, noise)[0], "neither")
+        rows = object.__new__(factshuffle_report.Rows)
+        rows.index = {"eli5": ["q0", "q1", "q2"]}
+        rows.mc = {("x", "eli5"): {"q0": {"support_all_minicheck": 1.0}, "q1": {"support_all_minicheck": 0.0}, "q2": {"support_all_minicheck": None}}}
+        self.assertAlmostEqual(rows.unsupported("x", "eli5"), 50.0)
+        self.assertAlmostEqual(rows.unsupported("x", "eli5", [3, 1, 0]), 25.0)   # q0 drawn three times
+        self.assertAlmostEqual(rows.unsupported("x", "eli5", ids={"q1"}), 100.0)
+        self.assertEqual(load_config()["factshuffle_report"]["scope"], ["eli5", "expertqa"])
+        self.assertEqual(load_config()["trust"]["rows"]["evidence-factshuffle"]["model"], "outputs_models/sft-evidence-factshuffle/checkpoint-408")
 
 
 class GateVsFilterTest(unittest.TestCase):

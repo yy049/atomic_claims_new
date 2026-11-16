@@ -125,6 +125,7 @@ export:                           # 微调数据（scripts/train/export_training
                                               # 取该值时的目标回答；align = 数据集原来的正例（对照组）
   test_fraction: 0.05             # 按问题留作验证集的比例（同一问题的所有记录在同一边；各版本用同一个划分）
   shuffle_seed: 42                # 消融 evidence-shuffled 打乱标记用的随机种子（--rules evidence-plain evidence-shuffled 时导出）
+  factshuffle_seed: 42            # 实验 B：打乱版目标随机抽事实、挑引用的种子（scripts/train/factshuffle.py；计划 11-15、11-16）
   v2_datasets: [qampari]          # v2 的 SFT 加哪些数据集的新记录（scripts/train/export_v2.py；11-02 定只加 QAMPARI）
 
 gap_pilot:                        # 缺口的小试点（scripts/evaluation/gap_pilot.py；计划 11-02）：列要点和假设—检验
@@ -221,6 +222,13 @@ copy_rate:                        # E17（计划 11-02 定做，11-16 做；scri
   min_words: 5                    # 和提示里的文档至少连续这么多个词逐字相同才算匹配（ASC 的 m）
   threshold: 0.5                  # 一句里落在匹配里的词占比不小于它就算照抄，否则算自写（ASC 的 τ）
   pairs: [[prompt-base, prompt-base+gated], [prompt-qwen, prompt-qwen+gated], [trustalign, trustalign+gated], [selfrag, selfrag+gated], [thinkcite, thinkcite+gated], [dpo-evidence, dpo-evidence+gated], [dpo-evidence-seed43, dpo-evidence-seed43+gated], [evidence, align], [evidence-seed43, align-seed43]]   # 前后两行之差（后 − 前）
+
+factshuffle_report:               # 实验 B 的报告（scripts/evaluation/factshuffle_report.py；计划 11-15、11-16，线已确认）
+  pairs: [[evidence-plain, evidence-factshuffle], [evidence-plain-seed43-408, evidence-factshuffle-seed43]]   # 判：同 seed 配对，都是第 408 步
+  align: [[evidence-factshuffle, align], [evidence-factshuffle-seed43, align-seed43]]   # 只报：写法本身贡献多少
+  noise: [evidence-plain, evidence-plain-seed43-408]   # 训练噪声：evidence-plain 两次训练（第 408 步）之差
+  scope: [eli5, expertqa]         # 主张只限这两集（E2 看到提升以后选的，计划 11-15 写明）
+  sensitivity: []                 # 只报：按第 14b 步规则挑的检查点，跑了再填，例如 [[evidence-plain-seed43, evidence-factshuffle-seed43-sel]]
 
 evidence_probe:                   # 实验 C（计划 11-15、11-16；scripts/evaluation/evidence_probe.py）：证据不足探针；先做泄露检验（不用卡），再定构造和线
   per_dataset: 100                # 每个评测集从部分证据题里抽多少道
@@ -389,6 +397,10 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     evidence-shuffled: {model: outputs_models/sft-evidence-shuffled/checkpoint-240, shot: 0}  # 消融：标记打乱；第 14b 步按规则选第 240 步
     evidence-shuffled-408: {model: outputs_models/sft-evidence-shuffled/checkpoint-408, shot: 0}  # 敏感性检验：训练结束时的模型（10-21 定）
     evidence-plain-seed43: {model: outputs_models/sft-evidence-plain-seed43/checkpoint-340, shot: 0}  # plain 的第二次训练（和 evidence 的差在训练噪声以内，10-18 的规则）；第 14b 步选第 340 步
+    # 实验 B（计划 11-15、11-16）：两边都用训练结束的第 408 步
+    evidence-plain-seed43-408: {model: outputs_models/sft-evidence-plain-seed43/checkpoint-408, shot: 0}
+    evidence-factshuffle: {model: outputs_models/sft-evidence-factshuffle/checkpoint-408, shot: 0}
+    evidence-factshuffle-seed43: {model: outputs_models/sft-evidence-factshuffle-seed43/checkpoint-408, shot: 0}
     # DPO（第 18 步）：从 align、evidence 各自两次 SFT 出发；检查点按第 14b 步的规则选（10-27）
     dpo-align: {model: outputs_models/dpo-align-s42/checkpoint-148, shot: 0}
     dpo-evidence: {model: outputs_models/dpo-evidence-s42/checkpoint-60, shot: 0}
