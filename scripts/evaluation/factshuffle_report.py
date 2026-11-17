@@ -2,6 +2,7 @@
 choices of what to write train a better model than the same amount of facts drawn at random?
 
     python scripts/evaluation/factshuffle_report.py report     # anywhere (NLTK): <out dir>/report.json, report.md
+    python scripts/evaluation/factshuffle_report.py report --arm supportshuffle   # the stricter arm (plan, 11-17)
 
 Each pair of factshuffle_report.pairs is (evidence-plain at step 408, the shuffled arm at step 408), seed with seed.
 Two measures on factshuffle_report.scope (ELI5 and ExpertQA, every evaluation question; the mean of the sets):
@@ -19,9 +20,16 @@ than the noise, and (ii)'s below 0 (upper end) and larger in size than the noise
   only (ii) holds    "holds by the independent judge; TRUST shows no reliable difference"
   neither            innovation two shrinks to the marks' information
 Shown, not judged: the shuffled arm against align (factshuffle_report.align: what the writing contributes), every set
-apart, the partial-evidence questions (answer rate, completeness, MiniCheck), the pairs of factshuffle_report.sensitivity
-(checkpoints chosen by step 14b's rule) when set, and a set whose shuffled targets differ in mean length from
-evidence-plain's by more than 5% (targets_factshuffle_stats.json) is marked "control not strict" there.
+apart, F1_AC, the partial-evidence questions (answer rate, completeness, MiniCheck), the pairs of
+factshuffle_report.sensitivity (checkpoints chosen by step 14b's rule) when set, and a set whose shuffled targets
+differ in mean length from evidence-plain's by more than 5% (targets_factshuffle_stats.json) is marked "control not
+strict" there.
+
+--arm supportshuffle reads supportshuffle_report and targets_supportshuffle_stats.json instead, for the stricter arm
+whose facts are drawn only from the claims the fact gate passed (user, 11-17). Both arms' supported facts, so the
+line is TRUST alone (in both pairs above 0 and larger than the noise): "among supported claims, the gates' choice of
+on-topic ones helps too"; otherwise B's gain is mainly the fact gate's. MiniCheck is shown; supportshuffle_report.shown
+adds pairs to show (the stricter arm against B's, which splits B's gain into the two gates' parts).
 """
 import argparse
 import json
@@ -37,6 +45,13 @@ from scripts.evaluation import posthoc  # noqa: E402
 from scripts.evaluation.trust_score import _RUN, _json, figures as result_figures  # noqa: E402
 
 OUT_DIR = "outputs_factshuffle"
+MEASURES = ("trust", "unsupported", "f1_ac")
+ARMS = {    # --arm -> (config section, output dir, stats file, the measures the line reads, title)
+    "factshuffle": ("factshuffle_report", "outputs_factshuffle", "targets_factshuffle_stats.json", ("trust", "unsupported"),
+                    "实验 B：判定挑的事实对随机挑的事实"),
+    "supportshuffle": ("supportshuffle_report", "outputs_supportshuffle", "targets_supportshuffle_stats.json", ("trust",),
+                       "更严的 B：判定挑的事实对有据陈述里随机挑的事实"),
+}
 
 
 def runs(roots, row, temperature):
@@ -99,9 +114,12 @@ class Rows:
         if self.true.missing:
             self.problems.append(f"{self.true.missing} 条 TRUE 判定不在缓存里")
 
-    def trust(self, name, dataset, w=None):
-        values = [mt.trust_scores(cols, w)["TRUST"] for (n, _, d), cols in self.cols.items() if n == name and d == dataset]
+    def trust(self, name, dataset, w=None, key="TRUST"):
+        values = [mt.trust_scores(cols, w)[key] for (n, _, d), cols in self.cols.items() if n == name and d == dataset]
         return sum(values) / len(values) if values else None
+
+    def f1_ac(self, name, dataset, w=None):
+        return self.trust(name, dataset, w, "F1_AC")
 
     def unsupported(self, name, dataset, w=None, ids=None):
         figures = self.mc.get((name, dataset))
@@ -126,7 +144,7 @@ def differences(rows, pairs, datasets, draws):
     out = []
     for a, b in pairs:
         entry = {}
-        for measure in ("trust", "unsupported"):
+        for measure in MEASURES:
             x, y = rows.value(measure, a, datasets), rows.value(measure, b, datasets)
             seen = []
             for w in draws:
@@ -140,8 +158,9 @@ def differences(rows, pairs, datasets, draws):
     return out
 
 
-def verdict(found, noise):
-    """(which holds: "both" / "true_only" / "minicheck_only" / "neither", why) by the line."""
+def verdict(found, noise, judge=("trust", "unsupported")):
+    """(which holds: "both" / "true_only" / "minicheck_only" / "neither", why) by the line; with judge ("trust",),
+    the stricter arm's line: ("trust" / "neither", why)."""
     def ok_true(d):
         t = d["trust"]
         return t["span"] is not None and t["span"][0] > 0 and t["point"] > noise["trust"]
@@ -150,6 +169,10 @@ def verdict(found, noise):
         m = d["unsupported"]
         return m["span"] is not None and m["span"][1] < 0 and -m["point"] > noise["unsupported"]
     t_ok = all(ok_true(d) for _, _, d in found)
+    if tuple(judge) == ("trust",):
+        if t_ok:
+            return "trust", "在有据的陈述里，判定挑切题的也带来提升（回答关的作用）"
+        return "neither", "不过：B 的提升主要来自事实关；在有据陈述之内判定挑的和随机挑的差不可靠"
     m_ok = all(ok_mc(d) for _, _, d in found)
     if t_ok and m_ok:
         return "both", "提升来自判定本身"
@@ -161,9 +184,10 @@ def verdict(found, noise):
 
 
 def report(args, cfg):
-    settings = cfg["factshuffle_report"]
+    section, _, stats_name, judge, title = ARMS[args.arm]
+    settings = cfg[section]
     pairs = [tuple(p) for p in settings["pairs"]]
-    shown = [tuple(p) for p in settings["align"]] + [tuple(p) for p in settings.get("sensitivity") or []]
+    shown = [tuple(p) for key in ("align", "shown", "sensitivity") for p in settings.get(key) or []]
     noise_pair = tuple(settings["noise"])
     scope = list(settings["scope"])
     names = list(dict.fromkeys([n for p in pairs + shown for n in p] + list(noise_pair)))
@@ -182,11 +206,11 @@ def report(args, cfg):
                 w[i] += 1
             weights[dataset] = w
         draws.append(weights)
-    noise = {m: abs(rows.value(m, noise_pair[0], scope) - rows.value(m, noise_pair[1], scope)) for m in ("trust", "unsupported")}
+    noise = {m: abs(rows.value(m, noise_pair[0], scope) - rows.value(m, noise_pair[1], scope)) for m in MEASURES}
     main = differences(rows, pairs, scope, draws)
-    holds, why = verdict(main, noise)
+    holds, why = verdict(main, noise, judge)
     per_set = {d: differences(rows, pairs, [d], draws) for d in posthoc.DATASETS}
-    stats_path = os.path.join(args.run_dir, "targets_factshuffle_stats.json")
+    stats_path = os.path.join(args.run_dir, stats_name)
     not_strict = []
     if os.path.exists(stats_path):
         by = _json(stats_path)["by_dataset"]
@@ -197,15 +221,17 @@ def report(args, cfg):
         return None if None in values else sum(values) / len(values)
     partial_rows = {}
     for name in names:
-        answered, unsupported = [], []
+        answered, unsupported, completeness = [], [], []
         for d in scope:
             figures = rows.mc.get((name, d), {})
             chosen = [figures[q] for q in partial[d] if q in figures]
             answered.append(100 * sum(f["answered"] for f in chosen) / len(chosen) if chosen else None)
+            completeness.append(100 * sum(f["ac"] for f in chosen) / len(chosen) if chosen else None)
             unsupported.append(rows.unsupported(name, d, ids=partial[d]))
-        partial_rows[name] = {"answered": mean(answered), "unsupported": mean(unsupported)}
-    out = {"scope": scope, "resamples": args.resamples, "noise": noise, "holds": holds, "write": why, "not_strict": not_strict,
-           "levels": {n: {m: rows.value(m, n, scope) for m in ("trust", "unsupported")} for n in names},
+        partial_rows[name] = {"answered": mean(answered), "unsupported": mean(unsupported), "completeness": mean(completeness)}
+    out = {"arm": args.arm, "title": title, "judge": list(judge), "scope": scope, "resamples": args.resamples, "noise": noise,
+           "holds": holds, "write": why, "not_strict": not_strict,
+           "levels": {n: {m: rows.value(m, n, scope) for m in MEASURES} for n in names},
            "pairs": [{"ours": a, "theirs": b, **d} for a, b, d in main],
            "shown": [{"ours": a, "theirs": b, **d} for a, b, d in differences(rows, shown, scope, draws)],
            "per_set": {ds: [{"ours": a, "theirs": b, **d} for a, b, d in found] for ds, found in per_set.items()},
@@ -226,27 +252,32 @@ def _span(entry):
 
 
 def report_lines(out):
-    lines = ["# 实验 B：判定挑的事实对随机挑的事实（scripts/evaluation/factshuffle_report.py 生成，不要手改）", "",
+    judged = "只判 TRUST，MiniCheck 和 F1_AC 只报" if out.get("judge") == ["trust"] else "判 TRUST 和 MiniCheck，F1_AC 只报"
+    lines = [f"# {out.get('title', ARMS['factshuffle'][4])}（scripts/evaluation/factshuffle_report.py 生成，不要手改）", "",
              f"范围：{'、'.join(out['scope'])} 两集平均，全部评测题；重抽样 {out['resamples']} 次。两边都用第 408 步，同 seed 配对。"
-             "(i) TRUST（逐题重算，生成 seed 平均）；(ii) MiniCheck 判的全部句子无据率。判法见计划 11-15、11-16。", "",
+             f"TRUST 逐题重算、生成 seed 平均；无据率是 MiniCheck 判的全部句子。{judged}。判法见计划 11-15、11-16、11-17。", "",
              f"训练噪声（evidence-plain 两次训练之差）：TRUST {out['noise']['trust']:.2f}，无据率 {out['noise']['unsupported']:.2f}", "",
              f"**判定：** {out['write']}", ""]
     if out["not_strict"]:
         lines += [f"对照不严（打乱版的平均长度和 evidence-plain 差 5% 以上）：{'、'.join(out['not_strict'])}", ""]
-    lines += ["| 比较 | TRUST 差 | 无据率差 MiniCheck |", "|---|---|---|"]
+    head = ["| 比较 | TRUST 差 | 无据率差 MiniCheck | F1_AC 差 |", "|---|---|---|---|"]
+    lines += head
     for p in out["pairs"]:
-        lines.append(f"| {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} |")
-    lines += ["", "只报：", "", "| 比较 | TRUST 差 | 无据率差 MiniCheck |", "|---|---|---|"]
+        lines.append(f"| {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} | {_span(p['f1_ac'])} |")
+    lines += ["", "只报：", ""] + head
     for p in out["shown"]:
-        lines.append(f"| {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} |")
-    lines += ["", "各行的数（范围内两集平均）：", "", "| 行 | TRUST | 无据率 MiniCheck | 部分证据题：作答率 | 部分证据题：无据率 |", "|---|---|---|---|---|"]
+        lines.append(f"| {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} | {_span(p['f1_ac'])} |")
+    lines += ["", "各行的数（范围内两集平均）：", "",
+              "| 行 | TRUST | 无据率 MiniCheck | F1_AC | 部分证据题：作答率 | 部分证据题：回答完整度 | 部分证据题：无据率 |",
+              "|---|---|---|---|---|---|---|"]
     for name, level in out["levels"].items():
         p = out["partial"][name]
-        lines.append(f"| {name} | {_num(level['trust'])} | {_num(level['unsupported'])} | {_num(p['answered'])} | {_num(p['unsupported'])} |")
-    lines += ["", "各集（只报）：", "", "| 集 | 比较 | TRUST 差 | 无据率差 MiniCheck |", "|---|---|---|---|"]
+        lines.append(f"| {name} | {_num(level['trust'])} | {_num(level['unsupported'])} | {_num(level['f1_ac'])} | {_num(p['answered'])} | "
+                     f"{_num(p['completeness'])} | {_num(p['unsupported'])} |")
+    lines += ["", "各集（只报）：", ""] + ["| 集 | 比较 | TRUST 差 | 无据率差 MiniCheck | F1_AC 差 |", "|---|---|---|---|---|"]
     for dataset, found in out["per_set"].items():
         for p in found:
-            lines.append(f"| {dataset} | {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} |")
+            lines.append(f"| {dataset} | {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} | {_span(p['f1_ac'])} |")
     lines.append("")
     return lines
 
@@ -256,8 +287,9 @@ def main(argv=None, split=None):
     parser.add_argument("command", choices=("report",))
     parser.add_argument("--trust", nargs="+", default=["outputs_trust"])
     parser.add_argument("--eval-labels", nargs="+", default=["outputs_label_eval", "outputs_label_eval_full61"])
-    parser.add_argument("--run-dir", default="outputs_label_full", help="where targets_factshuffle_stats.json is")
-    parser.add_argument("--out-dir", default=OUT_DIR)
+    parser.add_argument("--arm", choices=tuple(ARMS), default="factshuffle", help="factshuffle: experiment B; supportshuffle: its stricter arm")
+    parser.add_argument("--run-dir", default="outputs_label_full", help="where targets_<arm>_stats.json is")
+    parser.add_argument("--out-dir", help="default outputs_<arm>")
     parser.add_argument("--resamples", type=int, default=None)
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
@@ -265,6 +297,7 @@ def main(argv=None, split=None):
     cfg = load_config(args.config, args.set)
     args.split = split
     args.resamples = args.resamples or cfg["posthoc"]["resamples"]
+    args.out_dir = args.out_dir or ARMS[args.arm][1]
     return report(args, cfg)
 
 

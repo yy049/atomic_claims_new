@@ -230,6 +230,14 @@ factshuffle_report:               # 实验 B 的报告（scripts/evaluation/fact
   scope: [eli5, expertqa]         # 主张只限这两集（E2 看到提升以后选的，计划 11-15 写明）
   sensitivity: []                 # 只报：按第 14b 步规则挑的检查点，跑了再填，例如 [[evidence-plain-seed43, evidence-factshuffle-seed43-sel]]
 
+supportshuffle_report:            # 更严的 B（用户 11-17 定：只在事实关通过的陈述 ①②④ 里均匀随机挑；只判 TRUST；factshuffle_report.py --arm supportshuffle）
+  pairs: [[evidence-plain, evidence-supportshuffle], [evidence-plain-seed43-408, evidence-supportshuffle-seed43]]   # 判：同 seed 配对，都是第 408 步
+  align: [[evidence-supportshuffle, align], [evidence-supportshuffle-seed43, align-seed43]]   # 只报
+  shown: [[evidence-supportshuffle, evidence-factshuffle], [evidence-supportshuffle-seed43, evidence-factshuffle-seed43]]   # 只报：B 的提升里事实关那一份
+  noise: [evidence-plain, evidence-plain-seed43-408]
+  scope: [eli5, expertqa]
+  sensitivity: []
+
 evidence_probe:                   # 实验 C（计划 11-15、11-16；scripts/evaluation/evidence_probe.py）：证据不足探针；泄露检验、核替换文档、生成、判、报告
   per_dataset: 100                # 每个评测集、每种探针从符合条件的部分证据题里抽多少道
   seed: 0                         # 每集每种探针各用 "<seed>/<集>/<探针>" 作种子
@@ -405,6 +413,9 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     evidence-plain-seed43-408: {model: outputs_models/sft-evidence-plain-seed43/checkpoint-408, shot: 0}
     evidence-factshuffle: {model: outputs_models/sft-evidence-factshuffle/checkpoint-408, shot: 0}
     evidence-factshuffle-seed43: {model: outputs_models/sft-evidence-factshuffle-seed43/checkpoint-408, shot: 0}
+    # 更严的 B（计划 11-17）：只在有据的陈述里随机挑，同样用第 408 步
+    evidence-supportshuffle: {model: outputs_models/sft-evidence-supportshuffle/checkpoint-408, shot: 0}
+    evidence-supportshuffle-seed43: {model: outputs_models/sft-evidence-supportshuffle-seed43/checkpoint-408, shot: 0}
     # DPO（第 18 步）：从 align、evidence 各自两次 SFT 出发；检查点按第 14b 步的规则选（10-27）
     dpo-align: {model: outputs_models/dpo-align-s42/checkpoint-148, shot: 0}
     dpo-evidence: {model: outputs_models/dpo-evidence-s42/checkpoint-60, shot: 0}

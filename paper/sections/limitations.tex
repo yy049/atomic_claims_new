@@ -7,9 +7,10 @@
 \begin{itemize}
 \item \textbf{Self-evaluation.} Our pipeline builds the training data and also judges the outputs, and TRUE is used in both the evidence gate and Trust-Score. We rely on Trust-Score as given and on human subsets, whose agreement with the pipeline is moderate.
 \item \textbf{Over-refusal.} The alignment gate misses answers that humans accept, so targets refuse too often and hold too few facts. One round of fixes did not reach the agreed standard. Humans judge more than half of the aspects our models call unanswerable to be answerable.
+\item \textbf{Sensitivity to missing evidence.} Our targets shift the model toward answering rather than making it more sensitive to evidence. When documents are removed, its refusals rise as much as the control's but from a lower level, so when nothing is supported it refuses less often and writes more unsupported content than the control (Section~\ref{sec:rq3}).
 \item \textbf{Short answers.} The model writes less than its targets and less than the released Trust-Align model, and its within-aspect coverage is lower.
 \item \textbf{QAMPARI.} The model answers too many list questions. \todo{State after v2 whether this still holds.}
-\item \textbf{Partial answers.} They are rare in natural data, so RQ3 rests on \todo{the counterfactual set, or descriptive evidence only}.
+\item \textbf{Partial answers.} They are rare in natural data, so RQ3 rests on descriptive evidence and on the evidence-removal probe, which our model does not pass.
 \item \textbf{Marks are not calibrated.} The utility parameters are explanatory, and many marked sentences are fully supported.
 \item \textbf{Contradiction.} The contradicted label is unreliable; it is not written into targets, so training does not depend on it.
 \item \textbf{Small human samples.} Each cell has 10--30 items, so intervals are wide. Humans judge a lenient notion of answerability.

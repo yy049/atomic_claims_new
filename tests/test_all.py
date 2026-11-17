@@ -8180,6 +8180,45 @@ class FactShuffleTest(unittest.TestCase):
         self.assertEqual(load_config()["factshuffle_report"]["scope"], ["eli5", "expertqa"])
         self.assertEqual(load_config()["trust"]["rows"]["evidence-factshuffle"]["model"], "outputs_models/sft-evidence-factshuffle/checkpoint-408")
 
+    def test_the_stricter_arm_draws_only_supported_claims(self):
+        cfg, gold, response = self.setup()
+        writer, target = self.evidence_target(cfg, gold, response)
+        plan_of = factshuffle.plan(target, cfg["targets"])
+        labels = dict(factshuffle.labelled(gold, response, cfg["targets"]["sources"], "prose"))
+        self.assertEqual(labels["Hallelujah came out in 1984."], "insufficient")
+        self.assertEqual(labels["Cohen was Canadian."], "2")                 # supported, on no ask-point
+        keep = factshuffle.POOLS["supported"][1]
+        pool = factshuffle.candidates(gold, response, cfg["targets"]["sources"], "prose", keep)
+        self.assertEqual(len(pool), 3)
+        seen = set()
+        for seed in range(20):
+            made = asyncio.run(factshuffle.shuffled(writer, gold, response, cfg["targets"], seed, plan_of, keep))
+            self.assertEqual((made["drawn_from"], len(made["facts"])), (3, 2))
+            self.assertNotIn("Hallelujah came out in 1984.", made["facts"])
+            seen.update(made["drawn_labels"])
+        self.assertEqual(seen, {"1", "2"})                                   # the off-topic one is drawn too
+        self.assertEqual(factshuffle.names("supported")[:2], ("targets_supportshuffle.jsonl", "targets_supportshuffle_stats.json"))
+        summary = factshuffle.summarize([{"id": "r", "dataset": "asqa", "behaviour": "answer", "facts": ["a", "b"], "text": "a b",
+                                          "evidence_text": "a b", "drawn_labels": ["1", "2"]}], {"r": ["a"]})
+        self.assertEqual((summary["asqa"]["label_1"], summary["asqa"]["label_2"], summary["asqa"]["facts_also_in_evidence"]), (1, 1, 1))
+        target["chosen_refuses"] = False
+        plain = targets.render(export_training.settled(target, "evidence", cfg["targets"]), cfg["targets"], marks=False)
+        entries = [(gold["id"], target, "train", "chosen")]
+        drawn = {gold["id"]: {"id": gold["id"], "text": "Cohen was Canadian [3].", "behaviour": "answer", "evidence_text": plain}}
+        found = export_training.positives(entries, "evidence-supportshuffle", cfg["targets"], 0, drawn)
+        self.assertEqual(found[gold["id"]], ("Cohen was Canadian [3].", "answer"))
+        with self.assertRaisesRegex(ValueError, "--pool supported"):
+            export_training.positives(entries, "evidence-supportshuffle", cfg["targets"], 0, {})
+
+        def pair(t_point, t_span):
+            return ("a", "b", {"trust": {"point": t_point, "span": t_span}, "unsupported": {"point": +5.0, "span": [2.0, 8.0]}})
+        noise = {"trust": 2.0, "unsupported": 1.0}
+        self.assertEqual(factshuffle_report.verdict([pair(3.0, [1.0, 5.0])] * 2, noise, ("trust",))[0], "trust")   # MiniCheck is only shown
+        self.assertEqual(factshuffle_report.verdict([pair(3.0, [1.0, 5.0]), pair(1.5, [0.2, 2.8])], noise, ("trust",))[0], "neither")
+        cfg_report = load_config()["supportshuffle_report"]
+        self.assertEqual(cfg_report["pairs"][0], ["evidence-plain", "evidence-supportshuffle"])
+        self.assertEqual(factshuffle_report.ARMS["supportshuffle"][3], ("trust",))
+
 
 class GateVsFilterTest(unittest.TestCase):
     SPLIT = staticmethod(lambda text: [s + ("" if s.endswith(".") else ".") for s in text.split(". ") if s])

@@ -2,6 +2,7 @@
 refusal and citations of the same form, but facts drawn at random instead of by the gates.
 
     bash scripts/cluster/run_job.sh factshuffle                  # GPU node: Qwen writes, the NLI models say what is already said
+    bash scripts/cluster/run_job.sh supportshuffle               # the stricter arm: --pool supported (plan, 11-17)
     python scripts/train/factshuffle.py build --mock             # plumbing only (fake Qwen, lexical NLI)
     python scripts/train/export_training.py outputs_label_full --rules evidence-factshuffle
 
@@ -17,16 +18,19 @@ For every record of <run dir>/targets.jsonl, evidence's target settled under the
 
 and the facts themselves are drawn at random, export.factshuffle_seed with the record's evidence and positive response
 as the seed, from every claim of the sources the pool draws on (targets.sources: the gold claims and the positive
-response's), whatever the gates labelled them; on a list question from every item the sources name. Qwen writes the
+response's), whatever the gates labelled them; on a list question from every item the sources name. With --pool supported (the
+stricter arm, user 11-17) only from the claims the fact gate passed (labels 1, 2, 4): is the gates' choice among
+supported claims, the on-topic ones, better than any supported claims? Qwen writes the
 sentences with the same prompt (prompts.write_messages); a fact it does not list is added in its own words unless a
 written sentence already says it (targets.settle and targets.restated: NLI between the sentence and the fact, no
 document). There is no check (targets.audit): it judges the written sentences against the documents and would bring the
 gates' judgment back. Records with the same evidence and positive response share one target, as targets.run does.
 
-Writes <run dir>/targets_factshuffle.jsonl (append-only, resumable; a record: id, dataset, behaviour, text,
-evidence_text, facts, levels, citations, drawn_from) and targets_factshuffle_stats.json: per set the records, the
-behaviours, the mean words of the text against evidence-plain's (the 5% check of plan 11-15), the facts written and
-how many of them are among evidence's.
+Writes <run dir>/targets_factshuffle.jsonl (targets_supportshuffle.jsonl with --pool supported; append-only,
+resumable; a record: id, dataset, behaviour, text, evidence_text, facts, levels, drawn_labels, citations, drawn_from)
+and targets_<arm>_stats.json: per set the records, the behaviours, the mean words of the text against evidence-plain's
+(the 5% check of plan 11-15), the facts written, how many of them are among evidence's, and the gates' labels of the
+facts drawn.
 """
 import argparse
 import asyncio
@@ -47,6 +51,13 @@ from atomic.label import read_records  # noqa: E402
 
 OUT_NAME = "targets_factshuffle.jsonl"
 STATS_NAME = "targets_factshuffle_stats.json"
+POOLS = {"all": ("factshuffle", None), "supported": ("supportshuffle", ("1", "2", "4"))}   # --pool -> (arm, labels drawn from)
+
+
+def names(pool):
+    """(targets file, stats file, errors file) of a pool."""
+    arm = POOLS[pool][0]
+    return f"targets_{arm}.jsonl", f"targets_{arm}_stats.json", f"targets_{arm}_errors.jsonl"
 
 
 def plan(target, cfg_targets):
@@ -60,16 +71,29 @@ def plan(target, cfg_targets):
     return behaviour, text, levels, cites, settled["form"]
 
 
-def candidates(gold, response, sources, form):
-    """Every claim text (prose) or item (list) the sources give, once each, in their order."""
-    out, seen = [], set()
+RANK = {"1": 0, "4": 0, "2": 1}     # a text two claims give takes the better label: on topic, then supported, then the first
+
+
+def labelled(gold, response, sources, form):
+    """[(text, label)]: every claim text (prose) or item (list) the sources give, once each, in their order, with the
+    best of the gates' labels of the claims that give it (RANK; so a text some source supports counts as supported)."""
+    out, index = [], {}
     for claim, item in tg.sourced_claims(gold, response, sources):
         text = (item or "") if form == "list" else claim["text"]
+        if not text:
+            continue
         key = normalize(text)
-        if text and key not in seen:
-            seen.add(key)
-            out.append(text)
-    return out
+        if key not in index:
+            index[key] = len(out)
+            out.append([text, claim["label"]])
+        elif RANK.get(claim["label"], 2) < RANK.get(out[index[key]][1], 2):
+            out[index[key]][1] = claim["label"]
+    return [tuple(pair) for pair in out]
+
+
+def candidates(gold, response, sources, form, keep=None):
+    """The texts drawn from: every one the sources give, or with `keep` only those whose label is in it."""
+    return [text for text, label in labelled(gold, response, sources, form) if keep is None or label in keep]
 
 
 def draw(pool, levels, rng):
@@ -93,13 +117,16 @@ def seed_of(base, gold, response):
     return f"{base}/{gold.get('evidence_key') or gold['id']}/{normalize((response.get('chosen') or {}).get('text') or '')}"
 
 
-async def shuffled(writer, gold, response, cfg_targets, base_seed, plan_of):
-    """{"behaviour", "text", "facts", "levels", "citations", "drawn_from"} of one record's shuffled target."""
+async def shuffled(writer, gold, response, cfg_targets, base_seed, plan_of, keep=None):
+    """{"behaviour", "text", "facts", "levels", "drawn_labels", "citations", "drawn_from"} of one record's shuffled
+    target; `keep`: the labels the facts may be drawn from (None: every claim)."""
     behaviour, _, levels, counts, form = plan_of
     if behaviour == "refuse":
-        return {"behaviour": "refuse", "text": cfg_targets["refusal"], "facts": [], "levels": [], "citations": [], "drawn_from": 0}
+        return {"behaviour": "refuse", "text": cfg_targets["refusal"], "facts": [], "levels": [], "drawn_labels": [],
+                "citations": [], "drawn_from": 0}
     rng = random.Random(seed_of(base_seed, gold, response))
-    pool_texts = candidates(gold, response, cfg_targets["sources"], form)
+    label_of = dict(labelled(gold, response, cfg_targets["sources"], form))
+    pool_texts = candidates(gold, response, cfg_targets["sources"], form, keep)
     facts = draw(pool_texts, levels, rng)
     limit = cfg_targets["max_citations"]
     if form == "list":
@@ -111,7 +138,8 @@ async def shuffled(writer, gold, response, cfg_targets, base_seed, plan_of):
     text = tg.render({"form": form, "behaviour": "answer", "sentences": sentences, "ask_points": [], "unanswered": []},
                      cfg_targets, marks=False)
     return {"behaviour": "answer", "text": text, "facts": [f["text"] for f in facts], "levels": [f["level"] for f in facts],
-            "citations": [s["citations"] for s in sentences], "drawn_from": len(pool_texts)}
+            "drawn_labels": [label_of[f["text"]] for f in facts], "citations": [s["citations"] for s in sentences],
+            "drawn_from": len(pool_texts)}
 
 
 def summarize(records, evidence_facts):
@@ -126,6 +154,8 @@ def summarize(records, evidence_facts):
             c["facts"] += len(r["facts"])
             mine = {normalize(t) for t in evidence_facts.get(r["id"], [])}
             c["facts_also_in_evidence"] += sum(normalize(t) in mine for t in r["facts"])
+            for label in r.get("drawn_labels", []):
+                c[f"label_{label}"] += 1
             w = words[r["dataset"]]
             w[0] += len(r["text"].split())
             w[1] += len(r["evidence_text"].split())
@@ -149,13 +179,15 @@ def build(args, cfg):
     if not evidence:
         print(f"{args.run_dir}/targets.jsonl 不存在或是空的。", file=sys.stderr)
         return 1
-    out_path = os.path.join(args.run_dir, OUT_NAME)
+    out_name, stats_name, errors_name = names(args.pool)
+    keep = POOLS[args.pool][1]
+    out_path = os.path.join(args.run_dir, out_name)
     done = read_records(out_path)
     todo = [key for key in evidence if key not in done and key in gold and key in responses]
     missing = sum(1 for key in evidence if key not in gold or key not in responses)
     if args.limit:
         todo = todo[:args.limit]
-    print(f"{len(evidence)} 条 evidence 目标，已完成 {len(done)} 条，待做 {len(todo)} 条；缺标注的 {missing} 条", flush=True)
+    print(f"{out_name}：{len(evidence)} 条 evidence 目标，已完成 {len(done)} 条，待做 {len(todo)} 条；缺标注的 {missing} 条", flush=True)
     seed = cfg["export"]["factshuffle_seed"]
 
     async def go():
@@ -166,7 +198,7 @@ def build(args, cfg):
         shared, failed = {}, 0
         started = time.time()
         with open(out_path, "a", encoding="utf-8") as out, \
-                open(os.path.join(args.run_dir, "targets_factshuffle_errors.jsonl"), "w", encoding="utf-8") as errors:
+                open(os.path.join(args.run_dir, errors_name), "w", encoding="utf-8") as errors:
             async def one(key):
                 nonlocal failed
                 plan_of = plan(evidence[key], cfg_targets)
@@ -174,7 +206,7 @@ def build(args, cfg):
                 async with slots:
                     try:
                         if share not in shared:
-                            shared[share] = asyncio.ensure_future(shuffled(writer, gold[key], responses[key], cfg_targets, seed, plan_of))
+                            shared[share] = asyncio.ensure_future(shuffled(writer, gold[key], responses[key], cfg_targets, seed, plan_of, keep))
                         result = await shared[share]
                     except Exception as err:      # retried on the next run
                         failed += 1
@@ -195,12 +227,13 @@ def build(args, cfg):
         settled = tg.settle_behaviour(copy.deepcopy(target), {**cfg_targets, "when_dataset_refuses": "evidence"})
         evidence_facts[key] = [fact["text"] for fact in tg.written_facts(settled)]
     summary = summarize(records, evidence_facts)
-    with open(os.path.join(args.run_dir, STATS_NAME), "w", encoding="utf-8") as f:
-        json.dump({"seed": seed, "records": len(records), "by_dataset": summary}, f, indent=2, ensure_ascii=False)
+    with open(os.path.join(args.run_dir, stats_name), "w", encoding="utf-8") as f:
+        json.dump({"seed": seed, "pool": args.pool, "records": len(records), "by_dataset": summary}, f, indent=2, ensure_ascii=False)
     for dataset, s in summary.items():
         print(f"{dataset}：{s['records']} 条，作答 {s.get('answer', 0)}，拒答 {s.get('refuse', 0)}；平均词数 "
               f"{s['mean_words'] and round(s['mean_words'], 1)} 对 evidence-plain {s['evidence_mean_words'] and round(s['evidence_mean_words'], 1)}"
-              f"（{'在' if s['length_within_5pct'] else '不在'} 5% 以内）；写 {s.get('facts', 0)} 条事实，其中也是 evidence 写的 {s.get('facts_also_in_evidence', 0)} 条")
+              f"（{'在' if s['length_within_5pct'] else '不在'} 5% 以内）；写 {s.get('facts', 0)} 条事实，其中也是 evidence 写的 {s.get('facts_also_in_evidence', 0)} 条；"
+              "标签 " + "、".join(f"{k[6:]} {v}" for k, v in sorted(s.items()) if k.startswith("label_")))
     if failed:
         print(f"出错 {failed} 条，重跑同一条命令补上。", file=sys.stderr)
         return 1
@@ -211,6 +244,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("build",))
     parser.add_argument("--run-dir", default="outputs_label_full", help="the labelled run whose targets.jsonl evidence was trained on")
+    parser.add_argument("--pool", choices=tuple(POOLS), default="all",
+                        help="all: facts drawn from every claim (experiment B); supported: only from labels 1, 2, 4 (the stricter arm)")
     parser.add_argument("--limit", type=int, help="only the first N records still to do (plumbing)")
     parser.add_argument("--mock", action="store_true", help="fake Qwen and lexical NLI, no GPU (plumbing only)")
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")

@@ -27,6 +27,8 @@ same rows as <split>.jsonl beside them. The rule decides the positive response:
                                 into <run dir>/targets_factshuffle.jsonl, evidence-plain's answers and refusals and
                                 lengths with facts drawn at random; each must have been made from the target
                                 evidence-plain renders now (its evidence_text), or nothing is written
+  evidence-supportshuffle       the stricter arm of B (plan doc, 11-17): the same from targets_supportshuffle.jsonl,
+                                facts drawn only from the claims the fact gate passed (factshuffle.py --pool supported)
 Everything else is the same in every version: the records (those with a target and a
 non-empty positive response), the prompts, the negative responses and the split. The test
 split holds export.test_fraction of the questions, chosen by a hash of the question, with
@@ -67,8 +69,11 @@ from atomic.targets import render, settle_behaviour  # noqa: E402
 TARGET_RULES = ("evidence", "certain", "follow")
 CONTROL = "align"
 ABLATIONS = {"evidence-plain": "plain", "evidence-shuffled": "shuffled",    # of the rule "evidence"
-             "evidence-listcertain": "listcertain", "evidence-factshuffle": "factshuffle"}
+             "evidence-listcertain": "listcertain", "evidence-factshuffle": "factshuffle",
+             "evidence-supportshuffle": "supportshuffle"}
 FACTSHUFFLE_FILE = "targets_factshuffle.jsonl"
+DRAWN_FILES = {"evidence-factshuffle": (FACTSHUFFLE_FILE, ""),           # rule -> (file, factshuffle.py option)
+               "evidence-supportshuffle": ("targets_supportshuffle.jsonl", " --pool supported")}
 ALL_RULES = TARGET_RULES + (CONTROL,) + tuple(ABLATIONS)
 SPLITS = ("train", "test")
 FORMATS = ("sft", "dpo")
@@ -136,20 +141,21 @@ def keep_certain_items(target):
 
 def positives(entries, rule, cfg_targets, shuffle_seed, factshuffle=None):
     """id -> (text, behaviour) of the positive response under `rule`, for entries of
-    (record id, target, split, the dataset's positive response). `factshuffle`: id -> the record of
-    targets_factshuffle.jsonl (evidence-factshuffle only)."""
+    (record id, target, split, the dataset's positive response). `factshuffle`: id -> the record of the rule's file
+    of drawn targets (DRAWN_FILES; evidence-factshuffle and evidence-supportshuffle only)."""
     if rule == CONTROL:
         return {record_id: (chosen, "refuse" if is_refusal(chosen) else "answer")
                 for record_id, _, _, chosen in entries}
     ablation = ABLATIONS.get(rule)
     done = {record_id: settled(target, "evidence" if ablation else rule, cfg_targets)
             for record_id, target, _, _ in entries}
-    if ablation == "factshuffle":
+    if rule in DRAWN_FILES:
+        name, option = DRAWN_FILES[rule]
         out = {}
         for record_id, target in done.items():
             found = (factshuffle or {}).get(record_id)
             if found is None:
-                raise ValueError(f"{record_id} 没有打乱版的目标（{FACTSHUFFLE_FILE}）：先跑 scripts/train/factshuffle.py build")
+                raise ValueError(f"{record_id} 没有打乱版的目标（{name}）：先跑 scripts/train/factshuffle.py build{option}")
             if found["evidence_text"] != render(target, cfg_targets, marks=False):
                 raise ValueError(f"{record_id}：打乱版是照另一份 evidence 目标做的（evidence_text 和现在 evidence-plain 的正例不同）")
             out[record_id] = (found["text"], found["behaviour"])
@@ -170,8 +176,9 @@ def positives(entries, rule, cfg_targets, shuffle_seed, factshuffle=None):
     return {record_id: (render(target, cfg_targets), target["behaviour"]) for record_id, target in done.items()}
 
 
-def build(targets, raw, rules, fraction, cfg_targets, shuffle_seed=0, factshuffle=None):
-    """({rule: {split: [{"sft": row, "dpo": row}]}}, records left out by reason)."""
+def build(targets, raw, rules, fraction, cfg_targets, shuffle_seed=0, drawn=None):
+    """({rule: {split: [{"sft": row, "dpo": row}]}}, records left out by reason). `drawn`: rule -> the records of
+    its file of drawn targets (DRAWN_FILES)."""
     rows = {rule: {split: [] for split in SPLITS} for rule in rules}
     left_out = {"no_positive_response": [], "not_in_dataset": []}
     entries, texts = [], {}
@@ -189,7 +196,7 @@ def build(targets, raw, rules, fraction, cfg_targets, shuffle_seed=0, factshuffl
         entries.append((record_id, target, split, chosen))
         texts[record_id] = (prompt, rejected)
     for rule in rules:
-        written = positives(entries, rule, cfg_targets, shuffle_seed, factshuffle)
+        written = positives(entries, rule, cfg_targets, shuffle_seed, (drawn or {}).get(rule))
         for record_id, target, split, _ in entries:
             prompt, rejected = texts[record_id]
             text, behaviour = written[record_id]
@@ -317,14 +324,16 @@ def main(argv=None):
         return 1
     ablations = [rule for rule in rules if rule in ABLATIONS]
     built = rules + ["evidence"] if ablations and "evidence" not in rules else rules
-    factshuffle = None
-    if "evidence-factshuffle" in rules:
-        factshuffle = read_records(os.path.join(args.run_dir, FACTSHUFFLE_FILE))
-        if not factshuffle:
-            print(f"{args.run_dir}/{FACTSHUFFLE_FILE} 不存在或是空的：先跑 scripts/train/factshuffle.py build。", file=sys.stderr)
-            return 1
+    drawn = {}
+    for rule in rules:
+        if rule in DRAWN_FILES:
+            name, option = DRAWN_FILES[rule]
+            drawn[rule] = read_records(os.path.join(args.run_dir, name))
+            if not drawn[rule]:
+                print(f"{args.run_dir}/{name} 不存在或是空的：先跑 scripts/train/factshuffle.py build{option}。", file=sys.stderr)
+                return 1
     try:
-        rows, left_out = build(targets, raw, built, fraction, cfg["targets"], cfg["export"]["shuffle_seed"], factshuffle)
+        rows, left_out = build(targets, raw, built, fraction, cfg["targets"], cfg["export"]["shuffle_seed"], drawn)
     except ValueError as err:
         print(err, file=sys.stderr)
         return 1

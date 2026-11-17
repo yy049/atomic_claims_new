@@ -136,6 +136,8 @@ Experiment B (plan 11-15, 11-16) is a random-facts control of the targets:
 - `scripts/train/factshuffle.py build` (on the cluster through `run_job.sh factshuffle`, Qwen and NLI) keeps, per record, evidence-plain's answer or refusal, its number of facts and their levels, and its citations per sentence. It draws the facts at random from every claim of the pool's sources, has Qwen write them with the same prompt, skips the check (`targets.audit`) and cites random documents.
 - `export_training.py --rules evidence-factshuffle` exports it. It refuses a file not made from the targets evidence-plain renders now.
 - `scripts/evaluation/factshuffle_report.py report` judges evidence-plain against it at step 408, seed with seed, by TRUST (recomputed per question as main_table does) and MiniCheck's unsupported rate on ELI5 and ExpertQA, with the training noise of evidence-plain's two runs.
+- The stricter arm (plan 11-17) is `factshuffle.py build --pool supported` (`run_job.sh supportshuffle`). It draws only from the claims the fact gate passed (labels 1, 2, 4; a text two claims give takes the better label) into `targets_supportshuffle.jsonl`. It is exported as `evidence-supportshuffle` and judged by TRUST alone with `factshuffle_report.py report --arm supportshuffle`.
+- Exports for training must run in the trust_align environment: a newer `datasets` writes features that its 2.20.0 cannot read.
 
 Three checks for innovation two (plan 11-15, 11-16) ask no model:
 - `scripts/evaluation/evidence_vs_align.py report` (A0) shows the SFT pairs that differ only in their targets on the partial-evidence questions, as generated and gated, with posthoc's draws.

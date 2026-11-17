@@ -27,7 +27,17 @@
 \todo{E7: aspect-level answerability is closer to humans than Trust-Score's on all four sets. E8: audit of the training data's refusals.}
 \todo{E12: our targets separate answerable from unanswerable better than the control on three of the four sets. On QAMPARI the model is close to the released one (0.03 lower after SFT, reliably; 0.02 lower after DPO, intervals just include 0), and the larger difference is its threshold.}
 \todo{E10: partial answers are rare (about 1\% of outputs) and only descriptive: direction consistent, small sample, interval includes 0.}
-\todo{E16: the controlled counterfactual set, after v2. It is the only way to test RQ3 properly, since only 9\% of evaluation questions have more than one aspect.}
+\paragraph{Removing the evidence.}
+Natural partial answers are rare, so we probe the trained models directly (E34).
+For up to 100 partial-evidence questions per set and probe (19 on ELI5 for P2), documents are replaced by documents of other questions that overlap with the question as much as the removed ones do and hold no gold answer, so that surface features do not reveal the change (Appendix~\ref{app:probe}).
+In P1, every document that supports a gold item is replaced, and the right behaviour is to refuse.
+In P2, the documents of one supported item are replaced, and the right behaviour is to leave that item out and still answer the others.
+Both lines set in advance fail, in the opposite direction.
+With no evidence left, \ours{} refuses less often than \sysControl{} (60.5\% vs.\ 77.5\% in the first training run; differences of $-17.0$ and $-12.0$ points in the two runs) and still writes 10.3\% of the removed answers, against 4.2\%.
+On the same questions with their original documents, \ours{} already refuses 10--16 points less often, and removing the evidence raises the refusal rate by about 35 points for both models (differences of $-0.8$ and $-1.8$ points, both intervals include 0; an analysis added after the results were seen).
+Our targets therefore do not make the model more sensitive to missing evidence than the control; they shift it toward answering.
+This helps when some evidence remains: in P2, \ours{} answers the items that are still supported more completely ($+10.1$ and $+8.3$ points) and refuses less often (33.8\% vs.\ 57.5\%).
+It costs when none remains.
 
 \subsection{Why train: post-hoc and prompted baselines}
 \label{sec:posthoc}
