@@ -76,7 +76,7 @@ class Rows:
         split, refusal = args.split or mt.nltk_splitter(), posthoc.refusal_reader(cfg)
         self.true = mt.TrueVerdicts(posthoc.judge_folders(args.trust, "true_cache", None))
         minicheck = mt.TrueVerdicts(posthoc.judge_folders(args.trust, "minicheck_cache", os.path.basename(cfg["minicheck"]["model"].rstrip("/"))))
-        self.parts, self.mc, self.index = {}, {}, {}
+        self.parts, self.mc, self.index, self.lengths = {}, {}, {}, {}
         for name in names:
             found = runs(args.trust, name, temperature)
             if not found:
@@ -95,6 +95,9 @@ class Rows:
                     if any(abs(mine[k] - theirs[k]) > mt.TOLERANCE for k in ("TRUST", "F1_GR", "F1_AC", "F1_GC")):
                         self.problems.append(f"{name}/{run_name}/{dataset}：逐题重算的 TRUST 和 trust_eval 的结果不一致")
                     self.parts[name, run_name, dataset] = parts
+                    answered = [len(mt.remove_citations(item["output"]).split()) for item in _json(path)["data"]
+                                if not refusal(mt.remove_citations(item["output"]))]
+                    self.lengths[name, run_name, dataset] = sum(answered) / len(answered) if answered else None
             if run not in found:
                 self.problems.append(f"{name}：没有 {run}，MiniCheck 的数没法算")
                 continue
@@ -133,6 +136,11 @@ class Rows:
             weight = 1 if w is None else w[n]
             num, den = num + weight * f["support_all_minicheck"], den + weight
         return 100 * (1 - num / den) if den else None
+
+    def words(self, name, dataset):
+        """Mean words of the answered outputs (citations removed), the mean over the generation seeds; shown only."""
+        values = [v for (n, _, d), v in self.lengths.items() if n == name and d == dataset and v is not None]
+        return sum(values) / len(values) if values else None
 
     def value(self, measure, name, datasets, weights=None):
         found = [getattr(self, measure)(name, d, weights[d] if weights else None) for d in datasets]
@@ -232,6 +240,7 @@ def report(args, cfg):
     out = {"arm": args.arm, "title": title, "judge": list(judge), "scope": scope, "resamples": args.resamples, "noise": noise,
            "holds": holds, "write": why, "not_strict": not_strict,
            "levels": {n: {m: rows.value(m, n, scope) for m in MEASURES} for n in names},
+           "words": {n: {d: rows.words(n, d) for d in posthoc.DATASETS} for n in names},
            "pairs": [{"ours": a, "theirs": b, **d} for a, b, d in main],
            "shown": [{"ours": a, "theirs": b, **d} for a, b, d in differences(rows, shown, scope, draws)],
            "per_set": {ds: [{"ours": a, "theirs": b, **d} for a, b, d in found] for ds, found in per_set.items()},
@@ -274,6 +283,11 @@ def report_lines(out):
         p = out["partial"][name]
         lines.append(f"| {name} | {_num(level['trust'])} | {_num(level['unsupported'])} | {_num(level['f1_ac'])} | {_num(p['answered'])} | "
                      f"{_num(p['completeness'])} | {_num(p['unsupported'])} |")
+    if out.get("words"):
+        lines += ["", "作答的平均词数（去掉引用，生成 seed 平均；只报，11-18 在看到结果以前加，为了看目标长度的差有没有传到回答上）：", "",
+                  "| 行 | " + " | ".join(posthoc.DATASETS) + " |", "|---|" + "---|" * len(posthoc.DATASETS)]
+        for name, found in out["words"].items():
+            lines.append(f"| {name} | " + " | ".join(_num(found[d]) for d in posthoc.DATASETS) + " |")
     lines += ["", "各集（只报）：", ""] + ["| 集 | 比较 | TRUST 差 | 无据率差 MiniCheck | F1_AC 差 |", "|---|---|---|---|---|"]
     for dataset, found in out["per_set"].items():
         for p in found:

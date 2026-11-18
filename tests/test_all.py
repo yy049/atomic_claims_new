@@ -8218,6 +8218,10 @@ class FactShuffleTest(unittest.TestCase):
         cfg_report = load_config()["supportshuffle_report"]
         self.assertEqual(cfg_report["pairs"][0], ["evidence-plain", "evidence-supportshuffle"])
         self.assertEqual(factshuffle_report.ARMS["supportshuffle"][3], ("trust",))
+        lengths = object.__new__(factshuffle_report.Rows)
+        lengths.lengths = {("x", "t0.5-s42", "eli5"): 20.0, ("x", "t0.5-s43", "eli5"): 30.0, ("x", "t0.5-s44", "eli5"): None}
+        self.assertEqual(lengths.words("x", "eli5"), 25.0)                   # the mean over the seeds that answered
+        self.assertIsNone(lengths.words("x", "asqa"))
 
 
 class GateVsFilterTest(unittest.TestCase):
