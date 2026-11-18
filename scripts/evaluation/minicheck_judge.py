@@ -3,6 +3,7 @@
     python scripts/evaluation/minicheck_judge.py count [rows]    # anywhere (NLTK): the pairs, how many are judged
     python scripts/evaluation/minicheck_judge.py check           # GPU node, trust_eval environment: the model card's example
     python scripts/evaluation/minicheck_judge.py judge [rows]    # GPU node: every pair not judged yet, then report as usual
+    python scripts/evaluation/minicheck_judge.py judge --passage all <rows>   # the same sentences against all five documents
 
 The risk of posthoc.py is the share of the unmarked sentences a reader sees that the documents they cite do not
 support. TRUE judges it, as Trust-Score's citation recall does; the gates and Think&Cite use TRUE themselves, so a
@@ -24,6 +25,10 @@ The model's repository at minicheck.revision brings its tokenizer's code (Intern
 MiniCheck sets too); download_model.py checks its files against the Hub. `judge` asks the model card's example
 first and stops when the labels differ from the card's or the tokens "yes" and "no" carry less than half of the
 probability (the token would then be read otherwise than MiniCheck reads it).
+
+--passage all (plan 11-18, shown only) asks about every sentence of the same answers, those that cite nothing too,
+against all five documents of the question (posthoc.all_documents) instead of the cited ones: is what the answer says
+supported by the documents at all, whatever it cites? Its pairs differ in their passage, so they share the cache.
 
 Verdicts go to <first --trust root>/minicheck_cache/<model folder>/, a file per process, {"k": the key of the
 pair as in true_cache, "v": 0 or 1, "p": P(yes)}, which main_table.TrueVerdicts reads as it reads TRUE's; each
@@ -156,8 +161,9 @@ def check_example(judge, threshold):
 
 # ------------------------------------------------------------------ the pairs
 
-def collect(roots, rows, run, split, refusal, hedge, gap):
-    """({row: [(passage, claim)]} of the rows scored under the roots, [rows not scored yet])."""
+def collect(roots, rows, run, split, refusal, hedge, gap, passage="cited"):
+    """({row: [(passage, claim)]} of the rows scored under the roots, [rows not scored yet]); passage "all": every
+    sentence against all five documents."""
     found, unscored = {}, []
     for row in rows:
         pairs = []
@@ -169,8 +175,12 @@ def collect(roots, rows, run, split, refusal, hedge, gap):
             for item, plain in posthoc.scored_items(os.path.dirname(result), dataset):
                 if refusal(plain["output"]):
                     continue
-                pairs += [(passage, claim) for _, passage, claim in
-                          posthoc.risk_pairs(item, posthoc._sentences(item, dataset, split, gap), hedge) if passage is not None]
+                asked = posthoc.risk_pairs(item, posthoc._sentences(item, dataset, split, gap), hedge)
+                if passage == "all":
+                    documents = posthoc.all_documents(item)
+                    pairs += [(documents, claim) for _, _, claim in asked if claim]
+                else:
+                    pairs += [(cited, claim) for _, cited, claim in asked if cited is not None]
         else:
             found[row] = pairs
     return found, unscored
@@ -190,7 +200,7 @@ def pending(args, cfg):
     split = args.split or nltk_splitter()
     rows = args.names or posthoc.report_rows(cfg["posthoc"])
     found, unscored = collect(args.trust, rows, cfg["posthoc"]["run"], split, posthoc.refusal_reader(cfg),
-                              cfg["targets"]["hedge_mark"], posthoc.gap_opening(cfg))
+                              cfg["targets"]["hedge_mark"], posthoc.gap_opening(cfg), getattr(args, "passage", "cited"))
     known = known_verdicts(args.trust, cfg)
     todo = list(dict.fromkeys(pair for pairs in found.values() for pair in pairs if known.get(*pair) is None))
     return found, unscored, known, todo
@@ -294,9 +304,11 @@ def main(argv=None, split=None):
     parser.add_argument("command", choices=("count", "check", "judge"))
     parser.add_argument("names", nargs="*", help="rows (default: every row posthoc.py report reads)")
     parser.add_argument("--trust", nargs="+", default=["outputs_trust"], help="where rows are scored; verdicts go under the first")
+    parser.add_argument("--passage", choices=("cited", "all"), default="cited",
+                        help="cited: the documents a sentence cites (the risk); all: all five documents (plan 11-18, shown only)")
     parser.add_argument("--config", help="yaml overriding configs/default.yaml")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)         # "judge --passage all <rows>" as well as "judge <rows> --passage all"
     cfg = load_config(args.config, args.set)
     args.split = split
     if args.command == "count":

@@ -17,6 +17,8 @@
 #   bash scripts/cluster/run_job.sh factshuffle
 # and its stricter arm, facts drawn only from the claims the fact gate passed (factshuffle.py build --pool supported):
 #   bash scripts/cluster/run_job.sh supportshuffle
+# and the same draws cited as evidence cites (factshuffle.py build --pool supported --cite support):
+#   bash scripts/cluster/run_job.sh supportcite
 #
 # Debugging loop - load the model once and reuse it for every following run:
 #   KEEP_VLLM=1 bash scripts/cluster/run_job.sh asqa --limit 200   # prints the port it used
@@ -37,7 +39,7 @@
 # vLLM log: logs/vllm-<port>.log
 
 set -euo pipefail
-DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari|expertqa|label|overlap|gap|probe|cost|factshuffle|supportshuffle> [arguments of atomic.run / atomic.label / eval_overlap.py judge]}
+DATASET=${1:?usage: run_job.sh <asqa|eli5|qampari|expertqa|label|overlap|gap|probe|cost|factshuffle|supportshuffle|supportcite> [arguments of atomic.run / atomic.label / eval_overlap.py judge]}
 shift
 # "label" runs stage 2 (atomic.label) instead of the stage-1 decomposition of a dataset;
 # "overlap" runs `scripts/evaluation/eval_overlap.py judge`.
@@ -55,6 +57,8 @@ elif [ "$DATASET" = factshuffle ]; then
     ENTRY=(scripts/train/factshuffle.py build)
 elif [ "$DATASET" = supportshuffle ]; then
     ENTRY=(scripts/train/factshuffle.py build --pool supported)
+elif [ "$DATASET" = supportcite ]; then
+    ENTRY=(scripts/train/factshuffle.py build --pool supported --cite support)
 else
     ENTRY=(-m atomic.run --dataset "$DATASET")
 fi
@@ -69,7 +73,7 @@ MAX_MODEL_LEN=${MAX_MODEL_LEN:-16384}            # prompt (with repair history) 
 NLI_GPUS=${NLI_GPUS:-${NLI_GPU:-}}               # NLI_GPU: older name for a single GPU
 NLI_GPU_COUNT=${NLI_GPU_COUNT:-1}
 SHARDS=${SHARDS:-1}
-if { [ "$DATASET" = label ] || [ "$DATASET" = overlap ] || [ "$DATASET" = gap ] || [ "$DATASET" = probe ] || [ "$DATASET" = cost ] || [ "$DATASET" = factshuffle ] || [ "$DATASET" = supportshuffle ]; } && [ "$SHARDS" -gt 1 ]; then
+if { [ "$DATASET" = label ] || [ "$DATASET" = overlap ] || [ "$DATASET" = gap ] || [ "$DATASET" = probe ] || [ "$DATASET" = cost ] || [ "$DATASET" = factshuffle ] || [ "$DATASET" = supportshuffle ] || [ "$DATASET" = supportcite ]; } && [ "$SHARDS" -gt 1 ]; then
     echo "ERROR: SHARDS is only for the stage-1 datasets; run '$DATASET' as a single job."; exit 1
 fi
 if [ "$DATASET" = qampari ] || [ "$DATASET" = overlap ]; then NLI_GPU_COUNT=0; NLI_GPUS=""; fi

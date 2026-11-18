@@ -7973,6 +7973,30 @@ class InnovationTwoChecksTest(unittest.TestCase):
                 self.assertEqual(sum(1 for _ in f), 4 * 2 * 3 * 10)
             self.assertIn("泄露检验", printed.getvalue())
 
+    def test_the_content_check_asks_every_sentence_against_all_five_documents(self):
+        lyon = lambda n: n % 3 == 0             # noqa: E731
+        with tempfile.TemporaryDirectory() as root:
+            rows = {"x": lambda n: "Lyon is there [2]" if lyon(n) else "Paris is here"}   # cites a document that is not there, or none
+            trust, _, _, _ = WholeQuestionTest.fixture(self, root, 6, rows, lyon)
+            cfg = load_config()
+            refusal, hedge, gap = posthoc.refusal_reader(cfg), cfg["targets"]["hedge_mark"], posthoc.gap_opening(cfg)
+            cited, _ = minicheck_judge.collect([trust], ["x"], "t0.5-s42", self.SPLIT, refusal, hedge, gap)
+            every, _ = minicheck_judge.collect([trust], ["x"], "t0.5-s42", self.SPLIT, refusal, hedge, gap, "all")
+            self.assertEqual(len(cited["x"]), 0)                         # nothing a judge is asked about: unsupported by rule
+            self.assertEqual(len(every["x"]), 4 * 6)
+            self.assertEqual({passage for passage, _ in every["x"]}, {"Title: Lake\nParis is here."})
+
+            class Judge:
+                def get(self, passage, claim):
+                    return int("Paris" in claim)
+            folder = os.path.join(trust, "x", "t0.5-s42")
+            shares, unjudged = factshuffle_report.content_shares(folder, "eli5", Judge(), self.SPLIT, refusal, hedge, gap)
+            self.assertEqual((unjudged, sorted(shares.values())), (0, [0.0, 0.0, 1.0, 1.0, 1.0, 1.0]))
+            rows_ = object.__new__(factshuffle_report.Rows)
+            rows_.index, rows_.content_figures = {"eli5": sorted(shares)}, {("x", "eli5"): shares}
+            self.assertAlmostEqual(rows_.content("x", "eli5"), 100 / 3)
+            self.assertIsNone(rows_.content("y", "eli5"))                # a row not judged against all documents
+
     class ProbeTrue:
         """TRUE's stand-in: a text entails a claim when it holds the claim's last word (the gold name)."""
         def __init__(self):
@@ -8218,10 +8242,37 @@ class FactShuffleTest(unittest.TestCase):
         cfg_report = load_config()["supportshuffle_report"]
         self.assertEqual(cfg_report["pairs"][0], ["evidence-plain", "evidence-supportshuffle"])
         self.assertEqual(factshuffle_report.ARMS["supportshuffle"][3], ("trust",))
+        self.assertIn("不能读成回答关", factshuffle_report.verdict([pair(3.0, [1.0, 5.0])] * 2, noise, ("trust",),
+                                                                factshuffle_report.ARMS["supportshuffle"][5])[1])   # 11-18
         lengths = object.__new__(factshuffle_report.Rows)
         lengths.lengths = {("x", "t0.5-s42", "eli5"): 20.0, ("x", "t0.5-s43", "eli5"): 30.0, ("x", "t0.5-s44", "eli5"): None}
         self.assertEqual(lengths.words("x", "eli5"), 25.0)                   # the mean over the seeds that answered
         self.assertIsNone(lengths.words("x", "asqa"))
+
+    def test_the_redone_arm_draws_the_same_and_cites_as_evidence_cites(self):
+        cfg, gold, response = self.setup()
+        writer, target = self.evidence_target(cfg, gold, response)
+        plan_of = factshuffle.plan(target, cfg["targets"])
+        supports = {"Cohen wrote Hallelujah.": [1], "Cohen was Canadian.": [2], "Hallelujah was covered by Buckley.": [3]}
+        found = factshuffle.supporting_docs(gold, response, cfg["targets"]["sources"], "prose")
+        self.assertEqual({k: v for k, v in found.items() if v}, {factshuffle.normalize(k): v for k, v in supports.items()})
+        for seed in range(10):
+            at_random = asyncio.run(factshuffle.shuffled(writer, gold, response, cfg["targets"], seed, plan_of, factshuffle.SUPPORTED))
+            cited = asyncio.run(factshuffle.shuffled(writer, gold, response, cfg["targets"], seed, plan_of, factshuffle.SUPPORTED, "support"))
+            self.assertEqual(cited["facts"], at_random["facts"])          # the stricter arm's draws
+            self.assertEqual(cited["citations"], [supports[f] for f in cited["facts"]])   # each sentence cites what supports it
+        self.assertEqual(factshuffle.names("supported", "support")[0], "targets_supportcite.jsonl")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            factshuffle.main(["build", "--cite", "support"])             # B redone this way was left out (user, 11-18)
+        target["chosen_refuses"] = False
+        plain = targets.render(export_training.settled(target, "evidence", cfg["targets"]), cfg["targets"], marks=False)
+        entries = [(gold["id"], target, "train", "chosen")]
+        with self.assertRaisesRegex(ValueError, "--cite support"):
+            export_training.positives(entries, "evidence-supportcite", cfg["targets"], 0, {})
+        drawn = {gold["id"]: {"id": gold["id"], "text": "Cohen was Canadian [2].", "behaviour": "answer", "evidence_text": plain}}
+        self.assertEqual(export_training.positives(entries, "evidence-supportcite", cfg["targets"], 0, drawn)[gold["id"]][0],
+                         "Cohen was Canadian [2].")
+        self.assertEqual(load_config()["supportcite_report"]["pairs"][0], ["evidence-plain", "evidence-supportcite"])
 
 
 class GateVsFilterTest(unittest.TestCase):

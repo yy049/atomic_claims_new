@@ -29,6 +29,8 @@ same rows as <split>.jsonl beside them. The rule decides the positive response:
                                 evidence-plain renders now (its evidence_text), or nothing is written
   evidence-supportshuffle       the stricter arm of B (plan doc, 11-17): the same from targets_supportshuffle.jsonl,
                                 facts drawn only from the claims the fact gate passed (factshuffle.py --pool supported)
+  evidence-supportcite          the same draws cited as evidence cites (plan doc, 11-18): targets_supportcite.jsonl
+                                (factshuffle.py --pool supported --cite support)
 Everything else is the same in every version: the records (those with a target and a
 non-empty positive response), the prompts, the negative responses and the split. The test
 split holds export.test_fraction of the questions, chosen by a hash of the question, with
@@ -70,10 +72,11 @@ TARGET_RULES = ("evidence", "certain", "follow")
 CONTROL = "align"
 ABLATIONS = {"evidence-plain": "plain", "evidence-shuffled": "shuffled",    # of the rule "evidence"
              "evidence-listcertain": "listcertain", "evidence-factshuffle": "factshuffle",
-             "evidence-supportshuffle": "supportshuffle"}
+             "evidence-supportshuffle": "supportshuffle", "evidence-supportcite": "supportcite"}
 FACTSHUFFLE_FILE = "targets_factshuffle.jsonl"
 DRAWN_FILES = {"evidence-factshuffle": (FACTSHUFFLE_FILE, ""),           # rule -> (file, factshuffle.py option)
-               "evidence-supportshuffle": ("targets_supportshuffle.jsonl", " --pool supported")}
+               "evidence-supportshuffle": ("targets_supportshuffle.jsonl", " --pool supported"),
+               "evidence-supportcite": ("targets_supportcite.jsonl", " --pool supported --cite support")}
 ALL_RULES = TARGET_RULES + (CONTROL,) + tuple(ABLATIONS)
 SPLITS = ("train", "test")
 FORMATS = ("sft", "dpo")

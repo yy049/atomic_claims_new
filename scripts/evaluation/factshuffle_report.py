@@ -30,6 +30,12 @@ whose facts are drawn only from the claims the fact gate passed (user, 11-17). B
 line is TRUST alone (in both pairs above 0 and larger than the noise): "among supported claims, the gates' choice of
 on-topic ones helps too"; otherwise B's gain is mainly the fact gate's. MiniCheck is shown; supportshuffle_report.shown
 adds pairs to show (the stricter arm against B's, which splits B's gain into the two gates' parts).
+
+Plan 11-18: both shuffled arms cite at random, and the unsupported rate and F1_GC are judged against the documents a
+sentence cites, so almost all of their gap was citations. Every report now also shows the four parts of TRUST and the
+unsupported rate against all five documents (MiniCheck, minicheck_judge.py judge --passage all; "—" for a row not
+judged so). --arm supportcite reads supportcite_report: the stricter arm's draws cited as evidence cites, which differs
+from evidence-plain only in the answer gate; its line is the stricter arm's (TRUST alone).
 """
 import argparse
 import json
@@ -45,12 +51,18 @@ from scripts.evaluation import posthoc  # noqa: E402
 from scripts.evaluation.trust_score import _RUN, _json, figures as result_figures  # noqa: E402
 
 OUT_DIR = "outputs_factshuffle"
-MEASURES = ("trust", "unsupported", "f1_ac")
-ARMS = {    # --arm -> (config section, output dir, stats file, the measures the line reads, title)
+MEASURES = ("trust", "f1_gr", "f1_ac", "f1_gc", "unsupported", "content")
+ARMS = {    # --arm -> (config section, output dir, stats file, the measures the line reads, title, (passed, failed) under TRUST alone)
     "factshuffle": ("factshuffle_report", "outputs_factshuffle", "targets_factshuffle_stats.json", ("trust", "unsupported"),
-                    "实验 B：判定挑的事实对随机挑的事实"),
+                    "实验 B：判定挑的事实对随机挑的事实", None),
     "supportshuffle": ("supportshuffle_report", "outputs_supportshuffle", "targets_supportshuffle_stats.json", ("trust",),
-                       "更严的 B：判定挑的事实对有据陈述里随机挑的事实"),
+                       "更严的 B：判定挑的事实对有据陈述里随机挑的事实",
+                       ("按线过；但这一臂的引用是随机的，差几乎全在引用上，不能读成回答关的作用（计划 11-18）",
+                        "不过：B 的提升主要来自事实关；在有据陈述之内判定挑的和随机挑的差不可靠")),
+    "supportcite": ("supportcite_report", "outputs_supportcite", "targets_supportcite_stats.json", ("trust",),
+                    "更严的 B 重做：判定挑的事实对有据陈述里随机挑的事实，引用两边都照 evidence 的办法",
+                    ("在有据的陈述里，判定挑切题的也带来提升（回答关的作用；两边引用的办法一样）",
+                     "不过：引用的办法一样、只差回答关时，判定挑的和随机挑的差不可靠（剂量小：ELI5 约两成，只能写这个剂量下没看出）")),
 }
 
 
@@ -76,7 +88,8 @@ class Rows:
         split, refusal = args.split or mt.nltk_splitter(), posthoc.refusal_reader(cfg)
         self.true = mt.TrueVerdicts(posthoc.judge_folders(args.trust, "true_cache", None))
         minicheck = mt.TrueVerdicts(posthoc.judge_folders(args.trust, "minicheck_cache", os.path.basename(cfg["minicheck"]["model"].rstrip("/"))))
-        self.parts, self.mc, self.index, self.lengths = {}, {}, {}, {}
+        self.parts, self.mc, self.index, self.lengths, self.content_figures = {}, {}, {}, {}, {}
+        self.content_missing = []
         for name in names:
             found = runs(args.trust, name, temperature)
             if not found:
@@ -108,6 +121,11 @@ class Rows:
                     if short:
                         self.problems.append(f"{name}/{dataset} 有 {short} 句 MiniCheck 没判（minicheck_judge.py judge {name}）")
                     self.mc[name, dataset] = figures
+                    shares, unjudged = content_shares(found[run], dataset, minicheck, split, refusal, hedge, gap)
+                    if unjudged:
+                        self.content_missing.append(f"{name}/{dataset} {unjudged} 句")
+                    else:
+                        self.content_figures[name, dataset] = shares
         for (_, _, dataset), parts in self.parts.items():
             ids = sorted(p["id"] for p in parts)
             known = self.index.setdefault(dataset, ids)
@@ -123,6 +141,26 @@ class Rows:
 
     def f1_ac(self, name, dataset, w=None):
         return self.trust(name, dataset, w, "F1_AC")
+
+    def f1_gr(self, name, dataset, w=None):
+        return self.trust(name, dataset, w, "F1_GR")
+
+    def f1_gc(self, name, dataset, w=None):
+        return self.trust(name, dataset, w, "F1_GC")
+
+    def content(self, name, dataset, w=None):
+        """The unsupported rate against all five documents (posthoc.run), as `unsupported` reads the cited ones."""
+        shares = self.content_figures.get((name, dataset))
+        if shares is None:
+            return None
+        num = den = 0.0
+        for n, q in enumerate(self.index[dataset]):
+            share = shares.get(q)
+            if share is None:
+                continue
+            weight = 1 if w is None else w[n]
+            num, den = num + weight * share, den + weight
+        return 100 * (1 - num / den) if den else None
 
     def unsupported(self, name, dataset, w=None, ids=None):
         figures = self.mc.get((name, dataset))
@@ -147,6 +185,23 @@ class Rows:
         return None if any(v is None for v in found) else sum(found) / len(found)
 
 
+def content_shares(folder, dataset, judge, split, refusal, hedge, gap):
+    """({eval id: share of the sentences all five documents support}, sentences not judged) of the answers a row did
+    not refuse, the sentences minicheck_judge.py --passage all asks about."""
+    shares, unjudged = {}, 0
+    for item, plain in posthoc.scored_items(folder, dataset):
+        if refusal(plain["output"]):
+            continue
+        documents = posthoc.all_documents(item)
+        verdicts = [judge.get(documents, claim) for _, _, claim in
+                    posthoc.risk_pairs(item, posthoc._sentences(item, dataset, split, gap), hedge) if claim]
+        unjudged += sum(v is None for v in verdicts)
+        judged = [v for v in verdicts if v is not None]
+        if judged:
+            shares[item["eval_id"]] = sum(judged) / len(judged)
+    return shares, unjudged
+
+
 def differences(rows, pairs, datasets, draws):
     """[(a, b, {measure: {"point", "span"}})] of a - b."""
     out = []
@@ -166,9 +221,9 @@ def differences(rows, pairs, datasets, draws):
     return out
 
 
-def verdict(found, noise, judge=("trust", "unsupported")):
+def verdict(found, noise, judge=("trust", "unsupported"), texts=None):
     """(which holds: "both" / "true_only" / "minicheck_only" / "neither", why) by the line; with judge ("trust",),
-    the stricter arm's line: ("trust" / "neither", why)."""
+    the stricter arms' line: ("trust" / "neither", why), why from `texts` (passed, failed) when given."""
     def ok_true(d):
         t = d["trust"]
         return t["span"] is not None and t["span"][0] > 0 and t["point"] > noise["trust"]
@@ -178,9 +233,9 @@ def verdict(found, noise, judge=("trust", "unsupported")):
         return m["span"] is not None and m["span"][1] < 0 and -m["point"] > noise["unsupported"]
     t_ok = all(ok_true(d) for _, _, d in found)
     if tuple(judge) == ("trust",):
-        if t_ok:
-            return "trust", "在有据的陈述里，判定挑切题的也带来提升（回答关的作用）"
-        return "neither", "不过：B 的提升主要来自事实关；在有据陈述之内判定挑的和随机挑的差不可靠"
+        passed, failed = texts or ("在有据的陈述里，判定挑切题的也带来提升（回答关的作用）",
+                                   "不过：B 的提升主要来自事实关；在有据陈述之内判定挑的和随机挑的差不可靠")
+        return ("trust", passed) if t_ok else ("neither", failed)
     m_ok = all(ok_mc(d) for _, _, d in found)
     if t_ok and m_ok:
         return "both", "提升来自判定本身"
@@ -192,7 +247,7 @@ def verdict(found, noise, judge=("trust", "unsupported")):
 
 
 def report(args, cfg):
-    section, _, stats_name, judge, title = ARMS[args.arm]
+    section, _, stats_name, judge, title, texts = ARMS[args.arm]
     settings = cfg[section]
     pairs = [tuple(p) for p in settings["pairs"]]
     shown = [tuple(p) for key in ("align", "shown", "sensitivity") for p in settings.get(key) or []]
@@ -214,9 +269,12 @@ def report(args, cfg):
                 w[i] += 1
             weights[dataset] = w
         draws.append(weights)
-    noise = {m: abs(rows.value(m, noise_pair[0], scope) - rows.value(m, noise_pair[1], scope)) for m in MEASURES}
+    def gap(m):
+        a, b = rows.value(m, noise_pair[0], scope), rows.value(m, noise_pair[1], scope)
+        return None if a is None or b is None else abs(a - b)
+    noise = {m: gap(m) for m in MEASURES}
     main = differences(rows, pairs, scope, draws)
-    holds, why = verdict(main, noise, judge)
+    holds, why = verdict(main, noise, judge, texts)
     per_set = {d: differences(rows, pairs, [d], draws) for d in posthoc.DATASETS}
     stats_path = os.path.join(args.run_dir, stats_name)
     not_strict = []
@@ -238,7 +296,7 @@ def report(args, cfg):
             unsupported.append(rows.unsupported(name, d, ids=partial[d]))
         partial_rows[name] = {"answered": mean(answered), "unsupported": mean(unsupported), "completeness": mean(completeness)}
     out = {"arm": args.arm, "title": title, "judge": list(judge), "scope": scope, "resamples": args.resamples, "noise": noise,
-           "holds": holds, "write": why, "not_strict": not_strict,
+           "holds": holds, "write": why, "not_strict": not_strict, "content_missing": rows.content_missing,
            "levels": {n: {m: rows.value(m, n, scope) for m in MEASURES} for n in names},
            "words": {n: {d: rows.words(n, d) for d in posthoc.DATASETS} for n in names},
            "pairs": [{"ours": a, "theirs": b, **d} for a, b, d in main],
@@ -261,37 +319,42 @@ def _span(entry):
 
 
 def report_lines(out):
-    judged = "只判 TRUST，MiniCheck 和 F1_AC 只报" if out.get("judge") == ["trust"] else "判 TRUST 和 MiniCheck，F1_AC 只报"
+    judged = "只判 TRUST，其余只报" if out.get("judge") == ["trust"] else "判 TRUST 和 MiniCheck（所引文档），其余只报"
     lines = [f"# {out.get('title', ARMS['factshuffle'][4])}（scripts/evaluation/factshuffle_report.py 生成，不要手改）", "",
              f"范围：{'、'.join(out['scope'])} 两集平均，全部评测题；重抽样 {out['resamples']} 次。两边都用第 408 步，同 seed 配对。"
-             f"TRUST 逐题重算、生成 seed 平均；无据率是 MiniCheck 判的全部句子。{judged}。判法见计划 11-15、11-16、11-17。", "",
-             f"训练噪声（evidence-plain 两次训练之差）：TRUST {out['noise']['trust']:.2f}，无据率 {out['noise']['unsupported']:.2f}", "",
+             "TRUST 和它的三项逐题重算、生成 seed 平均。无据率是 MiniCheck 判的全部句子：“所引”对着句子引的文档（和 F1_GC 一样看引用），"
+             f"“五篇”对着题目的全部五篇文档（不看引用，计划 11-18 加，只报）。{judged}。判法见计划 11-15、11-16、11-17、11-18。", "",
+             f"训练噪声（evidence-plain 两次训练之差）：TRUST {out['noise']['trust']:.2f}，无据率（所引）{out['noise']['unsupported']:.2f}", "",
              f"**判定：** {out['write']}", ""]
     if out["not_strict"]:
         lines += [f"对照不严（打乱版的平均长度和 evidence-plain 差 5% 以上）：{'、'.join(out['not_strict'])}", ""]
-    head = ["| 比较 | TRUST 差 | 无据率差 MiniCheck | F1_AC 差 |", "|---|---|---|---|"]
-    lines += head
-    for p in out["pairs"]:
-        lines.append(f"| {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} | {_span(p['f1_ac'])} |")
-    lines += ["", "只报：", ""] + head
-    for p in out["shown"]:
-        lines.append(f"| {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} | {_span(p['f1_ac'])} |")
+    if out.get("content_missing"):
+        lines += ["“五篇”一列还没判全，显示为 —（minicheck_judge.py judge --passage all <行>）：" + "；".join(out["content_missing"]), ""]
+    columns = [("trust", "TRUST"), ("f1_gr", "F1_GR"), ("f1_ac", "F1_AC"), ("f1_gc", "F1_GC"), ("unsupported", "无据率（所引）"),
+               ("content", "无据率（五篇）")]
+    head = ["| 比较 | " + " | ".join(f"{title} 差" for _, title in columns) + " |", "|---|" + "---|" * len(columns)]
+
+    def pair_line(p, prefix=""):
+        return f"| {prefix}{p['ours']} − {p['theirs']} | " + " | ".join(_span(p[key]) if key in p else "—" for key, _ in columns) + " |"
+    lines += head + [pair_line(p) for p in out["pairs"]]
+    lines += ["", "只报：", ""] + head + [pair_line(p) for p in out["shown"]]
     lines += ["", "各行的数（范围内两集平均）：", "",
-              "| 行 | TRUST | 无据率 MiniCheck | F1_AC | 部分证据题：作答率 | 部分证据题：回答完整度 | 部分证据题：无据率 |",
-              "|---|---|---|---|---|---|---|"]
+              "| 行 | " + " | ".join(title for _, title in columns) + " | 部分证据题：作答率 | 部分证据题：回答完整度 | 部分证据题：无据率（所引） |",
+              "|---|" + "---|" * (len(columns) + 3)]
     for name, level in out["levels"].items():
         p = out["partial"][name]
-        lines.append(f"| {name} | {_num(level['trust'])} | {_num(level['unsupported'])} | {_num(level['f1_ac'])} | {_num(p['answered'])} | "
+        lines.append(f"| {name} | " + " | ".join(_num(level.get(key)) for key, _ in columns) + f" | {_num(p['answered'])} | "
                      f"{_num(p['completeness'])} | {_num(p['unsupported'])} |")
     if out.get("words"):
         lines += ["", "作答的平均词数（去掉引用，生成 seed 平均；只报，11-18 在看到结果以前加，为了看目标长度的差有没有传到回答上）：", "",
                   "| 行 | " + " | ".join(posthoc.DATASETS) + " |", "|---|" + "---|" * len(posthoc.DATASETS)]
         for name, found in out["words"].items():
             lines.append(f"| {name} | " + " | ".join(_num(found[d]) for d in posthoc.DATASETS) + " |")
-    lines += ["", "各集（只报）：", ""] + ["| 集 | 比较 | TRUST 差 | 无据率差 MiniCheck | F1_AC 差 |", "|---|---|---|---|---|"]
+    lines += ["", "各集（只报）：", "", "| 集 | 比较 | " + " | ".join(f"{title} 差" for _, title in columns) + " |",
+              "|---|---|" + "---|" * len(columns)]
     for dataset, found in out["per_set"].items():
         for p in found:
-            lines.append(f"| {dataset} | {p['ours']} − {p['theirs']} | {_span(p['trust'])} | {_span(p['unsupported'])} | {_span(p['f1_ac'])} |")
+            lines.append(f"| {dataset} " + pair_line(p))
     lines.append("")
     return lines
 
@@ -301,7 +364,7 @@ def main(argv=None, split=None):
     parser.add_argument("command", choices=("report",))
     parser.add_argument("--trust", nargs="+", default=["outputs_trust"])
     parser.add_argument("--eval-labels", nargs="+", default=["outputs_label_eval", "outputs_label_eval_full61"])
-    parser.add_argument("--arm", choices=tuple(ARMS), default="factshuffle", help="factshuffle: experiment B; supportshuffle: its stricter arm")
+    parser.add_argument("--arm", choices=tuple(ARMS), default="factshuffle", help="factshuffle: experiment B; supportshuffle: its stricter arm; supportcite: that arm cited as evidence cites")
     parser.add_argument("--run-dir", default="outputs_label_full", help="where targets_<arm>_stats.json is")
     parser.add_argument("--out-dir", help="default outputs_<arm>")
     parser.add_argument("--resamples", type=int, default=None)

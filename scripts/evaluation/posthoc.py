@@ -430,6 +430,12 @@ def risk_pairs(item, sentences, hedge):
     return out
 
 
+def all_documents(item):
+    """Every document of the question joined as risk_pairs joins the cited ones: the passage of the content check that
+    does not look at citations (plan 11-18; minicheck_judge.py --passage all, factshuffle_report.py)."""
+    return "\n".join(format_document(doc) for doc in item["docs"])
+
+
 def sentence_support(item, sentences, judge, hedge):
     """{"unmarked": [supported, sentences], "all": [supported, sentences], "unjudged": n}, a mark judged out. A
     sentence that cites nothing, or a document that is not there, is unsupported, as in citation recall."""

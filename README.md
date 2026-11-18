@@ -1196,6 +1196,8 @@ python scripts/evaluation/factshuffle_report.py report                          
 - **打乱版目标：** 和 evidence-plain 一样作答或拒答、写一样多的事实（确定、不确定各几条也一样）、每句引一样多的文档。只有写哪几条换成从这条记录的全部陈述里随机抽，引用的文档也随机挑。Qwen 用同一个提示词写，不做写后核对。
 - **判：** ELI5、ExpertQA 两集平均的 TRUST 和 MiniCheck 无据率。evidence-plain 对打乱版，同 seed 配对，都用第 408 步，还要超过训练噪声。设置在 `factshuffle_report`。
 - **更严的一臂（计划 11-17）：** `run_job.sh supportshuffle`（`factshuffle.py build --pool supported`）只在事实关通过的陈述（①②④）里随机挑，写到 `targets_supportshuffle.jsonl`；导出规则 `evidence-supportshuffle`；`factshuffle_report.py report --arm supportshuffle` 只按 TRUST 判，设置在 `supportshuffle_report`，结果在 `outputs_supportshuffle/`。导出要在 trust_align 环境里做。
+- **重做的一臂（计划 11-18）：** 两个打乱臂都随机引文档，而无据率和 F1_GC 都是对着所引文档判的，差几乎全在引用上。`run_job.sh supportcite`（`--pool supported --cite support`）用同样的抽法，每句照 evidence 的办法引支持它的文档（`targets.cite`），写到 `targets_supportcite.jsonl`；导出规则 `evidence-supportcite`；`factshuffle_report.py report --arm supportcite`，设置在 `supportcite_report`。
+- **不看引用的内容核对（只报）：** `minicheck_judge.py judge --passage all <行>` 把同样的句子对着题目的全部五篇文档判；报告里多一列"无据率（五篇）"，并列出 TRUST 的三项。
 
 ### 对比行：Self-RAG
 

@@ -238,6 +238,14 @@ supportshuffle_report:            # 更严的 B（用户 11-17 定：只在事�
   scope: [eli5, expertqa]
   sensitivity: []
 
+supportcite_report:               # 更严的 B 重做（用户 11-18 定：抽法同 supportshuffle，引用照 evidence 的办法；线照 11-17，只判 TRUST；--arm supportcite）
+  pairs: [[evidence-plain, evidence-supportcite], [evidence-plain-seed43-408, evidence-supportcite-seed43]]   # 判：只差回答关
+  align: [[evidence-supportcite, align], [evidence-supportcite-seed43, align-seed43]]   # 只报
+  shown: [[evidence-supportcite, evidence-supportshuffle], [evidence-supportcite-seed43, evidence-supportshuffle-seed43]]   # 只报：引用随机与否的那一份
+  noise: [evidence-plain, evidence-plain-seed43-408]
+  scope: [eli5, expertqa]
+  sensitivity: []
+
 evidence_probe:                   # 实验 C（计划 11-15、11-16；scripts/evaluation/evidence_probe.py）：证据不足探针；泄露检验、核替换文档、生成、判、报告
   per_dataset: 100                # 每个评测集、每种探针从符合条件的部分证据题里抽多少道
   seed: 0                         # 每集每种探针各用 "<seed>/<集>/<探针>" 作种子
@@ -416,6 +424,9 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     # 更严的 B（计划 11-17）：只在有据的陈述里随机挑，同样用第 408 步
     evidence-supportshuffle: {model: outputs_models/sft-evidence-supportshuffle/checkpoint-408, shot: 0}
     evidence-supportshuffle-seed43: {model: outputs_models/sft-evidence-supportshuffle-seed43/checkpoint-408, shot: 0}
+    # 更严的 B 重做（计划 11-18）：同样的抽法，引用照 evidence 的办法，第 408 步
+    evidence-supportcite: {model: outputs_models/sft-evidence-supportcite/checkpoint-408, shot: 0}
+    evidence-supportcite-seed43: {model: outputs_models/sft-evidence-supportcite-seed43/checkpoint-408, shot: 0}
     # DPO（第 18 步）：从 align、evidence 各自两次 SFT 出发；检查点按第 14b 步的规则选（10-27）
     dpo-align: {model: outputs_models/dpo-align-s42/checkpoint-148, shot: 0}
     dpo-evidence: {model: outputs_models/dpo-evidence-s42/checkpoint-60, shot: 0}
