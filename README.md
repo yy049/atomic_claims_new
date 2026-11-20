@@ -1170,6 +1170,16 @@ python scripts/evaluation/evidence_probe.py build       # 本地即可：outputs
 - **E17：** 复制度照 ASC 的定义：和提示中文档至少连续 5 个词逐字相同的部分，占一句的一半以上算照抄。分开报照抄句和自写句的 MiniCheck 无据率，看闸门降无据率是不是只靠多留照抄的句子。设置在 `copy_rate`。
 - **探针：** P1 换掉全部支持文档，P2 换掉一个答案项的支持文档。每集、每种探针各抽 100 道部分证据题；P2 只抽拿走一项后别的项还有支持的题（ELI5 只有 19 道）。删除、随机替换、词重合匹配的替换三种改法各造一份，看表面特征能不能看出"被改过"。设置在 `evidence_probe`。
 
+### 匹配子集（老师 11-13 的建议；线 11-20 用户确认）
+
+```bash
+python scripts/evaluation/matched_subset.py report   # 要 nltk：outputs_matched_subset/report.md
+```
+
+- **问的问题：** 作答率和回答长度配平以后，我们的模型的回答是否仍比 align 的更有据。
+- **做法：** 只用两边都作答的题；每个回答按自己的词数分档（<15、15–25、25–40、≥40），一档里两边都至少 10 条才比，各档按两边的回答数加权。主指标是 MiniCheck 判的全部句子无据率，带标记的也算。
+- **判：** ELI5、ExpertQA 两集平均，"我们 − align"的区间上界 < 0，两次训练都过。11-15 的逐题配对版（长度比 0.8–1.25）只报：ELI5 只能留下十几道题。设置在 `matched_subset`。
+
 ### 实验 C：证据不足探针（计划 11-15、11-16）
 
 ```bash
@@ -1466,6 +1476,27 @@ python scripts/annotation/export_annotation.py --score annotation/system_check
   `sentences.csv` 相同。判法（命题 1，按区间）：不带标记的完全有据比例区间下限 ≥ 0.7，带标记的区间整个在 [0.3, 0.7) 里。
 - **任务十一**（`no_evidence.csv`）：两种口径都判没证据、主系统仍作答的题，每集每次训练 5 题，列和任务三相同。判法：
   四集合在一起，文档能答（能或部分）和回答没有无据内容且切题的比例，区间下限都 ≥ 0.5。
+
+标注任务十二（推理时回答关的作用，计划 11-19）。同一个 DPO 回答接闸门的两种做法：删掉有据但不切题的句子（`+gated`），
+和留下它们（`+gated-bg`），并排盲评。不要 `run_dir`：
+
+```bash
+python scripts/annotation/export_annotation.py --relevance --trust outputs_trust \
+    --from outputs_label_eval outputs_label_eval_full61 \
+    --avoid annotation/eval_records annotation/models_compare annotation/marks_check annotation/system_check \
+    --out-dir annotation/relevance_check
+python scripts/annotation/export_annotation.py --score annotation/relevance_check
+```
+
+- **抽题：**
+  - ASQA、ELI5、ExpertQA 全部评测题里两版文字不同的回答；
+  - 每集 40 对（`RELEVANCE_QUOTA`），两次训练各一半，ELI5 不够就全用；一道题只出现一次；
+  - 第二人 30 对（`RELEVANCE_SECOND`）。
+- **给人看的：** 不给文档，回答去掉标记、缺答句和引用编号。标注者填哪个更好，以及两个回答各自有没有与问题无关的句子。
+- **判法：** 长答案三集的平均，各层（集 × 训练）按全量加权：
+  - (a) 留着的版本含无关句子的比例减删后的，区间在 0 以上；
+  - (b) 偏好删后的减偏好留着的，区间在 0 以上。
+  - 写法见 `RELEVANCE_WRITE`。部分证据题、两次训练分开的数只报。
 
 标注任务三（按记录判断文档能不能回答，并检查目标回答）：
 

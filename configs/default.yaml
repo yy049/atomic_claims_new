@@ -218,6 +218,14 @@ verifier_sweep:                   # 第 2 项：NLI 校验器删句子，对闸�
 evidence_vs_align:                # A0（计划 11-15；scripts/evaluation/evidence_vs_align.py）：部分证据题上只换训练目标的两组，原样和接闸门；只报不判（看过点估计后加）
   pairs: [[evidence, align], [evidence-seed43, align-seed43], [evidence+gated, align+gated], [evidence-seed43+gated, align-seed43+gated]]
 
+matched_subset:                   # 匹配子集（老师 11-13 的建议；线 11-20 用户确认；scripts/evaluation/matched_subset.py）：作答和回答长度配平后，我们的回答是否仍更有据
+  pairs: [[evidence, align], [evidence-seed43, align-seed43]]     # 判：我们 − align，全部句子的 MiniCheck 无据率差上界 < 0，两对都要过
+  shown: [[evidence-plain, align], [evidence-plain-seed43, align-seed43]]   # 只报：老师批注里引的 +2.0 是去掉标记的版本对 align
+  datasets: [eli5, expertqa]      # 判的范围（只换目标的提升所在）；四个集各自只报
+  bins: [15, 25, 40]              # 按回答自己的词数分档：<15、15–25、25–40、≥40（老师的分层做法）
+  min_per_bin: 10                 # 一档里任一边少于这么多条判过的回答，这档不计
+  ratio: [0.8, 1.25]              # 只报：11-15 的逐题配对，两边长度比的范围（ELI5 只剩 13、29 题，所以改用分层）
+
 copy_rate:                        # E17（计划 11-02 定做，11-16 做；scripts/evaluation/copy_rate.py）：复制度，照 ASC（arXiv:2610.18442 第 3、6.1 节）；只报不判
   min_words: 5                    # 和提示里的文档至少连续这么多个词逐字相同才算匹配（ASC 的 m）
   threshold: 0.5                  # 一句里落在匹配里的词占比不小于它就算照抄，否则算自写（ASC 的 τ）

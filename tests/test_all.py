@@ -35,7 +35,7 @@ from scripts.annotation import export_annotation, export_csv, stability_probe, s
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, factshuffle_report, gap_pilot,
-                                 gate_cost, gate_vs_filter, main_table, minicheck_judge,
+                                 gate_cost, gate_vs_filter, main_table, matched_subset, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
@@ -3679,6 +3679,77 @@ class ExportAnnotationTest(unittest.TestCase):
                 "form": "prose",
                 "sentences": [PosthocTest.sentence(0, "Fact one.", (1,)), PosthocTest.sentence(1, "Fact two.", (2,))],
                 "claims": [PosthocTest.claim("Fact one.", label, 0), PosthocTest.claim("Fact two.", label, 1, unstable=marked)]}
+
+    def test_task_twelve_pairs_the_answers_with_off_topic_sentences_deleted_and_kept(self):
+        datasets = ("asqa", "eli5", "expertqa")
+        with tempfile.TemporaryDirectory() as root:
+            runs, trust, sheets = (os.path.join(root, name) for name in ("eval", "trust", "sheets"))
+            records, deleted, kept = [], {}, {}
+            for dataset in datasets:
+                for n in range(8):      # 0-3 partial evidence; the two versions read alike when n % 4 == 3
+                    records.append(self.system_record(dataset, n, [1, 0] if n < 4 else [1, 1], ["1", "3"] if n < 4 else ["1"]))
+                    record_id = records[-1]["id"]
+                    deleted[record_id] = "Fact one (uncertain) [1]."
+                    kept[record_id] = deleted[record_id] + ("" if n % 4 == 3 else " Some background [2][3].")
+            self.write_jsonl(os.path.join(runs, "labels.jsonl"), records)
+            for row in export_annotation.RELEVANCE_ROWS:
+                for suffix, found in (("+gated", deleted), ("+gated-bg", kept)):
+                    folder = os.path.join(trust, row + suffix, "t0.5-s42")
+                    os.makedirs(folder)
+                    for dataset in datasets:
+                        with open(os.path.join(folder, f"{dataset}.json"), "w", encoding="utf-8") as f:
+                            json.dump({"data": [{"eval_id": i, "output": t} for i, t in found.items() if f"/{dataset}/" in i]}, f)
+            avoid = os.path.join(root, "task9")
+            self.write_jsonl(os.path.join(avoid, "system_key.jsonl"), [{"row": "sy-001", "question": "Question asqa 0?"}])
+            with mock.patch.object(export_annotation, "MODEL_DATASETS", datasets), \
+                    mock.patch.object(export_annotation, "RELEVANCE_QUOTA", 4), \
+                    mock.patch.object(export_annotation, "RELEVANCE_SECOND", 3):
+                argv = ["--relevance", "--trust", trust, "--from", runs, "--avoid", avoid, "--out-dir", sheets]
+                code, text = self.run_script(*argv)
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.run_script(*argv)[0], 1)                  # not overwritten
+                sheet = self.read_sheet(os.path.join(sheets, "relevance.csv"))
+                with open(os.path.join(sheets, "relevance_key.jsonl"), encoding="utf-8") as f:
+                    key = {entry["row"]: entry for entry in map(json.loads, f)}
+                self.assertEqual(collections.Counter(e["dataset"] for e in key.values()), {d: 4 for d in datasets})
+                self.assertEqual(collections.Counter((e["dataset"], e["training"]) for e in key.values()),
+                                 {(d, t): 2 for d in datasets for t in (0, 1)})            # half from each training
+                questions = [e["question"] for e in key.values()]
+                self.assertEqual(len(questions), len(set(questions)))
+                self.assertNotIn("Question asqa 0?", questions)                           # an earlier task's question
+                self.assertTrue(all(int(e["id"].rsplit("/", 1)[1]) % 4 != 3 for e in key.values()))   # only answers that differ
+                for row in sheet:
+                    self.assertNotIn("(uncertain)", row["回答A"] + row["回答B"])
+                    self.assertNotIn("[", row["回答A"] + row["回答B"])                    # no documents, no citation numbers
+                    self.assertEqual({row["回答A"], row["回答B"]}, {"Fact one.", "Fact one. Some background."})
+                self.assertEqual(len(self.read_sheet(os.path.join(sheets, "second", "relevance.csv"))), 3)
+                self.assertEqual(self.run_script("--score", sheets)[0], 1)          # nothing filled in yet
+
+                # the annotator: the version that keeps the background has an off-topic sentence, and is worse
+                def fill(rows):
+                    for row in rows:
+                        entry = key[row["编号"]]
+                        kept_is_a = entry["a"] == "kept"
+                        row[export_annotation.A_IRRELEVANT] = "有" if kept_is_a else "没有"
+                        row[export_annotation.B_IRRELEVANT] = "没有" if kept_is_a else "有"
+                        row[export_annotation.BETTER] = "B" if kept_is_a else "A"
+                    return rows
+                self.save_sheet(os.path.join(sheets, "relevance.csv"), fill(sheet))
+                self.save_sheet(os.path.join(sheets, "second", "relevance.csv"),
+                                fill(self.read_sheet(os.path.join(sheets, "second", "relevance.csv"))))
+                code, text = self.run_script("--score", sheets)
+                self.assertEqual(code, 0, text)
+            with open(os.path.join(sheets, "relevance_score.json"), encoding="utf-8") as f:
+                report = json.load(f)
+            prose = report["all"]["prose"]
+            self.assertEqual((prose["kept_irrelevant"], prose["deleted_irrelevant"], prose["preference_deleted_minus_kept"]),
+                             (1.0, 0.0, 1.0))
+            self.assertEqual(report["verdict"], {"deleted_right": "holds", "preferred": "holds",
+                                                 "write": export_annotation.RELEVANCE_WRITE[("holds", "holds")]})
+            self.assertEqual(report["partial"]["prose"]["n"], sum(e["partial"] for e in key.values()))
+            self.assertEqual(report["inter_annotator"]["better"]["agree"], 1.0)
+            self.assertEqual(export_annotation.relevance_write("open", "holds"), "人看来，删去的内容并不比留下的更不切题")
+            self.assertIn("删得对", text)
 
     def test_tasks_nine_to_eleven_draw_the_complete_system_and_judge_it_by_the_written_lines(self):
         datasets = ("asqa", "qampari")
@@ -8108,6 +8179,58 @@ class InnovationTwoChecksTest(unittest.TestCase):
             self.assertTrue(main["verdict"]["P2"])
             self.assertAlmostEqual(main["rows"]["original"]["align"]["P1"]["mean"]["refused"], 0.0)
             self.assertIn("P1（证据全无时拒答）：过", printed.getvalue())
+
+
+class MatchedSubsetTest(unittest.TestCase):
+    """The matched subset (the tutor's suggestion of 11-13, line confirmed by the user on 11-20): bands of answer length
+    over the questions both rows answer, scripts/evaluation/matched_subset.py."""
+    SPLIT = staticmethod(WholeQuestionTest.SPLIT)
+    Asked = WholeQuestionTest.Asked
+
+    def test_bands_are_weighted_by_both_rows_answers(self):
+        bins = [10.0, 20.0]
+        x = {"a": {"words": 5, "unsupported": 0.0}, "b": {"words": 5, "unsupported": 0.0},
+             "c": {"words": 15, "unsupported": 0.5}, "d": {"words": 15, "unsupported": 0.5}}
+        y = {"a": {"words": 5, "unsupported": 1.0}, "b": {"words": 15, "unsupported": 0.0},
+             "c": {"words": 15, "unsupported": 1.0}, "d": {"words": 15, "unsupported": 0.0}}
+        questions = ["a", "b", "c", "d"]
+        kept = matched_subset.kept_bands(x, y, questions, bins, 1)
+        self.assertEqual(kept, [0, 1])                                  # nobody wrote 20 words or more
+        self.assertEqual(matched_subset.kept_bands(x, y, questions, bins, 2), [1])   # ours has two short answers, theirs one
+        # short: 0 against 100, three answers; middle: 50 against 33.3, five answers
+        self.assertAlmostEqual(matched_subset.stratified(x, y, questions, "unsupported", kept, bins), (3 * -100 + 5 * (50 - 100 / 3)) / 8)
+        self.assertAlmostEqual(matched_subset.overall(x, y, questions, "unsupported"), -25.0)
+        # one by one within [0.8, 1.25]: a, c and d (b is 5 words against 15)
+        self.assertAlmostEqual(matched_subset.paired(x, y, ["a", "c", "d"]), 100 * (-1 - 0.5 + 0.5) / 3)
+        self.assertAlmostEqual(matched_subset.value([[1, 0.5], [0.5, 1]], "citation_f1"), 75.0)
+        self.assertEqual(matched_subset.band_names([15, 25, 40]), ["<15", "15–25", "25–40", "≥40"])
+
+    def test_the_line_on_answers_both_rows_give(self):
+        lyon = lambda n: n % 3 == 0             # noqa: E731
+        refusal = load_config()["targets"]["refusal"]
+        rows = {"evidence": lambda n: "Paris is here " + "really " * (n % 12) + "[1]",
+                "align": lambda n: refusal.rstrip(".") if n % 10 == 9 else
+                ("Lyon" if lyon(n) else "Paris") + " is here " + "really " * (n * 7 % 12) + "[1]"}
+        with tempfile.TemporaryDirectory() as root:
+            trust, _, _, _ = WholeQuestionTest.fixture(self, root, 40, rows, lyon)
+            out = os.path.join(root, "out")
+            argv = ["report", "--trust", trust, "--out-dir", out, "--resamples", "50",
+                    "--set", f"minicheck.model={os.path.join(root, 'Bespoke-MiniCheck-7B')}",
+                    "--set", "matched_subset.pairs=[[evidence, align]]", "--set", "matched_subset.shown=[]",
+                    "--set", "matched_subset.bins=[5, 9, 12]", "--set", "matched_subset.min_per_bin=2"]
+            with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = matched_subset.main(argv, split=self.SPLIT)
+            self.assertEqual(code, 0, printed.getvalue() + err.getvalue())
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+        pair = found["pairs"][0]
+        self.assertEqual(pair["sets"]["eli5"]["questions"], 36)          # align refuses one question in ten
+        self.assertEqual(pair["sets"]["eli5"]["answered"], [100.0, 90.0])
+        self.assertLess(pair["scope"]["unsupported"]["point"], 0)       # align writes Lyon, unsupported, in every band
+        self.assertLess(pair["scope"]["unsupported"]["span"][1], 0)
+        self.assertTrue(found["verdict"]["passed"])
+        self.assertEqual(found["shown"], [])
+        self.assertIn("判定：过", printed.getvalue())
 
 
 class FactShuffleTest(unittest.TestCase):

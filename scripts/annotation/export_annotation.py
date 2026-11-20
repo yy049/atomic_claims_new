@@ -1292,6 +1292,8 @@ def weighted_gates(rows, weight):
 
 
 def score(sheet_dir, run_dir=None):
+    if os.path.exists(os.path.join(sheet_dir, RELEVANCE_SAMPLING)):
+        return score_relevance(sheet_dir)
     if os.path.exists(os.path.join(sheet_dir, SYSTEM_SAMPLING)):
         return score_system(sheet_dir)
     if os.path.exists(os.path.join(sheet_dir, MODELS_KEY)):
@@ -3224,6 +3226,245 @@ def score_system(sheet_dir):
     return 0
 
 
+
+# ------------------------------------------------------------------ task twelve: the answer gate at inference
+
+RELEVANCE_SHEET, RELEVANCE_KEY, RELEVANCE_SAMPLING = "relevance.csv", "relevance_key.jsonl", "relevance_sampling.json"
+RELEVANCE_ROWS = ("dpo-evidence", "dpo-evidence-seed43")       # the generators, each answer through the gate both ways
+RELEVANCE_VERSIONS = {"deleted": "+gated", "kept": "+gated-bg"}   # off-topic supported sentences deleted / kept
+RELEVANCE_SIDES = ("deleted", "kept")
+RELEVANCE_DATASETS = ("asqa", "eli5", "expertqa")              # QAMPARI: 13 answers differ, and an off-topic item is another matter
+RELEVANCE_QUOTA = 40                                            # pairs per dataset, half from each training (ELI5 has fewer)
+RELEVANCE_SECOND = 30                                           # pairs the second annotator labels again
+A_IRRELEVANT, B_IRRELEVANT = "回答A有无与问题无关的句子(有/没有)", "回答B有无与问题无关的句子(有/没有)"
+_CITATION_RUN = re.compile(r"\s*(?:\[\d+(?:\s*,\s*\d+)*\])+")
+RELEVANCE_WRITE = {    # (a) deleted right, (b) preferred -> what the paper may say (plan 11-19, written before the annotation)
+    ("holds", "holds"): "推理时回答关有用：它删去的确实是不切题的内容，读者也更偏好删后的回答",
+    ("holds", "open"): "删得对，但读者没有更偏好删后的回答",
+    ("holds", "reversed"): "删得对，但读者反而更偏好留着的",
+}
+
+
+def export_relevance(args):
+    """Task twelve (plan 11-19): the same answer of the DPO models through the gate as it runs (off-topic supported
+    sentences deleted, +gated) and with them kept (+gated-bg), side by side and blind, on every evaluation question of
+    RELEVANCE_DATASETS where the two read differently (shown_text, and no citation numbers), the questions of earlier
+    tasks left out (--avoid). RELEVANCE_QUOTA pairs a dataset, half from each training (the other fills what one lacks),
+    a question once; no documents. The annotator says which answer is better and whether each has a sentence that does
+    not bear on the question; RELEVANCE_SECOND rows, spread over the datasets, in second/."""
+    eval_side = read_eval_side(args.from_dir)
+    names = [row + suffix for row in RELEVANCE_ROWS for suffix in RELEVANCE_VERSIONS.values()]
+    texts = system_texts(args.trust, names)
+    if eval_side is None or texts is None:
+        return 1
+    avoided = avoided_questions(args.avoid, eval_side)
+    if avoided is None:
+        return 1
+    out_dir = args.out_dir or os.path.join("annotation", "relevance_check")
+    sheet, second = os.path.join(out_dir, RELEVANCE_SHEET), os.path.join(out_dir, SECOND, RELEVANCE_SHEET)
+    if not args.force and _refuse_existing([sheet, second]):
+        return 1
+    if avoided:
+        print(f"避开 {len(avoided)} 个问题（--avoid）")
+    cfg = load_config()
+    templates, refusal = cfg["targets"], posthoc.refusal_reader(cfg)
+
+    def shown(name, record_id):
+        """shown_text without the citation numbers: no documents are shown, and the version that keeps more
+        sentences would carry more of them."""
+        text = texts[name][record_id]
+        return " ".join(_CITATION_RUN.sub("", shown_text(text, refusal(text), templates)).split())
+
+    groups = posthoc.question_groups(args.from_dir)
+    partial = {record_id for ids in groups["partial"].values() for record_id in ids}
+    pools = collections.defaultdict(list)       # (dataset, training) -> the answers whose two versions read differently
+    for training, row in enumerate(RELEVANCE_ROWS):
+        deleted, kept = (row + RELEVANCE_VERSIONS[side] for side in RELEVANCE_SIDES)
+        for record_id in sorted(texts[deleted]):
+            record = eval_side.get(record_id)
+            if (record is None or record["dataset"] not in RELEVANCE_DATASETS or record_id not in texts[kept]
+                    or normalize(record["question"]) in avoided):
+                continue
+            if " ".join(shown(deleted, record_id).split()) != " ".join(shown(kept, record_id).split()):
+                pools[(record["dataset"], training)].append(record_id)
+    used, chosen = set(), []                    # (dataset, training, record id)
+    for dataset in RELEVANCE_DATASETS:
+        trainings = range(len(RELEVANCE_ROWS))
+        want = {t: RELEVANCE_QUOTA // len(RELEVANCE_ROWS) + (t < RELEVANCE_QUOTA % len(RELEVANCE_ROWS)) for t in trainings}
+        lists = {}
+        for t in trainings:
+            lists[t] = list(pools[(dataset, t)])
+            random.Random(f"{args.seed}:relevance:{dataset}:{t}").shuffle(lists[t])
+        taken = collections.Counter()
+        for filling in (False, True):           # each training its half first, then the other fills what one lacks
+            for t in trainings:
+                for record_id in lists[t]:
+                    room = RELEVANCE_QUOTA - sum(taken.values()) if filling else want[t] - taken[t]
+                    if room <= 0:
+                        break
+                    question = normalize(eval_side[record_id]["question"])
+                    if question not in used:
+                        used.add(question)
+                        chosen.append((dataset, t, record_id))
+                        taken[t] += 1
+        print(f"{dataset}：两版不同的回答 " + "、".join(f"{RELEVANCE_ROWS[t]} {len(pools[(dataset, t)])}" for t in trainings)
+              + f"；抽 {sum(taken.values())} 对（" + "、".join(f"{RELEVANCE_ROWS[t]} {taken[t]}" for t in trainings) + "）")
+        if sum(taken.values()) < RELEVANCE_QUOTA:
+            print(f"  {dataset}：只有 {sum(taken.values())} 对可抽，少于 {RELEVANCE_QUOTA} 对", file=sys.stderr)
+    if not chosen:
+        print("没有两版不同的回答可抽。", file=sys.stderr)
+        return 1
+    random.Random(f"{args.seed}:relevance:rows").shuffle(chosen)
+    firsts = [RELEVANCE_SIDES[n % 2] for n in range(len(chosen))]       # each version is A in half the rows
+    random.Random(f"{args.seed}:relevance:sides").shuffle(firsts)
+    again = spread([(dataset, "relevance", record_id) for dataset, _, record_id in chosen], RELEVANCE_SECOND)
+    header = ["编号", "问题", BETTER, A_IRRELEVANT, B_IRRELEVANT, NOTE, "回答A", "回答B"]
+    rows, second_rows, key = [], [], []
+    for index, ((dataset, training, record_id), first) in enumerate(zip(chosen, firsts), 1):
+        record = eval_side[record_id]
+        answers = {side: {"row": RELEVANCE_ROWS[training] + RELEVANCE_VERSIONS[side],
+                          "output": texts[RELEVANCE_ROWS[training] + RELEVANCE_VERSIONS[side]][record_id],
+                          "shown": shown(RELEVANCE_ROWS[training] + RELEVANCE_VERSIONS[side], record_id)}
+                   for side in RELEVANCE_SIDES}
+        other = RELEVANCE_SIDES[1] if first == RELEVANCE_SIDES[0] else RELEVANCE_SIDES[0]
+        row_id = f"rv-{index:03d}"
+        rows.append([row_id, record["question"], "", "", "", "", answers[first]["shown"], answers[other]["shown"]])
+        if record_id in again:
+            second_rows.append(rows[-1])
+        key.append({"row": row_id, "dataset": dataset, "id": record_id, "question": record["question"], "training": training,
+                    "run": RELEVANCE_ROWS[training], "a": first, "second": record_id in again, "partial": record_id in partial,
+                    **answers})
+    _write_sheet(sheet, header, rows)
+    print(f"{len(rows)} 对 -> {sheet}")
+    with open(os.path.join(out_dir, RELEVANCE_KEY), "w", encoding="utf-8") as f:
+        for entry in key:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    if second_rows:
+        _write_sheet(second, header, second_rows)
+        print(f"第二人重标：{len(second_rows)} 对 -> {second}")
+    strata = {dataset: {str(t): {"differ": {"population": len(pools[(dataset, t)]),
+                                            "sample": sum(1 for c in chosen if c[:2] == (dataset, t))}}
+                        for t in range(len(RELEVANCE_ROWS))} for dataset in RELEVANCE_DATASETS}
+    with open(os.path.join(out_dir, RELEVANCE_SAMPLING), "w", encoding="utf-8") as f:
+        json.dump({"from": args.from_dir, "trust": args.trust, "run": MODEL_RUN, "rows": RELEVANCE_ROWS,
+                   "versions": RELEVANCE_VERSIONS, "seed": args.seed, "avoid": args.avoid or [], "strata": strata,
+                   "partial_in_sample": sum(1 for entry in key if entry["partial"])}, f, indent=2, ensure_ascii=False)
+    print(f"标注时不要打开 {RELEVANCE_KEY}（里面写着哪个回答删了句子）。")
+    return 0
+
+
+def read_relevance_annotations(path):
+    """row id -> {"better": A / B / tie, "A", "B": whether that answer has a sentence off the question}; values left
+    empty or written in a form we do not know are None."""
+    found, unknown = {}, collections.Counter()
+    for row in _read_sheet(path):
+        better, first, other = (_column(row, name) for name in (BETTER, A_IRRELEVANT, B_IRRELEVANT))
+        for value, known in ((better.lower(), BETTER_VALUES), (first, HAS_VALUES), (other, HAS_VALUES)):
+            if value and value not in known:
+                unknown[value] += 1
+        found[_column(row, "编号").lstrip("'")] = {"better": BETTER_VALUES.get(better.lower()),
+                                                   "A": HAS_VALUES.get(first), "B": HAS_VALUES.get(other)}
+    return found, unknown
+
+
+def relevance_judged(entry, human):
+    """A row's annotation by version: {"deleted" / "kept": off-topic sentence or not, "better": a version or tie}."""
+    other = RELEVANCE_SIDES[1] if entry["a"] == RELEVANCE_SIDES[0] else RELEVANCE_SIDES[0]
+    return {entry["a"]: human["A"], other: human["B"], "better": {"A": entry["a"], "B": other, "tie": "tie"}.get(human["better"])}
+
+
+def relevance_figures(rows, weight):
+    """Weighted shares over [(entry, relevance_judged)]: answers with a sentence off the question, per version, and
+    (a) kept minus deleted; which version is better, and (b) the preference for the deleted one."""
+    figures = {f"{side}_irrelevant": _weighted_share([(e, judged[side]) for e, judged in rows], weight)
+               for side in RELEVANCE_SIDES}
+    if figures["deleted_irrelevant"] is not None and figures["kept_irrelevant"] is not None:
+        figures["irrelevant_kept_minus_deleted"] = figures["kept_irrelevant"] - figures["deleted_irrelevant"]
+    for choice in RELEVANCE_SIDES + ("tie",):
+        figures[f"better_{choice}"] = _weighted_share(
+            [(e, None if judged["better"] is None else judged["better"] == choice) for e, judged in rows], weight)
+    if figures["better_deleted"] is not None:
+        figures["preference_deleted_minus_kept"] = figures["better_deleted"] - figures["better_kept"]
+    return figures
+
+
+def _relevance_stratum(entry):
+    return entry["dataset"], str(entry["training"]), "differ"
+
+
+def relevance_write(deleted_right, preferred):
+    """What the paper may say, by the lines written before the annotation (plan 11-19)."""
+    if deleted_right != "holds":
+        return "人看来，删去的内容并不比留下的更不切题"
+    return RELEVANCE_WRITE.get((deleted_right, preferred), "—")
+
+
+def score_relevance(sheet_dir):
+    """Task twelve, by the lines written before the annotation (plan 11-19), on the mean of the prose sets (each
+    stratum, dataset x training, weighted by its size): (a) the kept version has an off-topic sentence more often (the
+    interval of kept minus deleted above 0); (b) people prefer the deleted one (its preference's interval above 0).
+    Shown: every dataset, the partial-evidence questions, each training, the second annotator's agreement."""
+    with open(os.path.join(sheet_dir, RELEVANCE_SAMPLING), encoding="utf-8") as f:
+        sampling = json.load(f)
+    key = {entry["row"]: entry for entry in _jsonl(os.path.join(sheet_dir, RELEVANCE_KEY))}
+    humans, unknown = read_relevance_annotations(os.path.join(sheet_dir, RELEVANCE_SHEET))
+    rows = [(key[row], relevance_judged(key[row], human)) for row, human in humans.items()
+            if row in key and (human["better"] or human["A"] is not None or human["B"] is not None)]
+    if unknown:
+        print("看不懂的填写（已忽略）：" + "，".join(f"{v!r}×{n}" for v, n in unknown.most_common(8)), file=sys.stderr)
+    if not rows:
+        print("还没有填写任何一列。", file=sys.stderr)
+        return 1
+    population = _population(sampling["strata"])
+    weight, left_out = folded_weights(rows, population, _relevance_stratum)
+    report = {"all": summary_with_intervals(rows, weight, relevance_figures, _relevance_stratum, summary=scope_summary),
+              "left_out": left_out}
+    prose = report["all"].get("prose")
+    if prose:
+        deleted_right = verdict(prose["intervals"].get("irrelevant_kept_minus_deleted"))
+        preferred = verdict(prose["intervals"].get("preference_deleted_minus_kept"))
+        report["verdict"] = {"deleted_right": deleted_right, "preferred": preferred,
+                             "write": relevance_write(deleted_right, preferred)}
+    mine = [row for row in rows if row[0]["partial"]]
+    if mine:
+        report["partial"] = summary_with_intervals(mine, weight, relevance_figures, _relevance_stratum, summary=scope_summary)
+    report["trainings"] = {RELEVANCE_ROWS[t]: summary_with_intervals([r for r in rows if r[0]["training"] == t], weight,
+                                                                     relevance_figures, _relevance_stratum, summary=scope_summary)
+                           for t in range(len(RELEVANCE_ROWS)) if any(r[0]["training"] == t for r in rows)}
+    second = os.path.join(sheet_dir, SECOND, RELEVANCE_SHEET)
+    if os.path.exists(second):
+        others, _ = read_relevance_annotations(second)
+        both = [(relevance_judged(key[row], humans[row]), relevance_judged(key[row], other))
+                for row, other in others.items() if row in key and row in humans]
+        report["inter_annotator"] = {"better": agreement([(a["better"], b["better"]) for a, b in both]),
+                                     "irrelevant": agreement([(a[side], b[side]) for a, b in both for side in RELEVANCE_SIDES])}
+    with open(os.path.join(sheet_dir, "relevance_score.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    titles = {"prose": "长答案三集的平均（判定用）"}
+    for name, part in (("全部两版不同的题", report["all"]), ("其中的部分证据题（只报）", report.get("partial") or {})):
+        if not part:
+            continue
+        print(f"\n===== 任务十二 {name}：各层按全量加权 =====")
+        for scope in [d for d in RELEVANCE_DATASETS if d in part] + [p for p in ("prose",) if p in part]:
+            figures = part[scope]
+            print(f"  {titles.get(scope, scope)}（{figures['n']} 对）：含无关句子 删后 {_share_text(figures, 'deleted_irrelevant')}、"
+                  f"留着 {_share_text(figures, 'kept_irrelevant')}，留着减删后 {_gap_text(figures, 'irrelevant_kept_minus_deleted')}；"
+                  f"更好 删后 {_share_text(figures, 'better_deleted')}、留着 {_share_text(figures, 'better_kept')}、差不多 "
+                  f"{_share_text(figures, 'better_tie')}，删后减留着 {_gap_text(figures, 'preference_deleted_minus_kept')}")
+    if report.get("verdict"):
+        value = report["verdict"]
+        print(f"\n判定（长答案三集的平均）：(a) 删得对 {VERDICT_NAMES.get(value['deleted_right'], '—')}；"
+              f"(b) 删了更好 {VERDICT_NAMES.get(value['preferred'], '—')} → {value['write']}")
+    if report.get("inter_annotator"):
+        names = {"better": "哪个更好", "irrelevant": "有无无关句子"}
+        print("两位标注者：" + "；".join(f"{names[field]}一致 {value['agree']:.1%}（κ={_number(value['kappa'])}，{value['n']} 条）"
+                                   for field, value in report["inter_annotator"].items() if value))
+    if left_out:
+        print(f"有 {left_out} 个回答所在的层两次训练都没有标注，没算进去")
+    print(f"\n详细结果 -> {os.path.join(sheet_dir, 'relevance_score.json')}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("run_dir", nargs="?", help="a finished atomic.label run, e.g. outputs_pilot_v3")
@@ -3259,8 +3500,11 @@ def main(argv=None):
                              "rows posthoc.py built from them (--trust): the complete system next to the released "
                              "model, its sentences with the gates' mark and without, its answers where no evidence "
                              "was found")
+    parser.add_argument("--relevance", action="store_true",
+                        help="export task twelve from the rows posthoc.py built (--trust): the DPO models' answers through "
+                             "the gate with the off-topic supported sentences deleted and kept, side by side (no run_dir)")
     parser.add_argument("--trust", nargs="+", default=["outputs_trust"], metavar="DIR",
-                        help="with --system: where the generated and the built rows are (the first that has a file wins)")
+                        help="with --system / --relevance: where the generated and the built rows are (the first that has a file wins)")
     parser.add_argument("--from", dest="from_dir", nargs="+", metavar="DIR",
                         help="with --models / --marks / --system: the evaluation-side runs step 16 labelled against "
                              "(a later one replaces an earlier one's records)")
@@ -3280,6 +3524,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.score:
         return score(args.score, args.run)
+    if args.relevance:
+        return export_relevance(args)
     if not args.run_dir:
         parser.error("give a run directory to export from, or --score DIR")
     if args.readings:
