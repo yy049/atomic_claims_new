@@ -35,11 +35,11 @@ from scripts.annotation import export_annotation, export_csv, stability_probe, s
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
 from scripts.evaluation import (bin_to_safetensors, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, factshuffle_report, gap_pilot,
-                                 gate_cost, gate_vs_filter, main_table, matched_subset, minicheck_judge,
+                                 gate_cost, gate_sensitivity, gate_vs_filter, main_table, matched_subset, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
-from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, factshuffle, ta_lineage
+from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, factshuffle, refusal_contrast, ta_lineage
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -8179,6 +8179,142 @@ class InnovationTwoChecksTest(unittest.TestCase):
             self.assertTrue(main["verdict"]["P2"])
             self.assertAlmostEqual(main["rows"]["original"]["align"]["P1"]["mean"]["refused"], 0.0)
             self.assertIn("P1（证据全无时拒答）：过", printed.getvalue())
+
+
+class InnovationTwoExtrasTest(unittest.TestCase):
+    """The three extras of plan 11-24: a (the gate against the same model as generated, in A0), b (refusal contrasts
+    in the training targets), c (how the gate's refusals follow missing evidence)."""
+    SPLIT = staticmethod(WholeQuestionTest.SPLIT)
+    Asked = WholeQuestionTest.Asked
+    REFUSAL = "I apologize, but I couldn't find an answer to your question in the search results"
+
+    def test_a_shows_the_gate_against_the_model_as_generated(self):
+        pairs = load_config()["evidence_vs_align"]["pairs"]
+        for raw in ("evidence", "evidence-seed43", "dpo-evidence", "dpo-evidence-seed43"):
+            self.assertIn([raw + "+gated", raw], pairs)
+        lyon = lambda n: n % 3 == 0             # noqa: E731
+        with tempfile.TemporaryDirectory() as root:
+            rows = {"evidence": lambda n: "Lyon is there [1]" if lyon(n) else "Paris is here [1]", "evidence+gated": lambda n: "Paris is here [1]"}
+            found, printed = InnovationTwoChecksTest.run_fixture(self, root, rows, lyon, evidence_vs_align,
+                                                                  "--set", "evidence_vs_align.pairs=[[evidence+gated, evidence]]")
+        d = found["scopes"]["长答案三集"]["pairs"][0]["difference"]
+        self.assertAlmostEqual(d["risk_all_minicheck"]["point"], -35.0)   # the gate's answer drops the 14 Lyon sentences of 40
+        self.assertLess(d["risk_all_minicheck"]["span"][1], 0)
+        self.assertIn("11-24", printed)
+
+    @staticmethod
+    def contrast_run(root, targets, labels, behaviour=None):
+        run = os.path.join(root, "run")
+        os.makedirs(run)
+        for name, entries in (("targets.jsonl", targets), ("labels.jsonl", labels)):
+            with open(os.path.join(run, name), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(e) + "\n" for e in entries)
+        kept = [t for t in targets if t["id"] != "left" and not t["question"].startswith("held")]
+        stats = {"run": run, "test_fraction": 0.05, "left_out": {"no_positive_response": ["left"], "not_in_dataset": []},
+                 "train": {"all": {"records": len(kept), "behaviour": behaviour or dict(collections.Counter(t["fake"] for t in kept))}}}
+        path = os.path.join(root, "export_stats.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(stats, f)
+        return run, path
+
+    def test_b_counts_the_refusal_contrasts_of_the_targets(self):
+        def target(rid, question, key, fake, dataset_refuses, dataset="asqa"):
+            return {"id": rid, "dataset": dataset, "question": question, "evidence_key": key, "fake": fake, "chosen_refuses": dataset_refuses}
+        targets = [
+            # q1: two document sets, one supported, one not; ours refuses where nothing is supported, the dataset never does
+            target("a1", "Who won?", "k1", "answer", False), target("a2", "Who won?", "k2", "refuse", False),
+            # q2: one set of documents twice: not "several"
+            target("b1", "Where is it?", "k3", "partial", True), target("b2", "Where is it?", "k3", "partial", True),
+            # q3: two sets, both supported; the dataset changes its decision, ours does not
+            target("c1", "When was it?", "k4", "answer", True, "eli5"), target("c2", "When was it?", "k5", "answer", False, "eli5"),
+            target("held", "held out question", "k6", "refuse", True), target("left", "Who won?", "k7", "refuse", True)]
+        labels = [{"id": f"L{k}", "evidence_key": k, "claims": [{"label": label}]}
+                  for k, label in (("k1", "1"), ("k2", "insufficient"), ("k3", "2"), ("k4", "4"), ("k5", "1"), ("k6", "3"), ("k7", "1"))]
+        settle = lambda t, rule, cfg: {**t, "behaviour": t["fake"]}            # noqa: E731
+        held = lambda question, fraction: question.startswith("held")           # noqa: E731
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(refusal_contrast, "settled", settle), \
+                mock.patch.object(refusal_contrast, "is_test", held):
+            run, stats = self.contrast_run(root, targets, labels)
+            out = os.path.join(root, "out")
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(refusal_contrast.main(["report", run, "--export-stats", stats, "--out-dir", out]), 0)
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            run2, stats2 = self.contrast_run(os.path.join(root, "x"), targets, labels, behaviour={"answer": 6})
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(refusal_contrast.main(["report", run2, "--export-stats", stats2, "--out-dir", out]), 1)
+            self.assertIn("不一致", err.getvalue())
+        one = found["table_one"]
+        self.assertEqual((one["all"]["records"], one["all"]["unsupported"]), (6, 1))          # held out and left out are gone
+        self.assertEqual(one["asqa"]["refuse_unsupported"], {"ours": 100.0, "dataset": 0.0})
+        self.assertEqual(one["all"]["refuse_rest"]["dataset"], 60.0)                           # b1, b2, c1 of the five supported
+        two = found["table_two"]
+        self.assertEqual((two["all"]["questions"], two["all"]["several"], two["all"]["mixed"]), (3, 2, 1))
+        self.assertEqual(two["all"]["varies"], {"ours": 50.0, "dataset": 50.0})               # q1 for ours, q3 for the dataset
+        self.assertEqual(two["all"]["clean"], {"ours": 100.0, "dataset": 0.0})
+        self.assertIn("同一道题配不同的文档", printed.getvalue())
+
+    def test_c_groups_three_ways_and_the_third_is_posthocs(self):
+        records = {}
+        for n, (found, labels) in enumerate((([0, 0], ["3", "3"]), ([0, 0], ["1", "3"]), ([1, 0], ["3", "3"]), ([1, 0], ["1", "3"]),
+                                              ([1, 1], ["1", "1"]), ([0, 0], []))):
+            records[f"q{n}"] = {"id": f"q{n}", "dataset": "asqa", "trust_score": {"found": found}, "claims": [{"label": x} for x in labels]}
+        groups = gate_sensitivity.groupings(records)
+        self.assertEqual(groups["trust_score"]["none"]["asqa"], ["q0", "q1", "q5"])
+        self.assertEqual(groups["trust_score"]["partial"]["asqa"], ["q2", "q3"])
+        self.assertEqual(groups["ours"]["none"]["asqa"], ["q0", "q2", "q5"])
+        self.assertEqual(groups["ours"]["partial"]["asqa"], ["q1", "q3"])
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "labels.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in records.values())
+            theirs = posthoc.question_groups([root])
+        for kind in ("none", "partial"):
+            self.assertEqual(groups["both"][kind]["asqa"], theirs[kind]["asqa"])
+
+    def test_c_reports_the_gate_and_the_trainings(self):
+        # by n % 4: 0 no evidence by both; 1 none by Trust-Score only; 2 none by our gates only; 3 partial by both
+        marks = {0: ([0, 0], ["3", "3"]), 1: ([0, 0], ["1", "3"]), 2: ([1, 0], ["3", "3"]), 3: ([1, 0], ["1", "3"])}
+        refuse = self.REFUSAL
+        rows = {"evidence": lambda n: "Paris is here [1]",
+                "evidence+gated": lambda n: refuse if n % 4 in (0, 1) else "Paris is here [1]",
+                "align": lambda n: refuse if n % 4 in (0, 1) else "Paris is here [1]",
+                "align+gated": lambda n: refuse if n % 4 in (0, 1) else "Paris is here [1]"}
+        with tempfile.TemporaryDirectory() as root:
+            trust, labels, _, _ = WholeQuestionTest.fixture(self, root, 40, rows, lambda n: False)
+            with open(os.path.join(labels, "labels.jsonl"), "w", encoding="utf-8") as f:
+                for dataset in main_table.DATASETS:
+                    for n in range(40):
+                        found, claims = marks[n % 4]
+                        f.write(json.dumps({"id": f"trust_score/{dataset}/{n}", "dataset": dataset, "trust_score": {"found": found},
+                                            "claims": [{"label": x} for x in claims]}) + "\n")
+            report = os.path.join(root, "posthoc.json")
+            out = os.path.join(root, "out")
+            argv = ["report", "--trust", trust, "--eval-labels", labels, "--out-dir", out, "--resamples", "50",
+                    "--set", "gate_sensitivity.rows=[[evidence, evidence+gated], [align, align+gated]]",
+                    "--set", "gate_sensitivity.trainings=[[evidence, align]]", "--posthoc-report", report]
+            with open(report, "w", encoding="utf-8") as f:
+                json.dump({"no_evidence": {"evidence": 100.0, "evidence+gated": 0.0}}, f)
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(gate_sensitivity.main(argv), 0)
+            with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+                found = json.load(f)
+            with open(report, "w", encoding="utf-8") as f:
+                json.dump({"no_evidence": {"evidence": 50.0}}, f)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(gate_sensitivity.main(argv), 1)
+            self.assertIn("对不上", err.getvalue())
+        ts = found["groupings"]["trust_score"]["scopes"]["四集"]
+        self.assertEqual((ts["rows"]["evidence"]["conversion_none"], ts["rows"]["evidence"]["conversion_partial"]), (100.0, 0.0))
+        self.assertEqual(ts["rows"]["evidence"]["gap"], 100.0)
+        self.assertIsNone(ts["rows"]["align"]["conversion_none"])       # align answers none of them: nothing to turn
+        self.assertEqual(ts["trainings"]["evidence"]["ratio"], 1.0)
+        self.assertEqual(ts["trainings"]["align"]["ratio"], 0.0)
+        self.assertEqual(ts["differences"][0]["point"], 1.0)
+        ours = found["groupings"]["ours"]["scopes"]["长答案三集"]["rows"]["evidence"]
+        self.assertEqual((ours["conversion_none"], ours["conversion_partial"], ours["gap"]), (50.0, 50.0, 0.0))
+        self.assertEqual(found["groupings"]["both"]["late"], {"evidence": 0, "align": 0})
+        self.assertEqual(found["check"], ["evidence", "evidence+gated"])
+        self.assertIn("只按 Trust-Score 的标记（主口径）", printed.getvalue())
 
 
 class MatchedSubsetTest(unittest.TestCase):

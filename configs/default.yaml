@@ -216,7 +216,14 @@ verifier_sweep:                   # 第 2 项：NLI 校验器删句子，对闸�
   also: [0.50]                    # 只报不判（11-10 看过结果后加）：每个校验器在自己的默认阈值上对闸门的差和区间
 
 evidence_vs_align:                # A0（计划 11-15；scripts/evaluation/evidence_vs_align.py）：部分证据题上只换训练目标的两组，原样和接闸门；只报不判（看过点估计后加）
-  pairs: [[evidence, align], [evidence-seed43, align-seed43], [evidence+gated, align+gated], [evidence-seed43+gated, align-seed43+gated]]
+  pairs: [[evidence, align], [evidence-seed43, align-seed43], [evidence+gated, align+gated], [evidence-seed43+gated, align-seed43+gated],
+          [evidence+gated, evidence], [evidence-seed43+gated, evidence-seed43], [dpo-evidence+gated, dpo-evidence], [dpo-evidence-seed43+gated, dpo-evidence-seed43]]
+                                  # 后四对（11-24 加，补充项 a）：同一个模型接闸门对原样，给 SFT 接闸门的降幅补区间，DPO 并列；也只报不判
+
+gate_sensitivity:                 # 补充项 c（计划 11-24；scripts/evaluation/gate_sensitivity.py）：闸门在没证据题和部分证据题上把作答改成拒答的比例，和训练侧两组题作答率之比；只报不判（11-24 用别的口径粗算时看过点估计）
+  rows: [[evidence, evidence+gated], [evidence-seed43, evidence-seed43+gated], [align, align+gated], [align-seed43, align-seed43+gated],
+         [dpo-evidence, dpo-evidence+gated], [dpo-evidence-seed43, dpo-evidence-seed43+gated]]   # （原样，接闸门）
+  trainings: [[evidence, align], [evidence-seed43, align-seed43]]   # 训练侧：只换训练目标的两组，比没证据 / 部分证据的作答率之比
 
 matched_subset:                   # 匹配子集（老师 11-13 的建议；线 11-20 用户确认；scripts/evaluation/matched_subset.py）：作答和回答长度配平后，我们的回答是否仍更有据
   pairs: [[evidence, align], [evidence-seed43, align-seed43]]     # 判：我们 − align，全部句子的 MiniCheck 无据率差上界 < 0，两对都要过

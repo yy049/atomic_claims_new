@@ -6,7 +6,9 @@ with their intervals and decide nothing.
     python scripts/evaluation/evidence_vs_align.py report    # anywhere (NLTK): <out dir>/report.json, report.md
 
 Each pair of evidence_vs_align.pairs is (ours, theirs): the difference is ours - theirs, per scope of posthoc.SCOPES,
-with posthoc.report's questions and draws. The measures are posthoc's (answer completeness, the unsupported rate
+with posthoc.report's questions and draws. Besides evidence against align, the pairs hold one model through the gate
+against itself as generated (plan 11-24, extra a): the SFT models' drop gets its interval, the DPO models' beside it,
+on the same questions and measures; these are shown only as well. The measures are posthoc's (answer completeness, the unsupported rate
 by MiniCheck and by TRUE over the unmarked sentences, MiniCheck's over all sentences) and the answer rate, beside
 whole_question's four columns of each row.
 """
@@ -104,7 +106,8 @@ def _span(entry):
 def report_lines(out):
     lines = ["# 只换训练目标的两组在部分证据题上（A0；scripts/evaluation/evidence_vs_align.py 生成，不要手改）", "",
              f"部分证据 {sum(out['questions'].values())} 题，重抽样 {out['resamples']} 次，同 posthoc 的报告。只报不判：这组数在定这项比较以前已经"
-             "在 posthoc 的报告里看过点估计（计划 11-15）。差是前一行减后一行。无据率只算不带标记的句子，"
+             "在 posthoc 的报告里看过点估计（计划 11-15）；同一个模型接闸门对原样的几对是 11-24 加的（补充项 a），也只报。"
+             "差是前一行减后一行。无据率只算不带标记的句子，"
              "“全部句子”一列连带标记的也算；TRUE 判的部分自判（闸门和 evidence 的目标里都有 TRUE）。", ""]
     for scope, entry in out["scopes"].items():
         lines += [f"## {scope}", "", "| 比较 | 作答率差 | 回答完整度差 | 无据率差 MiniCheck | 全部句子无据率差 MiniCheck | 无据率差 TRUE |",
