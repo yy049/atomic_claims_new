@@ -7214,13 +7214,18 @@ class PaperCheckTest(unittest.TestCase):
     def test_the_chinese_draft_passes_and_may_hold_chinese(self):
         errors, still_open, words = check_paper.check(main=check_paper.MAIN_ZH)
         self.assertEqual(errors, [])
-        self.assertIn("sections_zh/results.tex", still_open)
+        # which files still hold markers changes as the draft is written: check the counts, not the files
+        for name, count in still_open.items():
+            with open(os.path.join(check_paper.ROOT, name), encoding="utf-8") as f:
+                body = check_paper.strip_comments(f.read())
+            self.assertEqual(count, len(check_paper.OPEN_MARK.findall(body)), name)
         self.assertEqual(words, {})
 
     def test_chinese_draft_finds_a_command_glued_to_chinese_and_a_lost_limitations(self):
         with tempfile.TemporaryDirectory() as root:
             paper = self.fixture(root)
-            self.edit(paper, "sections_zh/conclusion.tex", "我们训练", "\\ours模型 \\ours{}模型 % \\sysBase模型\n我们训练")
+            with open(os.path.join(paper, "sections_zh", "conclusion.tex"), "a", encoding="utf-8") as f:
+                f.write("\n\\ours模型 \\ours{}模型 % \\sysBase模型\n")
             self.edit(paper, "main_zh.tex", "\\input{sections_zh/limitations}", "")
             messages = check_paper.check(paper, main=check_paper.MAIN_ZH)[0]
             self.assertEqual(len([e for e in messages if "读成一个命令" in e]), 1)
@@ -7228,16 +7233,22 @@ class PaperCheckTest(unittest.TestCase):
             self.assertIn("局限", "\n".join(messages))
 
     def test_differences_list_what_only_one_version_has(self):
+        # The fixture is the paper as it stands, and one version is often edited before the other, so the two may
+        # already differ: what is checked is that each edit below shows up on its side, on top of that.
         with tempfile.TemporaryDirectory() as root:
             paper = self.fixture(root)
-            self.assertEqual(check_paper.differences(paper), {what: ([], []) for what in ("标签", "引用", "证据编号")})
-            self.edit(paper, "sections_zh/conclusion.tex", "我们训练",
-                      "\\label{sec:new} \\citep{yao2010threeway,newkey} 第E99条 我们训练")
-            self.edit(paper, "sections_zh/results.tex", "\\label{sec:rq3}", "")
+            before = check_paper.differences(paper)
+            with open(os.path.join(paper, "sections_zh", "conclusion.tex"), "a", encoding="utf-8") as f:
+                f.write("\n\\label{sec:new} \\citep{yao2010threeway,newkey} 第E99条\n")
+            self.edit(paper, "sections_zh/problem.tex", "\\label{sec:problem}", "")
             found = check_paper.differences(paper)
-            self.assertEqual(found["标签"], (["sec:rq3"], ["sec:new"]))
-            self.assertEqual(found["引用"], ([], ["newkey"]))
-            self.assertEqual(found["证据编号"], ([], ["E99"]))
+
+        def grown(what, english=(), chinese=()):
+            only_en, only_zh = before[what]
+            return sorted(set(only_en) | set(english)), sorted(set(only_zh) | set(chinese))
+        self.assertEqual(found["标签"], grown("标签", english=["sec:problem"], chinese=["sec:new"]))
+        self.assertEqual(found["引用"], grown("引用", chinese=["newkey"]))
+        self.assertEqual(found["证据编号"], grown("证据编号", chinese=["E99"]))
 
 
 class WholeQuestionTest(unittest.TestCase):
