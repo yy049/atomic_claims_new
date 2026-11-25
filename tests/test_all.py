@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import architecture  # noqa: E402  (docs/figures is not a package)
 import architecture_v4  # noqa: E402
 import architecture_v5  # noqa: E402
+import architecture_v6  # noqa: E402
 import svg_render  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "paper"))
@@ -7123,6 +7124,49 @@ class ArchitectureV4FigureTest(unittest.TestCase):
                 self.assertIn(word, texts)
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(architecture_v5.main(["--out-dir", root]), 1)
+
+    def test_v6_uses_the_words_of_the_text(self):
+        zh, en = architecture_v6.TEXT["zh"], architecture_v6.TEXT["en"]
+        self.assertEqual(set(zh), set(en))
+        self.assertEqual(zh["labels"], {"1": "稳定", "4": "不稳定", "2": "不切题", "3": "矛盾", "NE": "证据不足"})   # as in method.tex
+        self.assertEqual([a[0].split()[0] for a in zh["actions"][:4]], ["断言", "存疑", "改写：只留有据陈述", "舍弃"])
+        self.assertIn("整题拒答", zh["actions"][-1][0])
+        for words in (zh, en):                  # no gap statement among what verification writes, and the filter is TRUE's
+            self.assertFalse(any("缺答" in a[0] or "gap" in a[0] or "No answer" in a[0] for a in words["actions"]))
+            self.assertIn("TRUE", words["filter_sub"])
+            self.assertEqual(words["generators"][-1][0], "net")      # ours last: the main system's generator
+
+    def test_v6_draws_both_languages_in_its_own_font(self):
+        """The layout is measured in Noto Sans CJK SC; without it the boxes are too small for the fallback's text."""
+        import re
+        import xml.etree.ElementTree as ET
+        found = subprocess.run(["fc-match", architecture_v6.FONT], capture_output=True, text=True).stdout
+        if "Noto Sans CJK" not in found:
+            self.skipTest("Noto Sans CJK SC is not installed: the layout is measured in it")
+        with architecture_v6.figure_fonts():
+            for lang in ("zh", "en"):
+                fig = architecture_v6.build(lang)
+                self.assertEqual(architecture.overlaps(fig), [], lang)
+                runs = [run[0] for item in fig.items if item["kind"] == "text" for run in item["runs"]]
+                self.assertFalse([r for r in runs if re.search(r"\b[acd][1-5]\b", r)], lang)     # indices are subscripts
+                main = [item for item in fig.items if item["kind"] == "path" and item["dash"] and item["stroke"] == architecture_v6.MODEL]
+                self.assertEqual([len(item["pts"]) for item in main], [2])    # pi_DPO goes straight up into "ours"
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(architecture_v6.main(["--out-dir", root]), 0)
+            for lang in ("zh", "en"):
+                stem = os.path.join(root, f"architecture_v6_{lang}")
+                svg = ET.parse(stem + ".svg").getroot()
+                self.assertEqual(list(svg.iter("{http://www.w3.org/2000/svg}text")), [])    # the text is drawn as outlines
+                cells = ET.parse(stem + ".drawio").getroot().findall(".//mxCell")
+                ids = [c.get("id") for c in cells]
+                self.assertEqual(len(ids), len(set(ids)))
+                for edge in (c for c in cells if c.get("edge")):
+                    for end in ("source", "target"):
+                        self.assertIn(edge.get(end) or "1", ids)
+                self.assertIn(architecture_v6.TEXT[lang]["full"], [c.get("value") for c in cells])
+            before = os.path.getmtime(stem + ".svg")
+            self.assertEqual(architecture_v6.main(["--out-dir", root, "--lang", "en"]), 1)
+            self.assertEqual(os.path.getmtime(stem + ".svg"), before)
 
     def test_a_pdf_of_the_figure_is_vector_with_its_fonts_embedded(self):
         svg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "atomic_claims_架构图_v5.svg")

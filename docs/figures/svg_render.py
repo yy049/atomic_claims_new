@@ -90,7 +90,7 @@ def _layout(cr, text, size, weight):
 
 def text_width(text, size, weight=400):
     """Width in px of one line of text."""
-    key = (text, size, weight)
+    key = (FONT, text, size, weight)           # the font too: one process may measure in two fonts
     if key not in _widths:
         cairo, _, _, gobj = libs()
         surface = cairo.cairo_image_surface_create(0, 1, 1)
