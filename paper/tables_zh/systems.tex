@@ -3,20 +3,30 @@
 \small
 \begin{tabular}{@{}p{0.31\columnwidth}p{0.62\columnwidth}@{}}
 \toprule
-系统 & 是什么 \\
+系统 & 说明 \\
 \midrule
-\sysBase{} & Llama-3-8B-Instruct，提示词里 2 个例子 \\
-\sysControl{} & 用 Align 的正例做 SFT（对照） \\
-\ours{} & 用我们的目标做 SFT \\
-\sysPlain{} & 我们的目标，去掉标记和缺答句（消融） \\
-\sysShuffled{} & 标记在数据集和划分内随机移动（消融） \\
-+DPO & 每一组接着用模型自己采样的偏好对训练 \\
-\taPublic{} & 公开的 Trust-Align 模型（参照，非受控） \\
-\taRepro{} & Trust-Align 公开的配方，用公开模型的批大小和步数，在我们的环境里跑 \\
+\multicolumn{2}{@{}l}{\emph{推理期核验与整题选择对照（接在生成模型之后）}} \\
+完整闸门（\texttt{+gated}） & 三关逐陈述留、标、改、删（衍生 \texttt{delete}、\texttt{gated-bg}、\texttt{strict} 变体） \\
+单校验器逐句过滤 & 仅按最高支持分逐句留删：TRUE、DeBERTa（含 \texttt{light}）、HHEM \citep{vectara2023hhem}、AlignScore \citep{zha2023alignscore} \\
+整题选择基线 & Sufficient Context 完整版 \citep{joren2025sufficient}、仅用 P(True) \citep{kadavath2022language}、仅用“够不够”标签、整题上界（参照） \\
 \addlinespace
-\todo{行} & \todo{E16，已打分、行待写：我们的 DPO 和公开模型的事后加工（删加标、只删、轻量版）。E22，已打分、行待写：提示基线（Llama-3-8B；Qwen-32B 只作参照）；Sufficient Context；Self-RAG（Llama-2-7B）。还没跑：Think\&Cite} \\
+\multicolumn{2}{@{}l}{\emph{外部生成模型（测试原样与接完整闸门）}} \\
+\sysBase{} & Llama-3-8B-Instruct，2-shot 提示（同底座提示基线） \\
+\texttt{prompt-qwen} & Qwen2.5-32B-Instruct 提示（大 4 倍，仅作参照） \\
+\taPublic{} & 公开的 Trust-Align 模型（非受控参照） \\
+Self-RAG & Self-RAG \citep{asai2024selfrag}（Llama-2-7B 底座） \\
+Think\&Cite & Think\&Cite \citep{li2025thinkcite}（Llama-3-8B-Instruct，5 篇候选） \\
+\addlinespace
+\multicolumn{2}{@{}l}{\emph{训练侧受控模型与消融（同记录、划分、脚本与超参）}} \\
+\sysControl{} & 用 Align 原正例做 SFT（受控对照） \\
+\ours{} & 用三关构造的目标做 SFT \\
+\sysPlain{} & 去掉标记与缺答句的目标做 SFT（消融） \\
+\sysShuffled{} & 将标记在同集同划分内随机移动做 SFT（消融） \\
+事实/引用打乱组 & 全陈述随机抽、有据陈述随机抽、有据随机抽+证据引用（实验 B 三步消融） \\
++DPO & 接模型自采样偏好对训练（主系统为 \ours{}+DPO 接完整闸门） \\
+\taRepro{} & 按 Trust-Align 公开配方与批大小 192、第 90 步在本环境复现 \\
 \bottomrule
 \end{tabular}
-\caption{对比的系统。\ours{}、\sysControl{}、\sysPlain{} 各训练两次。}
+\caption{对比系统汇总。\ours{}、\sysControl{}、\sysPlain{}、三组事实打乱消融及 DPO 均重复两次随机种子训练。}
 \label{tab:systems}
 \end{table}

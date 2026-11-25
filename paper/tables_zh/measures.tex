@@ -1,15 +1,16 @@
 \begin{table*}[t]
 \centering
 \small
-\begin{tabular}{@{}lp{0.26\textwidth}p{0.38\textwidth}p{0.20\textwidth}@{}}
+\begin{tabular}{@{}lp{0.27\textwidth}p{0.35\textwidth}p{0.22\textwidth}@{}}
 \toprule
- & 外部指标 & 流水线指标（每个系统都算） & 人工 \\
+评测轴 / RQ & 外部自动指标 & 流水线与补充分析指标 & 人工盲评 \\
 \midrule
-RQ1 & Trust-Score：\Fac{}、\Fgc{}、TRUST，原样的和去掉固定写法的 & 含无据内容的回答；不切题的内容；问点内覆盖 & 盲评偏好和无据内容 \\
-RQ2 & -- & 含未带标记的无据内容的回答比例（选择性风险 \citep{geifman2017selective}）；带标记和不带标记的差；\todo{$\lambda, g, \mu$ 上的效用曲线} & 带标记和不带标记的句子的支持比例 \\
-RQ3 & 两种可答性定义下的 \Fgr{} & 过度拒答（有问点能答却整题拒答）；为文档没回答的问点编出的内容；\todo{缺答句的准确率} & \todo{反事实集的子集} \\
+推理期核验 & 回答完整度（Trust-Score 正确性）；MiniCheck \citep{tang2024minicheck} 无据率（全部句与不带标记句，并列 TRUE）；ASC 复制份额与自写句无据率 & 无证据题作答率与改拒比例；带标记占比；推理算力量级估计（TFLOPs） & 任务九（盲评偏好与无据）；任务十（标记有据比例）；任务十一（无证据作答核查）；任务十二（回答关删句偏好） \\
+RQ1（正确性） & Trust-Score（\Fac{}、\Fgc{}、TRUST，原样与去固定写法）；MiniCheck 长度分层匹配子集无据率；ASC 自写句无据率 & 含无据内容比例；问点内覆盖；实验 B 三阶反事实拆分（所引与五篇无据率） & 任务七（盲评偏好与无据内容） \\
+RQ2（标记） & TRUE 被引文档支持率（与 \sysShuffled{} 对照） & 含未带标记无据内容的回答比例（选择性风险 \citep{geifman2017selective}） & 任务八（带标记与不带标记句的不完全支持比例） \\
+RQ3（拒答） & 两种可答性口径下的 \Fgr{}；拒答概率 AUROC；受控证据移除探针 P1 / P2 & 训练集拒答与同题换文档翻转统计；推理与训练侧在无证据/部分证据题上的拒答对比 & 任务三/四（训练数据审计）；任务五（评测可答性）；任务八（缺答句描述） \\
 \bottomrule
 \end{tabular}
-\caption{每个研究问题的指标。}
+\caption{推理期核验与训练侧三个研究问题的评测指标汇总。}
 \label{tab:measures}
 \end{table*}
