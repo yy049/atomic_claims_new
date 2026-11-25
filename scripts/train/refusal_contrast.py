@@ -14,6 +14,13 @@ Table one is the 11-19 statistic. Table two asks, per question with more than on
 answer / refuse decision changes with the documents, and, where some of its records have support and some none,
 whether the target refuses every unsupported record and answers some supported one. Our decisions are made by the
 same gates that define support, so our side of that last column is partly by construction; align's is not.
+
+Table three (plan 11-25) counts what the check after writing did to our targets, step by step as the method
+section describes it: sentences the model worded that gave way to their facts (`replaced.unsupported`), sentences
+whose citations the check changed (`replaced.recited`), the verdicts on the facts written in their own words and the
+levels that followed (targets.verdict, targets.when_check_fails), and the records whose answer / partial / refuse
+decision differs from what the same target would be with the check ignored (when_check_fails: keep). These are the
+same counts targets.summarize keeps in targets_stats.json, on the training split.
 """
 import argparse
 import collections
@@ -26,6 +33,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from atomic.checks import normalize  # noqa: E402
 from atomic.config import load_config  # noqa: E402
 from atomic.label import read_records  # noqa: E402
+from atomic.targets import VERDICTS, is_fact, verdict  # noqa: E402
 from scripts.train.export_training import is_test, settled  # noqa: E402
 
 OUT_DIR = "outputs_refusal_contrast"
@@ -42,10 +50,12 @@ def train_rows(targets, left_out, fraction, cfg_targets):
         if target["id"] in left_out or is_test(target["question"], fraction):
             continue
         target.setdefault("readings", [])
-        behaviour = settled(target, "evidence", cfg_targets)["behaviour"]
+        record = settled(target, "evidence", cfg_targets)
+        unchecked = settled(target, "evidence", {**cfg_targets, "when_check_fails": "keep"})["behaviour"]
+        behaviour = record["behaviour"]
         rows.append({"id": target["id"], "dataset": target["dataset"], "question": normalize(target["question"]),
                      "key": target["evidence_key"], "behaviour": behaviour, "ours": behaviour == "refuse",
-                     "dataset_refuses": bool(target["chosen_refuses"])})
+                     "dataset_refuses": bool(target["chosen_refuses"]), "record": record, "unchecked": unchecked})
     return rows
 
 
@@ -104,6 +114,39 @@ def contrast_table(rows, support):
     return out
 
 
+def check_table(rows):
+    """{scope: counts} of what the check after writing did, per set and in all."""
+    out = {}
+    for scope in DATASETS + ("all",):
+        mine = [r for r in rows if scope == "all" or r["dataset"] == scope]
+        c = collections.Counter()
+        for row in mine:
+            record = row["record"]
+            replaced = record.get("replaced") or {}
+            by_pid = {fact["pid"]: fact for fact in record.get("pool", [])}
+            c["model_sentences"] += sum(1 for x in record.get("sentences", []) if x.get("written_by") == "model" and not x.get("dropped"))
+            for reason in ("unsupported", "recited"):
+                c[reason] += replaced.get(reason, 0)
+                c[f"records_{reason}"] += bool(replaced.get(reason))
+            for sentence in record.get("sentences", []):
+                if isinstance(sentence.get("check"), dict) and is_fact(sentence, by_pid):
+                    level = "certain" if by_pid[sentence["facts"][0]]["level"] == "1" else "uncertain"
+                    c[f"{level}.{verdict(sentence['check']) or 'unchecked'}"] += 1
+            finals = [(fact["level"], fact.get("final", fact["level"])) for fact in by_pid.values()]
+            c["made_uncertain"] += sum(1 for pair in finals if pair == ("1", "4"))
+            c["left_out"] += sum(1 for _, final in finals if final is None)
+            c["records_left_without_facts"] += bool(finals) and all(final is None for _, final in finals)
+            if row["unchecked"] != row["behaviour"]:
+                c[f"changed.{row['unchecked']}->{row['behaviour']}"] += 1
+        out[scope] = {"records": len(mine), "model_sentences": c["model_sentences"],
+                      "replaced": {k: c[k] for k in ("unsupported", "records_unsupported", "recited", "records_recited")},
+                      "verdicts": {level: {v: c[f"{level}.{v}"] for v in VERDICTS} for level in ("certain", "uncertain")},
+                      "made_uncertain": c["made_uncertain"], "left_out": c["left_out"],
+                      "records_left_without_facts": c["records_left_without_facts"],
+                      "changed": {k.split(".", 1)[1]: n for k, n in sorted(c.items()) if k.startswith("changed.")}}
+    return out
+
+
 def _num(value):
     return "—" if value is None else f"{value:.1f}%"
 
@@ -127,9 +170,20 @@ def report_lines(out):
     for scope, t in out["table_two"].items():
         lines.append(f"| {names[scope]} | {t['questions']:,} | {t['several']:,} | {_num(t['varies']['ours'])} / {_num(t['varies']['dataset'])} | "
                      f"{t['mixed']:,} | {_num(t['clean']['ours'])} / {_num(t['clean']['dataset'])} |")
+    lines += ["", "## 三、写后核对（evidence 的目标）", "",
+              "| 集 | 记录 | 模型写的句子 | (1) 退回事实原文的句子（记录） | (2) 补引的句子（记录） | (3) 原文照写的确定事实：通过 / 部分不过 / 全部不过 / 没核 | 不确定事实：通过 / 部分不过 / 全部不过 / 没核 | 确定降为存疑 | 舍弃 | 事实全被舍弃的记录 | 答拒因核对改变 |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for scope, t in out["table_three"].items():
+        v, r = t["verdicts"], t["replaced"]
+        changed = "，".join(f"{k} {n}" for k, n in t["changed"].items()) or "0"
+        lines.append(f"| {names[scope]} | {t['records']:,} | {t['model_sentences']:,} | {r['unsupported']:,}（{r['records_unsupported']:,}） | "
+                     f"{r['recited']:,}（{r['records_recited']:,}） | " + " / ".join(f"{v['certain'][k]:,}" for k in VERDICTS) + " | "
+                     + " / ".join(f"{v['uncertain'][k]:,}" for k in VERDICTS) + f" | {t['made_uncertain']:,} | {t['left_out']:,} | "
+                     f"{t['records_left_without_facts']:,} | {changed} |")
     lines += ["", "- 答拒只分拒答和非拒答（部分作答算作答）。",
               "- evidence 的答拒由定义“有支持”的同一套判定决定，所以最后一列 evidence 的数有一部分是构造出来的；align 的是数据集自己的。",
-              "- 同一组文档（同一个 evidence_key）的几条记录只算一组文档。"]
+              "- 同一组文档（同一个 evidence_key）的几条记录只算一组文档。",
+              "- 第三张表：(1)(2)(3) 是方法节写后核对的三步；“答拒因核对改变”比的是同一条目标不看核对结果（when_check_fails: keep）时的答拒。"]
     return lines
 
 
@@ -154,7 +208,7 @@ def report(args, cfg):
         print(f"有 {len(absent)} 组文档没有标注，停下。", file=sys.stderr)
         return 1
     out = {"run": args.run_dir, "export_stats": args.export_stats, "table_one": no_support_table(rows, support),
-           "table_two": contrast_table(rows, support)}
+           "table_two": contrast_table(rows, support), "table_three": check_table(rows)}
     lines = report_lines(out)
     os.makedirs(args.out_dir, exist_ok=True)
     for name, text in (("report.json", json.dumps(out, indent=2, ensure_ascii=False)), ("report.md", "\n".join(lines) + "\n")):

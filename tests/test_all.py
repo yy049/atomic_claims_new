@@ -8241,7 +8241,15 @@ class InnovationTwoExtrasTest(unittest.TestCase):
             target("held", "held out question", "k6", "refuse", True), target("left", "Who won?", "k7", "refuse", True)]
         labels = [{"id": f"L{k}", "evidence_key": k, "claims": [{"label": label}]}
                   for k, label in (("k1", "1"), ("k2", "insufficient"), ("k3", "2"), ("k4", "4"), ("k5", "1"), ("k6", "3"), ("k7", "1"))]
-        settle = lambda t, rule, cfg: {**t, "behaviour": t["fake"]}            # noqa: E731
+        settle = lambda t, rule, cfg: {**t, "behaviour": t.get("fake_keep", t["fake"]) if cfg.get("when_check_fails") == "keep" else t["fake"]}  # noqa: E731
+        check = lambda parts, unsupported: {"parts": parts, "unsupported": unsupported, "contradicted": 0, "unsplit": 0, "uncited": 0}  # noqa: E731
+        targets[0].update({                      # a1: what the check after writing did
+            "replaced": {"unsupported": 1, "recited": 2},
+            "pool": [{"pid": "p0", "text": "A won.", "level": "1", "final": "4"}, {"pid": "p1", "text": "B lost.", "level": "4", "final": None}],
+            "sentences": [{"text": "A won.", "facts": ["p0"], "also": [], "written_by": "fact", "check": check(2, 1)},     # partial
+                          {"text": "B lost.", "facts": ["p1"], "also": [], "written_by": "fact", "check": check(1, 1)},    # failed
+                          {"text": "They played well.", "facts": ["p0"], "also": [], "written_by": "model", "check": check(1, 0)}]})
+        targets[2]["fake_keep"] = "answer"       # b1 is partial only because of the check
         held = lambda question, fraction: question.startswith("held")           # noqa: E731
         with tempfile.TemporaryDirectory() as root, mock.patch.object(refusal_contrast, "settled", settle), \
                 mock.patch.object(refusal_contrast, "is_test", held):
@@ -8263,7 +8271,14 @@ class InnovationTwoExtrasTest(unittest.TestCase):
         self.assertEqual((two["all"]["questions"], two["all"]["several"], two["all"]["mixed"]), (3, 2, 1))
         self.assertEqual(two["all"]["varies"], {"ours": 50.0, "dataset": 50.0})               # q1 for ours, q3 for the dataset
         self.assertEqual(two["all"]["clean"], {"ours": 100.0, "dataset": 0.0})
+        three = found["table_three"]["all"]
+        self.assertEqual((three["model_sentences"], three["replaced"]["unsupported"], three["replaced"]["records_recited"]), (1, 1, 1))
+        self.assertEqual(three["verdicts"]["certain"]["partial"], 1)            # the model's own sentence carries no verdict on a fact
+        self.assertEqual(three["verdicts"]["uncertain"]["failed"], 1)
+        self.assertEqual((three["made_uncertain"], three["left_out"], three["records_left_without_facts"]), (1, 1, 0))
+        self.assertEqual(three["changed"], {"answer->partial": 1})
         self.assertIn("同一道题配不同的文档", printed.getvalue())
+        self.assertIn("写后核对", printed.getvalue())
 
     def test_c_groups_three_ways_and_the_third_is_posthocs(self):
         records = {}
