@@ -3,7 +3,9 @@
     python3 docs/figures/architecture_v7.py --font-dir <folder with Noto Sans CJK SC> [--out-dir DIR] [--png-dir DIR] [--force]
 
 Writes <out-dir>/architecture_v7_zh.svg / .drawio and architecture_v7_en.svg / .drawio (default out-dir: the draft
-folder docs/draws/架构图v7/, not in git); refuses to overwrite them without --force.
+folder docs/draws/架构图v7/, not in git); refuses to overwrite them without --force. With --paper (the approved figure,
+11-25) it writes paper/figures/architecture_v7.svg / .drawio (English) and architecture_v7_zh.svg / .drawio, named as
+the introduction's figure is; the paper includes them with the svgfigure macro of paper/macros.tex.
 
 The layout is v6's (docs/figures/architecture_v6.py, whose helpers this imports). What changed, from
 docs/agent_discusion/claude/16 (the user's decisions relayed in gemini/15 included):
@@ -38,6 +40,7 @@ from architecture_v6 import (BODY, EXAMPLE, FONT, GRID, H1, H2, LABEL_STYLE, SUB
 VERSION = "v7"
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 DRAFTS = os.path.join(ROOT, "docs", "draws", "架构图v7")
+PAPER = os.path.join(ROOT, "paper", "figures")
 W, H = 1200, 736
 TAG = 16                                    # model tags: bold, the only text under BODY besides subscripts
 TAGS = {"Qwen": ("#6D28D9", "#EEE9FB"), "TRUE": ("#A21CAF", "#FAE8FF"), "DeBERTa": ("#4D7C0F", "#ECFCCB")}
@@ -414,20 +417,27 @@ def build(lang):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--font-dir", help="a folder holding Noto Sans CJK SC, when it is not installed")
-    parser.add_argument("--out-dir", default=DRAFTS)
+    parser.add_argument("--out-dir", default=None, help=f"default {DRAFTS}, or {PAPER} with --paper")
+    parser.add_argument("--paper", action="store_true", help="the paper's names: architecture_v7 (English), architecture_v7_zh")
     parser.add_argument("--lang", nargs="*", choices=sorted(TEXT), default=sorted(TEXT))
     parser.add_argument("--png-dir", help="also draw PNG previews here (never into the repository)")
     parser.add_argument("--force", action="store_true", help="overwrite this version's files")
     args = parser.parse_args(argv)
+    args.out_dir = args.out_dir or (PAPER if args.paper else DRAFTS)
     if args.font_dir:
         use_fonts(args.font_dir)
     with figure_fonts():
         return write(args)
 
 
+def stem_name(lang, paper):
+    """The file name of one language: the paper's convention leaves English without a suffix."""
+    return f"architecture_{VERSION}" + ("" if paper and lang == "en" else f"_{lang}")
+
+
 def write(args):
     os.makedirs(args.out_dir, exist_ok=True)
-    stems = {lang: os.path.join(args.out_dir, f"architecture_{VERSION}_{lang}") for lang in args.lang}
+    stems = {lang: os.path.join(args.out_dir, stem_name(lang, args.paper)) for lang in args.lang}
     existing = [stem + ext for stem in stems.values() for ext in (".svg", ".drawio") if os.path.exists(stem + ext)]
     if existing and not args.force:
         for path in existing:

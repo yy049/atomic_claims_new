@@ -7210,6 +7210,10 @@ class ArchitectureV4FigureTest(unittest.TestCase):
                     for end in ("source", "target"):
                         self.assertIn(edge.get(end) or "1", ids)
             self.assertEqual(architecture_v7.main(["--out-dir", root, "--lang", "zh"]), 1)
+            figures = os.path.join(root, "figures")      # the paper's names; the Chinese one is the draft's name too
+            self.assertEqual(architecture_v7.main(["--paper", "--out-dir", figures]), 0)
+            self.assertEqual(sorted(os.listdir(figures)), ["architecture_v7.drawio", "architecture_v7.svg",
+                                                           "architecture_v7_zh.drawio", "architecture_v7_zh.svg"])
 
     def test_a_pdf_of_the_figure_is_vector_with_its_fonts_embedded(self):
         svg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "atomic_claims_架构图_v5.svg")
@@ -7233,11 +7237,11 @@ class PaperCheckTest(unittest.TestCase):
         paper = os.path.join(root, "paper")
         shutil.copytree(check_paper.ROOT, paper, ignore=shutil.ignore_patterns("__pycache__", "figures"))
         os.mkdir(os.path.join(paper, "figures"))
-        with open(os.path.join(paper, "figures", "architecture_v5.pdf"), "wb") as f:
-            f.write(b"%PDF")
-        for name in ("per_claim_vs_whole_question.svg", "per_claim_vs_whole_question_zh.svg"):   # included with includesvg
-            with open(os.path.join(paper, "figures", name), "w", encoding="utf-8") as f:
-                f.write("<svg/>")
+        # a placeholder for every figure the paper has, so that switching a figure needs no change here
+        for name in os.listdir(os.path.join(check_paper.ROOT, "figures")):
+            if name.endswith((".pdf", ".svg")):
+                with open(os.path.join(paper, "figures", name), "wb") as f:
+                    f.write(b"%PDF" if name.endswith(".pdf") else b"<svg/>")
         return paper
 
     def edit(self, paper, name, old, new):
