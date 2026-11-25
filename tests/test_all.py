@@ -48,6 +48,7 @@ import architecture  # noqa: E402  (docs/figures is not a package)
 import architecture_v4  # noqa: E402
 import architecture_v5  # noqa: E402
 import architecture_v6  # noqa: E402
+import architecture_v7  # noqa: E402
 import svg_render  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "paper"))
@@ -7167,6 +7168,48 @@ class ArchitectureV4FigureTest(unittest.TestCase):
             before = os.path.getmtime(stem + ".svg")
             self.assertEqual(architecture_v6.main(["--out-dir", root, "--lang", "en"]), 1)
             self.assertEqual(os.path.getmtime(stem + ".svg"), before)
+
+    def test_v7_says_what_each_step_uses(self):
+        zh, en = architecture_v7.TEXT["zh"], architecture_v7.TEXT["en"]
+        self.assertEqual(set(zh), set(en))
+        self.assertEqual(zh["core"], "决策引擎")                              # the user's name for the left panel (11-25)
+        self.assertEqual(zh["labels"], architecture_v6.TEXT["zh"]["labels"])
+        self.assertIn("[0.3, 0.7]", "".join(zh["stable_sub"]))                # the stability gate states its criterion
+        self.assertEqual(zh["marks"][:2], ("明确", "不明确"))                    # the grid's marks are the gate's words
+        self.assertEqual(len(zh["answer"]), 3)                                  # gold and positive, DPO samples, the output
+        self.assertEqual([form[0] for form in zh["forms"]], ["回答", "部分 + 缺答句", "拒答"])
+        for words in (zh, en):
+            self.assertFalse(any("缺答" in a[0] or "gap" in a[0] for a in words["actions"]))
+            self.assertEqual(set(architecture_v7.TAGS), {"Qwen", "TRUE", "DeBERTa"})
+
+    def test_v7_draws_both_languages_in_its_own_font(self):
+        import re
+        import xml.etree.ElementTree as ET
+        found = subprocess.run(["fc-match", architecture_v7.FONT], capture_output=True, text=True).stdout
+        if "Noto Sans CJK" not in found:
+            self.skipTest("Noto Sans CJK SC is not installed: the layout is measured in it")
+        with architecture_v7.figure_fonts():
+            for lang in ("zh", "en"):
+                fig = architecture_v7.build(lang)
+                self.assertEqual(architecture.overlaps(fig), [], lang)
+                labels = [item["label"][0] for item in fig.items if item.get("label")]
+                for tag in architecture_v7.TAGS:
+                    self.assertIn(tag, labels)
+                runs = [run[0] for item in fig.items if item["kind"] == "text" for run in item["runs"]]
+                self.assertFalse([r for r in runs if re.search(r"\b[acd][1-5]\b", r)], lang)
+                main = [item for item in fig.items if item["kind"] == "path" and item["dash"] and item["stroke"] == architecture_v7.MODEL]
+                self.assertEqual([len(item["pts"]) for item in main], [2])
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(architecture_v7.main(["--out-dir", root]), 0)
+            for lang in ("zh", "en"):
+                stem = os.path.join(root, f"architecture_v7_{lang}")
+                self.assertEqual(list(ET.parse(stem + ".svg").getroot().iter("{http://www.w3.org/2000/svg}text")), [])
+                cells = ET.parse(stem + ".drawio").getroot().findall(".//mxCell")
+                ids = [c.get("id") for c in cells]
+                for edge in (c for c in cells if c.get("edge")):
+                    for end in ("source", "target"):
+                        self.assertIn(edge.get(end) or "1", ids)
+            self.assertEqual(architecture_v7.main(["--out-dir", root, "--lang", "zh"]), 1)
 
     def test_a_pdf_of_the_figure_is_vector_with_its_fonts_embedded(self):
         svg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "atomic_claims_架构图_v5.svg")
