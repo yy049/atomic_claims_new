@@ -19,7 +19,7 @@
 检索到的文档往往只回答问题的一部分：在 Trust-Score 的四个评测集上 \citep{song2025trustalign}，前 5 篇文档至少能回答一部分的问题中，69\%--93\% 只能回答一部分。
 现有的可信 RAG 方法对每个问题只做一次决定：或训练模型整题拒答 \citep{song2025trustalign,sim2025groundgrpo,sun2025divide}，或先判断证据是否充分、再决定是否作答 \citep{joren2025sufficient}。
 在部分证据下，这两种选择都有代价：拒答丢弃了有文档支持的内容，作答则把无据的内容一并交给读者，而且每句话都以同样肯定的方式写出。
-表~\ref{tab:example} 用一个编的例子说明这一点。
+表~\ref{tab:example} 用一个例子说明这一点。
 
 \input{tables_zh/example}
 
