@@ -570,7 +570,7 @@
 </g>
 </g>
 </defs>
-<rect x="-120" y="-73.6" width="1440" height="883.2" fill="rgb(100%, 100%, 100%)" fill-opacity="1"/>
+<rect x="0" y="0" width="1200" height="736" fill="rgb(100%, 100%, 100%)" fill-opacity="1"/>
 <path fill-rule="nonzero" fill="rgb(91.372549%, 93.333333%, 95.686275%)" fill-opacity="1" stroke-width="1.6" stroke-linecap="butt" stroke-linejoin="round" stroke="rgb(20%, 25.490196%, 33.333333%)" stroke-opacity="1" stroke-miterlimit="10" d="M 472 12 C 481.941406 12 490 20.058594 490 30 L 490 706 C 490 715.941406 481.941406 724 472 724 L 30 724 C 20.058594 724 12 715.941406 12 706 L 12 30 C 12 20.058594 20.058594 12 30 12 Z M 472 12 "/>
 <path fill="none" stroke-width="2.29" stroke-linecap="butt" stroke-linejoin="round" stroke="rgb(20%, 25.490196%, 33.333333%)" stroke-opacity="1" stroke-miterlimit="10" d="M 43 29.289062 L 43 49.589844 "/>
 <path fill="none" stroke-width="2.65" stroke-linecap="round" stroke-linejoin="round" stroke="rgb(20%, 25.490196%, 33.333333%)" stroke-opacity="1" stroke-miterlimit="10" d="M 35.941406 50.910156 L 50.058594 50.910156 "/>

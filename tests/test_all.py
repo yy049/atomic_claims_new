@@ -7215,6 +7215,20 @@ class ArchitectureV4FigureTest(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(figures)), ["architecture_v7.drawio", "architecture_v7.svg",
                                                            "architecture_v7_zh.drawio", "architecture_v7_zh.svg"])
 
+    def test_the_svg_backdrop_is_cut_back_to_the_page(self):
+        """cairo writes a whole-page white fill as a rectangle 10% beyond every edge; it is trimmed to the page."""
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "f.svg")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50">'
+                        '<rect x="-10" y="-5" width="120" height="60" fill="rgb(100%, 100%, 100%)" fill-opacity="1"/>'
+                        '<rect x="-10" y="-5" width="20" height="10" fill="rgb(100%, 100%, 100%)" fill-opacity="1"/></svg>')
+            self.assertEqual(svg_render.clip_backdrop(path), 2)            # both match; only the page-wide one changes
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        self.assertIn('<rect x="0" y="0" width="100" height="50" fill="rgb(100%, 100%, 100%)" fill-opacity="1"/>', text)
+        self.assertIn('<rect x="-10" y="-5" width="20" height="10"', text)
+
     def test_a_pdf_of_the_figure_is_vector_with_its_fonts_embedded(self):
         svg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "atomic_claims_架构图_v5.svg")
         with tempfile.TemporaryDirectory() as root:

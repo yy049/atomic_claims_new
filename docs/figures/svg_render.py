@@ -227,7 +227,33 @@ def render(svg_path, out_path, scale=1.0):
         cairo.cairo_surface_write_to_png(surface, out_path.encode())
     cairo.cairo_destroy(cr)
     cairo.cairo_surface_destroy(surface)
+    if out_path.endswith(".svg"):
+        clip_backdrop(out_path)
     return boxes
+
+
+BACKDROP = re.compile(r'<rect x="(-[0-9.]+)" y="(-[0-9.]+)" width="([0-9.]+)" height="([0-9.]+)"( fill="rgb\(100%, 100%, 100%\)"[^/]*)/>')
+
+
+def clip_backdrop(path):
+    """Trim the white backdrop cairo's SVG surface writes for a fill of the whole page: it paints it 10% beyond
+    every edge, so tools that crop to the drawing (svg.sty's default, Inkscape -D) leave a white margin round the
+    figure. The rectangle is cut back to the page; nothing inside the page changes. Returns how many it trimmed."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    root = ET.fromstring(text.encode("utf-8"))
+    w, h = (float(root.get(k)) for k in ("width", "height"))
+
+    def page(m):
+        x, y, rw, rh = (float(v) for v in m.groups()[:4])
+        if x < 0 and y < 0 and x + rw > w and y + rh > h:
+            return f'<rect x="0" y="0" width="{w:g}" height="{h:g}"{m.group(5)}/>'
+        return m.group(0)
+    clipped, n = BACKDROP.subn(page, text)
+    if clipped != text:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(clipped)
+    return n
 
 
 def main(argv=None):

@@ -274,7 +274,7 @@
 </g>
 </g>
 </defs>
-<rect x="-140" y="-54.9" width="1680" height="658.8" fill="rgb(100%, 100%, 100%)" fill-opacity="1"/>
+<rect x="0" y="0" width="1400" height="549" fill="rgb(100%, 100%, 100%)" fill-opacity="1"/>
 <path fill-rule="nonzero" fill="rgb(12.156863%, 30.588235%, 47.45098%)" fill-opacity="1" d="M 272 15 L 298 15 L 298 27 L 272 27 Z M 272 15 "/>
 <g fill="rgb(10.588235%, 14.901961%, 21.960784%)" fill-opacity="1">
 <use xlink:href="#glyph-0-0" x="307" y="27.84082"/>
