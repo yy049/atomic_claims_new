@@ -16,7 +16,7 @@
 \usepackage{latexsym}
 \usepackage{graphicx}
 \usepackage{svg}       % figures are .svg (text already outlined): \svgfigure in macros.tex, shell escape from latexmkrc
-\svgsetup{inkscapelatex=false,inkscapeversion=1}   % Inkscape 1.x; no probing of its version (it failed on 11-13)
+\svgsetup{inkscapelatex=false,inkscapeversion=1,inkscapearea=page}   % Inkscape 1.x; clip to SVG page so Cairo's 120% backdrop rect is excluded
 
 \usepackage{amsmath}
 \usepackage{amssymb}
