@@ -1209,6 +1209,38 @@ python scripts/evaluation/factshuffle_report.py report                          
 - **重做的一臂（计划 11-18）：** 两个打乱臂都随机引文档，而无据率和 F1_GC 都是对着所引文档判的，差几乎全在引用上。`run_job.sh supportcite`（`--pool supported --cite support`）用同样的抽法，每句照 evidence 的办法引支持它的文档（`targets.cite`），写到 `targets_supportcite.jsonl`；导出规则 `evidence-supportcite`；`factshuffle_report.py report --arm supportcite`，设置在 `supportcite_report`。
 - **不看引用的内容核对（只报）：** `minicheck_judge.py judge --passage all <行>` 把同样的句子对着题目的全部五篇文档判；报告里多一列"无据率（五篇）"，并列出 TRUST 的三项。
 
+### 证据对照训练（计划 11-27、11-28，阶段一）
+
+```bash
+python scripts/train/contrast.py plan                                 # 不用模型：outputs_contrast/plan.jsonl、pool.jsonl
+CUDA_VISIBLE_DEVICES=<卡> python scripts/train/contrast.py retrieve   # thinkcite 环境（sentence-transformers、GTR）：candidates.jsonl
+CUDA_VISIBLE_DEVICES=<卡> python scripts/train/contrast.py screen     # 标注环境（NLI）：screened.jsonl，接着写 variants/{labels,responses}.jsonl
+bash scripts/cluster/run_job.sh label --targets --output-dir outputs_contrast/variants   # Qwen、NLI：变体的目标
+CUDA_VISIBLE_DEVICES=<卡> python scripts/train/contrast.py verify     # NLI：verified.jsonl
+python scripts/train/contrast.py export                               # trust_align 环境：outputs_train/evidence-contrast、outputs_dpo/data/evidence-contrast
+python scripts/train/contrast.py leak                                 # 不用模型：outputs_contrast/leak.json
+```
+
+- **两种变体：**
+  - none：把支持任一可写陈述（标准答案和正例里的 ①④）的文档全部换成干扰文档，目标应为拒答；
+  - part：按记录 id 的哈希挑一条写进目标的事实，换掉它的全部支持文档，要求别的事实仍有文档支持，目标少写这一条（共享这些文档的事实一起没了）。
+- **干扰文档：**
+  - 来源：训练划分里别的题的文档，按 GTR 和问题的相似度排，取前 `contrast.candidates` 篇，逐篇筛；
+  - 筛法：两个 NLI 模型对这条记录的任一陈述（标准答案和正例的全部陈述）判蕴含，或 DeBERTa 判矛盾 ≥ 0.5，就不用；QAMPARI 上，提到列表项的也不用；
+  - 换进去的文档占被换文档的位置，篇数和其余文档的编号不变。
+- **变体的目标：** 留下的文档沿用存下的逐篇判定，干扰文档用筛的分数，重新贴标签，再用 `atomic.label --targets` 写，和原目标同一套引擎。
+- **核对**（`verify`；gemini/32 第 2.3 节）：
+  - none 必须拒答；
+  - part 不能拒答，被撤的事实也不能还被新目标蕴含（任一 NLI 模型判蕴含即丢）。
+- **混入**（`export`）：
+  - 核对过的 part 全用；
+  - none 按哈希顺序补到每个划分、每个集的拒答比例和 align 相同。
+- **偏好对：**
+  - 训练划分抽 `contrast.dpo_groups` 组，按各集变体数分配，每集内 none、part 各半；
+  - 每组正反各一对：(q, D′) 上 y*(D′) 优于 y*(D)；(q, D) 上 y*(D) 优于 y*(D′)。
+- **泄露检验：** 照探针的做法，用表面特征分辨原文档和变体文档，报各特征和合起来的 AUROC。
+- **设置在 `contrast`。** 训练：`bash scripts/train/train_sft.sh evidence-contrast`（`SEED=43` 再训一次）；DPO 的起点在 SFT 挑完检查点后加进 `dpo.starts`（`data: evidence-contrast`）。
+
 ### 对比行：Self-RAG
 
 比较 ① ③ ④ 的 Self-RAG 行（Asai et al., ICLR 2024）：公开的 `selfrag/selfrag_llama2_7b` 用作者自己的长答案脚本回答四个评测集，转成 trust_eval 的生成文件，成为行 `selfrag`；`posthoc.py build` 再做 `selfrag+gated`。做法和超算上的完整命令见第二阶段计划 11-04。

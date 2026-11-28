@@ -39,7 +39,7 @@ from scripts.evaluation import (bin_to_safetensors, copy_rate, download_model, e
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
 from scripts.inventory import dataset_stats, inspect_prompts
-from scripts.train import check_dpo_data, export_ta_repro, export_training, export_v2, factshuffle, refusal_contrast, ta_lineage
+from scripts.train import check_dpo_data, contrast, export_ta_repro, export_training, export_v2, factshuffle, refusal_contrast, ta_lineage
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 
@@ -8795,6 +8795,263 @@ class GateVsFilterTest(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(gate_vs_filter.main(argv, split=split), 1)
             self.assertIn("重算的不一样", err.getvalue())
+
+
+class ContrastTest(unittest.TestCase):
+    """scripts/train/contrast.py: the evidence-contrast variants, their records, the mix and the paired preference data."""
+
+    @staticmethod
+    def doc(number, support, clear=None):
+        return {"doc": number, "support": support, "clear": support if clear is None else clear,
+                "scores": {"t5_true": {"entail": 0.9 if support else 0.1, "contradiction": None}}}
+
+    @staticmethod
+    def claim(cid, text, docs, hits=(0,), **more):
+        fact = fact_summary(docs)
+        return {"cid": cid, "text": text, "hits": list(hits), "flipped": False, "variant_hits": [], "fact": fact,
+                "label": assign_label(fact["status"], fact["unstable"], bool(hits), False), **more}
+
+    @staticmethod
+    def prompt(question, docs):
+        body = "\n".join(f"Document [{d['idx']}](Title: {d['title']}): {d['text']}" for d in docs)
+        return f"Answer with citations.\n\nQuestion: {question}\n\n{body}\n\nAnswer:"
+
+    def fact(self, pid, text, docs, origins, level="1"):
+        return {"pid": pid, "text": text, "level": level, "final": level, "hits": [0], "docs": docs, "origins": origins}
+
+    def test_part_choice_takes_a_fact_whose_documents_can_go(self):
+        facts = [self.fact("p0", "A.", [1], ["g0"]), self.fact("p1", "B.", [1, 2], ["g1"]), self.fact("p2", "C.", [2], ["g2"])]
+        # p0 can go (p1, p2 keep document 2); p1 can go only with both documents, which leaves nothing; p2 can go
+        found = {contrast.part_choice(f"r{n}", facts)[0]["pid"] for n in range(40)}
+        self.assertEqual(found, {"p0", "p2"})
+        fact, slots, removed = contrast.part_choice("r1", [facts[0], facts[2]])
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(removed, [fact["pid"]])
+        self.assertIsNone(contrast.part_choice("r1", [facts[1], self.fact("p3", "D.", [1, 2], ["g3"])]))
+        # the choice is a hash of the record id, the same every time
+        self.assertEqual(contrast.part_choice("r7", facts), contrast.part_choice("r7", facts))
+
+    def test_plan_of_a_record(self):
+        gold = {"dataset": "asqa", "docs": [{"idx": i, "title": f"T{i}", "text": f"text {i}"} for i in (1, 2, 3)],
+                "claims": [self.claim("g0", "A.", [self.doc(1, True)]), self.claim("g1", "B.", [self.doc(2, True)]),
+                           self.claim("g2", "Off.", [self.doc(3, True)], hits=())]}
+        response = {"chosen": {"claims": [self.claim("c0", "A again.", [self.doc(3, True, clear=False)])]}}
+        target = {"dataset": "asqa", "question": "Q?", "behaviour": "answer",
+                  "pool": [self.fact("p0", "A.", [1, 3], ["g0", "c0"]), self.fact("p1", "B.", [2], ["g1"])]}
+        entries = {e["kind"]: e for e in contrast.plan_record("r1", target, gold, response, ["gold", "chosen"])}
+        # none: every document a writable claim stands on (g2 is off the question: its document 3 counts only because c0 needs it)
+        self.assertEqual(entries["none"]["slots"], [1, 2, 3])
+        self.assertEqual(entries["none"]["removed"], ["p0", "p1"])
+        self.assertIn(entries["part"]["chosen"], ("p0", "p1"))
+        self.assertEqual(entries["part"]["removed"], [entries["part"]["chosen"]])
+        self.assertEqual(len(entries["none"]["doc_keys"]), 3)
+        self.assertEqual(contrast.plan_record("r1", {**target, "behaviour": "refuse"}, gold, response, ["gold"]), [])
+
+    def test_none_variants_match_the_refusal_share(self):
+        n = contrast.none_needed(100, 30, 20, 0.45)
+        self.assertAlmostEqual((30 + n) / (100 + 20 + n), 0.45, places=2)
+        self.assertEqual(contrast.none_needed(100, 60, 0, 0.45), 0)        # already refuses more often
+
+    def test_screening_follows_the_fact_gate(self):
+        self.assertTrue(contrast.clean({"a": {"entail": False, "contradiction": None},
+                                        "b": {"entail": False, "contradiction": 0.4}}, 0.5))
+        self.assertFalse(contrast.clean({"a": {"entail": True, "contradiction": None},
+                                         "b": {"entail": False, "contradiction": 0.0}}, 0.5))   # Qwen would arbitrate
+        self.assertFalse(contrast.clean({"a": {"entail": False, "contradiction": None},
+                                         "b": {"entail": False, "contradiction": 0.5}}, 0.5))   # Qwen would check a clash
+        self.assertTrue(contrast.names_an_item("The film Heat (1995) stars Pacino.", {"heat"}))
+        self.assertFalse(contrast.names_an_item("The heatwave of 1995.", {"heat"}))
+
+    def test_screening_takes_candidates_in_order(self):
+        class StubNLI:
+            async def score(self, premise, hypothesis):
+                says = hypothesis.rstrip(".").lower() in premise.lower()
+                return {"t5_true": {"entail": says, "score": 0.9 if says else 0.1, "contradiction": None},
+                        "deberta": {"entail": says, "score": 0.9 if says else 0.1,
+                                    "contradiction": 0.8 if "never" in premise else 0.0}}
+
+        gold = {"dataset": "qampari", "claims": [self.claim("g0", "Heat stars Pacino.", [self.doc(1, True)], answer="Heat")]}
+        response = {"chosen": {"claims": [self.claim("c0", "Ronin is a film.", [self.doc(2, True)])]}}
+        pool = {"a": {"title": "Ronin", "text": "Ronin is a film by Frankenheimer."},     # supports c0
+                "b": {"title": "Heat", "text": "A crime film."},                           # names a list item
+                "c": {"title": "Old", "text": "Pacino was never in it."},                  # DeBERTa reads a clash
+                "d": {"title": "Same", "text": "Already in the documents."},
+                "e": {"title": "Fine", "text": "Nothing to do with it."},
+                "f": {"title": "Also", "text": "Unrelated too."}}
+        entry = {"id": "r#none", "slots": [1, 2], "doc_keys": ["d"]}
+        row = asyncio.run(contrast.screen_one(entry, gold, response, pool, list("abcdef"), StubNLI(), 0.5))
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual([(d["slot"], d["pid"]) for d in row["distractors"]], [(1, "e"), (2, "f")])
+        self.assertEqual(row["rejected"], {"nli": 2, "names_an_item": 1})
+        self.assertEqual(set(row["distractors"][0]["scores"]), {"gold", "chosen"})
+        short = asyncio.run(contrast.screen_one({**entry, "slots": [1, 2, 3]}, gold, response, pool, list("abcdef"),
+                                                StubNLI(), 0.5))
+        self.assertEqual(short["status"], "short")
+
+    def test_variant_records_and_their_invariants(self):
+        gold = {"id": "r1", "dataset": "asqa", "question": "Q?", "ask_points": ["Q?"], "evidence_key": "old",
+                "docs": [{"idx": i, "title": f"T{i}", "text": f"text {i}"} for i in (1, 2, 3)],
+                "claims": [self.claim("g0", "A.", [self.doc(1, True), self.doc(2, False)]),
+                           self.claim("g1", "B.", [self.doc(2, True), self.doc(3, True, clear=False)])]}
+        response = {"id": "r1", "ask_points": ["Q?"],
+                    "chosen": {"claims": [self.claim("c0", "A.", [self.doc(1, True)])]},
+                    "rejected": {"claims": [self.claim("x0", "Z.", [self.doc(1, True)])]}}
+        entry = {"id": "r1#part", "source": "r1", "kind": "part", "slots": [1], "removed": ["p0"]}
+        scores = {"t5_true": {"entail": 0.02, "contradiction": None}}
+        screened = {"distractors": [{"slot": 1, "pid": "k9", "title": "Other", "text": "unrelated",
+                                     "scores": {"gold": {"g0": scores, "g1": scores}, "chosen": {"c0": scores}}}]}
+        record, answer = contrast.variant_records(entry, screened, gold, response)
+        self.assertEqual(record["id"], "r1#part")
+        self.assertEqual(record["docs"][0], {"idx": 1, "title": "Other", "text": "unrelated"})
+        self.assertEqual(record["docs"][1:], gold["docs"][1:])
+        self.assertNotEqual(record["evidence_key"], "old")
+        self.assertEqual([c["label"] for c in record["claims"]], ["insufficient", "1"])
+        self.assertEqual(answer["chosen"]["claims"][0]["label"], "insufficient")
+        self.assertEqual(answer["rejected"]["claims"][0]["label"], "insufficient")   # its verdict on the slot is dropped
+        self.assertEqual(gold["claims"][0]["label"], "1")                             # the original is left alone
+        original = {"pool": [{"pid": "p0", "origins": ["g0", "c0"]}, {"pid": "p1", "origins": ["g1"]}]}
+        contrast.check_variant(entry, record, answer, original)
+        broken = json.loads(json.dumps(record))
+        broken["claims"][1]["fact"]["docs"][0] = {"doc": 1, "support": True, "clear": True}
+        with self.assertRaises(AssertionError):
+            contrast.check_variant(entry, broken, answer, original)
+        with self.assertRaises(AssertionError):                                       # g1 can still be written
+            contrast.check_variant({**entry, "kind": "none"}, record, answer, original)
+
+    def test_documents_are_replaced_in_place(self):
+        docs = [{"idx": i, "title": t, "text": x} for i, t, x in ((1, "Mayflower (ship)", "A ship."), (2, "B", "Two."),
+                                                                  (3, "C", "Three."))]
+        prompt = self.prompt("Q?", docs)
+        new = [docs[0], {"idx": 2, "title": "Other (film)", "text": "A film."}, docs[2]]
+        out = contrast.variant_prompt(prompt, new)
+        self.assertEqual(out, self.prompt("Q?", new))
+        self.assertEqual(contrast.variant_prompt(prompt, docs), prompt)
+        with self.assertRaises(ValueError):
+            contrast.variant_prompt(prompt, docs[:2])
+
+    def test_groups_are_shared_out_and_halved(self):
+        self.assertEqual(contrast.quotas(10, {"a": 5, "b": 3, "c": 2}), {"a": 5, "b": 3, "c": 2})
+        self.assertEqual(sum(contrast.quotas(7, {"a": 1, "b": 1, "c": 1}).values()), 7)
+        variants = {f"a{n}#none": ("asqa", "none") for n in range(10)}
+        variants.update({f"a{n}#part": ("asqa", "part") for n in range(2)})
+        variants.update({f"q{n}#none": ("qampari", "none") for n in range(4)})
+        variants.update({f"q{n}#part": ("qampari", "part") for n in range(4)})
+        picked = contrast.pick_groups(variants, 10)
+        kinds = collections.Counter(variants[v] for v in picked)
+        self.assertEqual(sum(kinds.values()), 10)
+        self.assertEqual(kinds[("asqa", "part")], 2)                 # short of part: none fills in
+        self.assertEqual(kinds[("asqa", "none")] + kinds[("asqa", "part")], 6)
+        self.assertEqual(kinds[("qampari", "none")], kinds[("qampari", "part")])
+        self.assertEqual(picked, contrast.pick_groups(dict(reversed(list(variants.items()))), 10))
+
+    def test_verdicts_of_the_checks(self):
+        self.assertEqual(contrast.verdict_of({"kind": "none"}, {"behaviour": "refuse"}, False), (True, "ok"))
+        self.assertEqual(contrast.verdict_of({"kind": "none"}, {"behaviour": "answer"}, False), (False, "none_not_refused"))
+        self.assertEqual(contrast.verdict_of({"kind": "part"}, {"behaviour": "refuse"}, False), (False, "part_refused"))
+        self.assertEqual(contrast.verdict_of({"kind": "part"}, {"behaviour": "answer"}, True), (False, "part_still_said"))
+        self.assertEqual(contrast.verdict_of({"kind": "part"}, {"behaviour": "partial"}, False), (True, "ok"))
+
+    def test_plan_build_and_export_end_to_end(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        run, train, dpo, out = (os.path.join(root, name) for name in ("run", "train", "dpo", "out"))
+        cfg = load_config()
+        cfg["contrast"].update(run=run, train_dir=train, dpo_dir=dpo, out_dir=out, dpo_groups=2, dpo_test_groups=0)
+        labels, responses, targets, sft = [], [], [], []
+        for n, facts in enumerate(([("A.", 1), ("B.", 2)], [("C.", 1)], [])):
+            rid = f"set/train/{n}"
+            docs = [{"idx": i, "title": f"T{n}{i}", "text": f"text {n} {i}"} for i in (1, 2, 3)]
+            claims = [self.claim(f"g{k}", text, [self.doc(d, True)]) for k, (text, d) in enumerate(facts)]
+            labels.append({"id": rid, "dataset": "asqa", "question": f"Q{n}?", "ask_points": [f"Q{n}?"], "variants": [],
+                           "docs": docs, "claims": claims, "evidence_key": f"k{n}"})
+            responses.append({"id": rid, "dataset": "asqa", "question": f"Q{n}?", "ask_points": [f"Q{n}?"],
+                              "chosen": {"text": "x", "refusal": False, "claims": []}, "rejected": {"claims": []}})
+            pool = [self.fact(f"p{k}", text, [d], [f"g{k}"]) for k, (text, d) in enumerate(facts)]
+            behaviour = "answer" if facts else "refuse"
+            targets.append({"id": rid, "dataset": "asqa", "question": f"Q{n}?", "pool": pool, "behaviour": behaviour,
+                            "readings": []})
+            sft.append({"messages": [{"role": "user", "content": self.prompt(f"Q{n}?", docs)},
+                                     {"role": "assistant", "content": " ".join(t for t, _ in facts) or "REFUSE"}],
+                        "id": rid, "dataset": "asqa", "question": f"Q{n}?", "dataset_refuses": False, "behaviour": behaviour})
+        for name, rows in (("labels", labels), ("responses", responses), ("targets", targets)):
+            os.makedirs(run, exist_ok=True)
+            contrast._write_jsonl(os.path.join(run, f"{name}.jsonl"), rows)
+        os.makedirs(os.path.join(train, "evidence", "sft"))
+        contrast._write_jsonl(os.path.join(train, "evidence", "sft", "train.jsonl"), sft)
+        contrast._write_jsonl(os.path.join(train, "evidence", "sft", "test.jsonl"), [])
+        counts = {"answer": 2, "refuse": 1}
+        contrast._write_json(os.path.join(train, "evidence", "export_stats.json"), {
+            "run": run, "test_fraction": 0.0, "left_out": {}, "train": {"all": {}, "asqa": {"behaviour": counts, "records": 3}},
+            "test": {"all": {}}})
+        os.makedirs(os.path.join(train, "align"))
+        contrast._write_json(os.path.join(train, "align", "export_stats.json"), {
+            "train": {"all": {}, "asqa": {"behaviour": {"answer": 1, "refuse": 2}, "records": 3}}, "test": {"all": {}}})
+
+        def rendered(target, cfg_targets, marks=True):
+            return "REFUSE" if target["behaviour"] == "refuse" else " ".join(
+                f["text"] for f in target["pool"] if f.get("final"))
+
+        args = types.SimpleNamespace(force=False, jsonl_only=True)
+        with mock.patch.object(contrast, "settled", lambda target, rule, cfg_targets: json.loads(json.dumps(target))), \
+                mock.patch.object(contrast, "render", rendered), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(contrast.plan(args, cfg), 0)
+            entries = {e["id"]: e for e in contrast._jsonl(os.path.join(out, "plan.jsonl"))}
+            self.assertEqual(sorted(entries), ["set/train/0#none", "set/train/0#part", "set/train/1#none"])
+            pool = {row["pid"]: row for row in contrast._jsonl(os.path.join(out, "pool.jsonl"))}
+            self.assertEqual(len(pool), 9)
+            scores = {"t5_true": {"entail": 0.01, "contradiction": None}}
+            screened = []
+            for vid, entry in entries.items():
+                n = int(vid.split("/")[-1][0])
+                outsiders = [pid for pid, doc in pool.items() if f"Q{n}?".lower().rstrip("?") not in
+                             " ".join(doc["questions"])]
+                screened.append({"id": vid, "status": "ok", "tried": 1, "rejected": {}, "distractors": [
+                    {"slot": slot, "pid": pid, "title": pool[pid]["title"], "text": pool[pid]["text"],
+                     "scores": {"gold": {c["cid"]: scores for c in labels[n]["claims"]}, "chosen": {}}}
+                    for slot, pid in zip(entry["slots"], sorted(outsiders))]})
+            contrast._write_jsonl(os.path.join(out, "screened.jsonl"), screened)
+            self.assertEqual(contrast.build(args, cfg), 0)
+            built = contrast.read_records(os.path.join(out, "variants", "labels.jsonl"))
+            self.assertEqual(sorted(built), sorted(entries))
+            self.assertTrue(all(c["label"] == "insufficient" for c in built["set/train/1#none"]["claims"]))
+            variant_targets = []
+            for vid, record in built.items():
+                part = vid.endswith("part")
+                kept = [{**f, "final": f["final"] if part and f["pid"] not in entries[vid]["removed"] else None}
+                        for f in targets[0 if vid.startswith("set/train/0") else 1]["pool"]]
+                variant_targets.append({"id": vid, "dataset": "asqa", "question": record["question"], "pool": kept,
+                                        "behaviour": "answer" if part else "refuse", "readings": []})
+            contrast._write_jsonl(os.path.join(out, "variants", "targets.jsonl"), variant_targets)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(contrast.build(args, cfg), 1)                   # would no longer match the targets
+            contrast._write_jsonl(os.path.join(out, "verified.jsonl"),
+                                  [{"id": vid, "keep": True, "reason": "ok"} for vid in entries])
+            self.assertEqual(contrast.export(args, cfg), 0)
+        rows = contrast._jsonl(os.path.join(train, "evidence-contrast", "sft", "train.jsonl"))
+        variant_rows = [row for row in rows if "contrast" in row]
+        # the part variant is always in; none variants until the refusals reach align's share (2 of 3)
+        self.assertEqual(sorted(row["contrast"] for row in variant_rows), ["none", "none", "part"])
+        refusals = sum(row["behaviour"] == "refuse" for row in rows)
+        self.assertEqual((refusals, len(rows)), (3, 6))
+        part = next(row for row in variant_rows if row["contrast"] == "part")
+        self.assertNotEqual(part["messages"][0]["content"], sft[0]["messages"][0]["content"])
+        self.assertEqual(parse_prompt(part["messages"][0]["content"])[1], "Q0?")
+        pairs = contrast._jsonl(os.path.join(dpo, "evidence-contrast", "train.jsonl"))
+        self.assertEqual(len(pairs), 4)
+        for forward, reverse in zip(pairs[::2], pairs[1::2]):
+            self.assertEqual((forward["chosen"], forward["rejected"]), (reverse["rejected"], reverse["chosen"]))
+            self.assertEqual(forward["group"], reverse["group"])
+            self.assertTrue(forward["kind"].startswith("forward") and reverse["kind"].startswith("reverse"))
+            self.assertEqual(reverse["prompt"], next(r for r in sft if r["id"] == source_of_pair(forward))["messages"][0]["content"])
+        with open(os.path.join(train, "evidence-contrast", "export_stats.json"), encoding="utf-8") as f:
+            stats = json.load(f)
+        self.assertIs(stats["targets"]["mark_answer_flips"], cfg["targets"]["mark_answer_flips"])
+        self.assertEqual(stats["figures"]["train"]["asqa"]["refusal_share"], 0.5)
+
+
+def source_of_pair(pair):
+    return contrast.source_of(pair["group"])
+
 
 
 if __name__ == "__main__":
