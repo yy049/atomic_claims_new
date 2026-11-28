@@ -34,7 +34,7 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv, stability_probe, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (bin_to_safetensors, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, factshuffle_report, gap_pilot,
+from scripts.evaluation import (bin_to_safetensors, contrast_report, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, factshuffle_report, gap_pilot,
                                  gate_cost, gate_sensitivity, gate_vs_filter, main_table, matched_subset, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
@@ -8797,6 +8797,96 @@ class GateVsFilterTest(unittest.TestCase):
             self.assertIn("重算的不一样", err.getvalue())
 
 
+class ContrastReportTest(unittest.TestCase):
+    """scripts/evaluation/contrast_report.py: the lines of stage one (plan 11-28) as code."""
+
+    def test_the_rise_is_a_difference_in_differences(self):
+        def table(values):
+            return {row: {"asqa": {f"q{i}": {"refused": v} for i, v in enumerate(vals)}} for row, vals in values.items()}
+        probe = table({"ours": [100, 100, 0, 100], "align": [100, 0, 0, 100]})
+        original = table({"ours": [0, 0, 0, 100], "align": [0, 0, 0, 100]})
+        del original["align"]["asqa"]["q3"]                         # align did not answer it there: left out for both
+        found = contrast_report.rise_spans(probe, original, "ours", "align", {"asqa": ["q0", "q1", "q2", "q3"]}, 50, 0)
+        self.assertEqual(found["questions"], {"asqa": 3})
+        self.assertAlmostEqual(found["point"], 100 * 2 / 3 - 100 * 1 / 3)
+        self.assertLessEqual(found["span"][0], found["point"])
+
+    def test_the_gate_cost_compares_drops(self):
+        def rows(answers):
+            return {"asqa": {f"q{i}": {"answered": a, "ac": 0.5, "support": None, "support_all": None,
+                                       "support_minicheck": None, "support_all_minicheck": None}
+                             for i, a in enumerate(answers)}}
+        figures = {"ours": rows([1, 1, 1, 1]), "ours+gated": rows([1, 1, 1, 0]),
+                   "evidence": rows([1, 1, 1, 1]), "evidence+gated": rows([1, 0, 0, 0])}
+        partial = {"asqa": ["q0", "q1", "q2", "q3"]}
+        found = contrast_report.gate_cost_spans(figures, "ours", "evidence", "+gated", partial, ["asqa"], [{"asqa": [0, 1, 2, 3]}])
+        self.assertAlmostEqual(found["point"], -25 - (-75))
+
+    @staticmethod
+    def entry(point, low, high):
+        return {"point": point, "span": [low, high]}
+
+    def results_of(self, overrides=None):
+        """One training's figures that pass every line, with `overrides` {key: entry} applied to both trainings."""
+        e = self.entry
+        good_probe = {"rise_vs_align": e(5, 1, 9), "p1_refused_vs_align": e(5, 1, 9), "p2_written_vs_evidence": e(-5, -9, -1),
+                      "p2_written_vs_align": e(-5, -9, -1), "p2_completeness_vs_evidence": e(-1.9, -4, 1)}
+        good_trust = {"vs_evidence": e(0, -1.5, 1), "vs_align": e(2, 0.5, 3), "vs_b192_generated": e(1, -0.5, 2),
+                      "vs_b192_stripped": e(1, 0.2, 2)}
+        prose, qampari = (name for name, _ in posthoc.SCOPES)
+        good_partial = {prose: {"answered_vs_evidence": e(-5, -8, -2), "answered_vs_align": e(1, -2, 4),
+                                "coverage_vs_evidence": e(-2, -4, 0), "gate_cost": e(3, 1, 5)},
+                        qampari: {"answered_vs_evidence": e(-8, -11, -5), "answered_vs_align": e(0, -3, 3),
+                                  "coverage_vs_evidence": e(0, -2, 2)}}
+        overrides = overrides or {}
+        probe = {m: [{**good_probe, **overrides.get(("probe", m), {})} for _ in range(2)] for m, _ in contrast_report.METHODS}
+        natural = {m: [overrides.get(("natural", m), e(-0.05, -0.09, -0.01)) for _ in range(2)] for m, _ in contrast_report.METHODS}
+        trust = {m: [{**good_trust, **overrides.get(("trust", m), {})} for _ in range(2)] for m, _ in contrast_report.METHODS}
+        partial = {scope: {m: [{**good_partial[scope], **overrides.get(("partial", m, scope), {})} for _ in range(2)]
+                           for m, _ in contrast_report.METHODS} for scope in good_partial}
+        settings = load_config()["contrast_report"]
+        return {m: contrast_report.line_results(settings, probe, natural, trust, partial, m) for m, _ in contrast_report.METHODS}
+
+    def test_the_lines_at_their_edges(self):
+        results = self.results_of()
+        self.assertTrue(all(results["full"][line]["pass"] for line in contrast_report.DECIDING))
+        self.assertFalse(results["full"]["H2_b192"]["pass"])           # generated lower bound below 0: "level with" only
+        self.assertTrue(results["full"]["H5"]["pass"])
+        self.assertEqual(contrast_report.decide(results)[:2], ("full", []))
+        e = self.entry
+        prose = posthoc.SCOPES[0][0]
+        for overrides, line in (({("probe", "full"): {"rise_vs_align": e(5, -0.1, 9)}}, "H1a"),
+                                ({("probe", "full"): {"p1_refused_vs_align": e(5, 0, 9)}}, "H1a"),
+                                ({("probe", "full"): {"p2_written_vs_align": e(-5, -9, 0)}}, "H1b"),
+                                ({("probe", "full"): {"p2_completeness_vs_evidence": e(-2.1, -4, 0)}}, "H1b"),
+                                ({("natural", "full"): e(-0.05, -0.09, 0.001)}, "H1c"),
+                                ({("trust", "full"): {"vs_evidence": e(0, -1.6, 1)}}, "H2"),
+                                ({("partial", "full", prose): {"answered_vs_evidence": e(-5.1, -8, -2)}}, "H3"),
+                                ({("partial", "full", prose): {"answered_vs_align": e(-0.1, -3, 3)}}, "H3")):
+            found = self.results_of(overrides)
+            self.assertFalse(found["full"][line]["pass"], (overrides, line))
+            self.assertEqual(contrast_report.decide(found)[0], "sft")    # the SFT alone still passes: it is the method
+
+    def test_what_follows_a_failure(self):
+        e = self.entry
+        both = {("probe", m): {"p2_written_vs_evidence": e(1, -2, 4)} for m in ("full", "sft")}
+        method, failed, follow = contrast_report.decide(self.results_of(both))
+        self.assertIsNone(method)
+        self.assertEqual(failed, ["H1b"])
+        self.assertIn("调一轮", follow)                                   # H1a passed, only H1b failed
+        worse = {**both, ("natural", "full"): e(0.1, 0.05, 0.2), ("natural", "sft"): e(0.1, 0.05, 0.2)}
+        method, failed, follow = contrast_report.decide(self.results_of(worse))
+        self.assertEqual(failed, ["H1b", "H1c"])
+        self.assertNotIn("调一轮", follow)
+        self.assertIn("诊断", follow)
+        no_gate = self.results_of({("partial", "full", posthoc.SCOPES[0][0]): {"gate_cost": None}})
+        self.assertIsNone(no_gate["full"]["H5"]["pass"])                 # not worked out, rather than failed
+
+    def test_every_seed_names_its_rows(self):
+        self.assertEqual(contrast_report.check_seeds(load_config()["contrast_report"]["seeds"]), [])
+        self.assertTrue(contrast_report.check_seeds([{"full": "a", "sft": "b", "evidence": "c"}]))
+
+
 class ContrastTest(unittest.TestCase):
     """scripts/train/contrast.py: the evidence-contrast variants, their records, the mix and the paired preference data."""
 
@@ -8888,6 +8978,24 @@ class ContrastTest(unittest.TestCase):
                                                 StubNLI(), 0.5))
         self.assertEqual(short["status"], "short")
 
+        class StagedNLI(StubNLI):
+            """Asked per model: the second model sees only what the first let through."""
+            def __init__(self):
+                self.asked = collections.Counter()
+
+            async def score_with(self, names, premise, hypothesis):
+                self.asked.update(names)
+                found = await self.score(premise, hypothesis)
+                return {name: found[name] for name in names}
+
+        staged = StagedNLI()
+        row2 = asyncio.run(contrast.screen_one(entry, gold, response, pool, list("abcdef"), staged, 0.5,
+                                               (["deberta"], ["t5_true"])))
+        self.assertEqual(row2["distractors"], row["distractors"])              # the same outcome, both models' scores kept
+        self.assertEqual(row2["rejected"], {"nli_stage1": 2, "names_an_item": 1})
+        self.assertEqual(staged.asked["deberta"], 4 * 2)                       # a, c, e, f: two claims each
+        self.assertEqual(staged.asked["t5_true"], 2 * 2)                       # only e and f got that far
+
     def test_variant_records_and_their_invariants(self):
         gold = {"id": "r1", "dataset": "asqa", "question": "Q?", "ask_points": ["Q?"], "evidence_key": "old",
                 "docs": [{"idx": i, "title": f"T{i}", "text": f"text {i}"} for i in (1, 2, 3)],
@@ -8943,6 +9051,22 @@ class ContrastTest(unittest.TestCase):
         self.assertEqual(kinds[("asqa", "none")] + kinds[("asqa", "part")], 6)
         self.assertEqual(kinds[("qampari", "none")], kinds[("qampari", "part")])
         self.assertEqual(picked, contrast.pick_groups(dict(reversed(list(variants.items()))), 10))
+
+    def test_a_cut_off_line_is_dropped_before_appending(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "screened.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"id": "a"}\n{"id": "b"}\n{"id": "c", "dis')
+        self.assertEqual([r["id"] for r in contrast._jsonl(path)], ["a", "b"])     # read as it is
+        contrast.cut_partial_line(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write('{"id": "c"}\n')
+        self.assertEqual([r["id"] for r in contrast._jsonl(path)], ["a", "b", "c"])
+        with open(path, "a", encoding="utf-8") as f:
+            f.write('broken\n{"id": "d"}\n')
+        with self.assertRaises(ValueError):                                          # a bad line inside is an error
+            contrast._jsonl(path)
 
     def test_verdicts_of_the_checks(self):
         self.assertEqual(contrast.verdict_of({"kind": "none"}, {"behaviour": "refuse"}, False), (True, "ok"))

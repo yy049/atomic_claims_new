@@ -655,23 +655,23 @@ def verdicts(spans, floor):
     return {"P1": bool(spans) and all(p1), "P2": bool(spans) and all(p2), "P1_pairs": p1, "P2_pairs": p2}
 
 
-def report(args, cfg, true=None):
-    settings, templates = cfg["evidence_probe"], cfg["targets"]
+def probe_figures(args, cfg, rows, true=None):
+    """(figures, ids, draws, problem): {(reading, probe, where): {row: {set: {probe id: question_figures}}}} of the rows
+    on the probe sets ("probe") and on the same questions' original documents ("original", step 15's generation; a
+    question that row did not answer there is absent), the probe ids of every set, the resampling draws (per probe, the
+    same for every row and for both places), or a message saying what is missing."""
+    templates = cfg["targets"]
     probes = read_sets(args)
     if probes is None:
-        print("探针集不全：先跑 sets。", file=sys.stderr)
-        return 1
-    rows = every_row(cfg)
+        return None, None, None, "探针集不全：先跑 sets。"
     on_probe, original, missing = answers(args, cfg, probes, rows)
     if missing:
-        print("不能出表：" + "；".join(missing), file=sys.stderr)
-        return 1
+        return None, None, None, "不能出表：" + "；".join(missing)
     if true is None:
         true = TrueVerdicts(posthoc.judge_folders([args.probe_trust, *args.trust], "true_cache", None))
     found, absent = start_items(args, cfg)
     if absent:
-        print("不能出表：" + absent, file=sys.stderr)
-        return 1
+        return None, None, None, "不能出表：" + absent
     originals = {q: item["docs"] for items in found.values() for q, item in items.items()}
     refusal = posthoc.refusal_reader(cfg)
     ids = {probe: {d: [r["eval_id"] for r in probes[probe][d]] for d in posthoc.DATASETS} for probe in PROBES}
@@ -692,11 +692,20 @@ def report(args, cfg, true=None):
                         table[row][dataset][pid] = question_figures(record, dataset, readings(output, templates)[reading], refusal, true, docs)
     missing_true = getattr(true, "missing", 0)
     if missing_true:
-        print(f"不能出表：{missing_true} 条 TRUE 判定不在缓存里（先跑 score）", file=sys.stderr)
-        return 1
+        return None, None, None, f"不能出表：{missing_true} 条 TRUE 判定不在缓存里（先跑 score）"
     rng = random.Random(cfg["posthoc"]["seed"])
     draws = {probe: [{d: [rng.randrange(len(ids[probe][d])) for _ in ids[probe][d]] for d in posthoc.DATASETS}
                      for _ in range(args.resamples)] for probe in PROBES}
+    return figures, ids, draws, None
+
+
+def report(args, cfg, true=None):
+    settings = cfg["evidence_probe"]
+    rows = every_row(cfg)
+    figures, ids, draws, problem = probe_figures(args, cfg, rows, true)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
     out = {"questions": {probe: {d: len(ids[probe][d]) for d in posthoc.DATASETS} for probe in PROBES}, "resamples": args.resamples,
            "floor": float(settings["completeness_floor"]), "readings": {}}
     for reading in READINGS:

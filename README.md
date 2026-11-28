@@ -1214,7 +1214,9 @@ python scripts/evaluation/factshuffle_report.py report                          
 ```bash
 python scripts/train/contrast.py plan                                 # 不用模型：outputs_contrast/plan.jsonl、pool.jsonl
 CUDA_VISIBLE_DEVICES=<卡> python scripts/train/contrast.py retrieve   # thinkcite 环境（sentence-transformers、GTR）：candidates.jsonl
-CUDA_VISIBLE_DEVICES=<卡> python scripts/train/contrast.py screen     # 标注环境（NLI）：screened.jsonl，接着写 variants/{labels,responses}.jsonl
+CUDA_VISIBLE_DEVICES=<卡,卡,...> python scripts/train/contrast.py screen --set nli.replica_devices=all
+                                                                      # 标注环境（NLI）：screened.jsonl，接着写 variants/{labels,responses}.jsonl；
+                                                                      # 先问 DeBERTa，它没拒的才问 TRUE；TRUE 在每张可见的卡上各放一份
 bash scripts/cluster/run_job.sh label --targets --output-dir outputs_contrast/variants   # Qwen、NLI：变体的目标
 CUDA_VISIBLE_DEVICES=<卡> python scripts/train/contrast.py verify     # NLI：verified.jsonl
 python scripts/train/contrast.py export                               # trust_align 环境：outputs_train/evidence-contrast、outputs_dpo/data/evidence-contrast
@@ -1239,6 +1241,20 @@ python scripts/train/contrast.py leak                                 # 不用�
   - 训练划分抽 `contrast.dpo_groups` 组，按各集变体数分配，每集内 none、part 各半；
   - 每组正反各一对：(q, D′) 上 y*(D′) 优于 y*(D)；(q, D) 上 y*(D) 优于 y*(D′)。
 - **泄露检验：** 照探针的做法，用表面特征分辨原文档和变体文档，报各特征和合起来的 AUROC。
+- **判定**（阶段一训练、评测都做完以后）：
+
+  ```bash
+  python scripts/evaluation/contrast_report.py report --trust <第 15 步的各个根目录（含接闸门的行和 MiniCheck 的缓存）> \
+      --probe-trust outputs_probe_trust --probe-dir outputs_evidence_probe    # 要 NLTK：outputs_contrast_report/report.md
+  ```
+
+  - **它读的东西：**
+    - 新的四行（本方法完整版、本方法 SFT，各两次训练）在第 15 步的生成和打分；
+    - P1、P2 探针上的生成（`run_trust_score.sh probe <行>` 加 `evidence_probe.py score`）；
+    - 第 16 步的标签和 `posthoc.py build` 出的 `<行>+gated`（只用于 H5）；
+    - MiniCheck 的判定（只报的一列）。
+  - **判法：** 照计划"11-28 定（用户）：失败的处理以 Gemini 34 为准"的表，设置在 `contrast_report`。H1c 判长答案三集（E40 的主口径），H5 判长答案三集（E41 的主口径），其余范围只报。
+  - **H4：** 人工盲评另有标注表，不在这里读。
 - **设置在 `contrast`。** 训练：`bash scripts/train/train_sft.sh evidence-contrast`（`SEED=43` 再训一次）；DPO 的起点在 SFT 挑完检查点后加进 `dpo.starts`（`data: evidence-contrast`）。
 
 ### 对比行：Self-RAG

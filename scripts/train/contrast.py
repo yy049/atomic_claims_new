@@ -91,10 +91,29 @@ def doc_key(title, text):
 
 
 def _jsonl(path):
+    """The rows of a jsonl file; a final line cut off when its process was stopped is skipped."""
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+        lines = [line for line in f if line.strip()]
+    rows = []
+    for n, line in enumerate(lines):
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            if n < len(lines) - 1:
+                raise
+    return rows
+
+
+def cut_partial_line(path):
+    """Drop a final line a stopped process left unfinished, so that rows appended next start on a line of their own."""
+    if not os.path.exists(path):
+        return
+    with open(path, "rb+") as f:
+        data = f.read()
+        if data and not data.endswith(b"\n"):
+            f.truncate(data.rfind(b"\n") + 1)
 
 
 def _write_jsonl(path, rows):
@@ -316,8 +335,17 @@ def _scores(scores):
             for name, v in scores.items()}
 
 
-async def screen_one(entry, gold, response, pool, candidates, nli, threshold):
-    """The distractors of one variant, one per slot, in the order of the candidates."""
+async def stage_scores(nli, names, premise, claims):
+    """{side: [verdicts of `names` per claim]} (`names` None: every model)."""
+    async def one(text):
+        return await (nli.score(premise, text) if names is None else nli.score_with(names, premise, text))
+    return {side: await asyncio.gather(*(one(claim["text"]) for claim in group)) for side, group in claims.items()}
+
+
+async def screen_one(entry, gold, response, pool, candidates, nli, threshold, stages=(None,)):
+    """The distractors of one variant, one per slot, in the order of the candidates. `stages`: groups of model names
+    asked in turn (None: every model at once); a candidate one stage rejects is not shown to the next, so a cheap model
+    first spares the expensive one most rejections and the outcome is that of asking every model."""
     claims = screened_claims(gold, response)
     items = list_items(gold, response)
     taken, tried, notes = [], 0, collections.Counter()
@@ -332,10 +360,18 @@ async def screen_one(entry, gold, response, pool, candidates, nli, threshold):
             notes["names_an_item"] += 1
             continue
         premise = format_passage(Doc(0, doc["title"], doc["text"]))
-        found = {side: await asyncio.gather(*(nli.score(premise, claim["text"]) for claim in group))
-                 for side, group in claims.items()}
-        if not all(clean(s, threshold) for group in found.values() for s in group):
-            notes["nli"] += 1
+        found = {side: [{} for _ in group] for side, group in claims.items()}
+        rejected = None
+        for n, names in enumerate(stages):
+            stage = await stage_scores(nli, names, premise, claims)
+            for side, group in stage.items():
+                for merged, scores in zip(found[side], group):
+                    merged.update(scores)
+            if not all(clean(s, threshold) for group in stage.values() for s in group):
+                rejected = n
+                break
+        if rejected is not None:
+            notes["nli" if len(stages) == 1 else f"nli_stage{rejected + 1}"] += 1
             continue
         taken.append({"pid": pid, "title": doc["title"], "text": doc["text"],
                       "scores": {side: {claim["cid"]: _scores(s) for claim, s in zip(claims[side], found[side])}
@@ -350,6 +386,7 @@ def screen(args, cfg):
 
     c = cfg["contrast"]
     out_path = os.path.join(c["out_dir"], "screened.jsonl")
+    cut_partial_line(out_path)
     done = {row["id"] for row in _jsonl(out_path)}
     entries = [e for e in _jsonl(os.path.join(c["out_dir"], "plan.jsonl")) if e["screen"] and e["id"] not in done]
     pool = {row["pid"]: row for row in _jsonl(os.path.join(c["out_dir"], "pool.jsonl"))}
@@ -368,20 +405,27 @@ def screen(args, cfg):
         nli = NLIService(cfg["nli"], stats)
         slots = asyncio.Semaphore(c["screen_concurrency"])
         threshold = cfg["labeling"]["contradiction_threshold"]
+        first = [name for name in c.get("screen_first") or [] if name in nli.names]
+        stages = (first, [name for name in nli.names if name not in first]) if first else (None,)
+        print(f"筛的顺序：{' → '.join('、'.join(s) for s in stages) if first else '全部模型一起'}")
         started, finished = time.time(), 0
+        seen = collections.Counter()
         with open(out_path, "a", encoding="utf-8") as out:
             async def one(entry):
                 nonlocal finished
                 source = source_of(entry["id"])
                 async with slots:
                     row = await screen_one(entry, gold[source], responses[source], pool,
-                                           candidates[entry["question"]], nli, threshold)
+                                           candidates[entry["question"]], nli, threshold, stages)
                 out.write(json.dumps(row, ensure_ascii=False) + "\n")
                 out.flush()
                 finished += 1
+                seen.update({row["status"]: 1, "tried": row["tried"], **row["rejected"]})
                 if finished % 100 == 0:
+                    rejected = "、".join(f"{k} {v}" for k, v in sorted(seen.items()) if k not in ("ok", "short", "tried"))
                     print(f"[{time.strftime('%H:%M:%S')}] {finished}/{len(entries)} "
-                          f"({finished / (time.time() - started):.2f}/s)", flush=True)
+                          f"({finished / (time.time() - started):.2f}/s)；够数 {seen['ok']}、不够 {seen['short']}，"
+                          f"平均每条试 {seen['tried'] / finished:.1f} 篇；被拒：{rejected or '无'}", flush=True)
             await asyncio.gather(*(one(entry) for entry in entries))
         nli.close()
 

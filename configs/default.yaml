@@ -408,9 +408,21 @@ contrast:                         # 证据对照训练（计划 11-27、11-28；
   encode_batch: 64
   candidates: 50                  # 每题取检索最近的这么多篇候选（同题的文档不算），按名次逐篇筛
   screen_concurrency: 64          # 同时筛的变体数
+  screen_first: [deberta]         # 先问这些（快的）NLI 模型，它们没拒的候选才问其余的（TRUE）；结果和一起问相同，只省算力
   none_margin: 1.15               # none 变体按哈希顺序只筛这么多倍的上限（part 全留时混入要用的条数），够用即可
   dpo_groups: 2400                # 训练划分的成组偏好对，每组正反各一对：约 4,800 对，和 E11 的对数对齐（claude/31）
   dpo_test_groups: 200            # 验证划分的组数
+
+contrast_report:                  # 证据对照训练阶段一的判定（scripts/evaluation/contrast_report.py；线 11-28 定稿，计划"11-28 定（用户）：失败的处理以 Gemini 34 为准"）
+  seeds:                          # 每次训练一项，同 seed 配对：full 本方法完整版、sft 本方法 SFT；对照 evidence、align、b192；ta_public、dpo_evidence 只报
+    - {full: dpo-evidence-contrast, sft: evidence-contrast, evidence: evidence, align: align, b192: ta-repro-b192, ta_public: trustalign, dpo_evidence: dpo-evidence}
+    - {full: dpo-evidence-contrast-seed43, sft: evidence-contrast-seed43, evidence: evidence-seed43, align: align-seed43, b192: ta-repro-b192, ta_public: trustalign, dpo_evidence: dpo-evidence-seed43}
+  gated: "+gated"                 # 接完整闸门的行名后缀（posthoc.py build）；只用于 H5
+  h1c_scope: 长答案三集           # H1c 判的范围：E40 的主口径；四集、QAMPARI 只报
+  h1b_guard: -2.0                 # H1b 护栏：P2 仍有支持的项回答完整度，本方法 − evidence 的点估计不低于它
+  h2_noninferior: -1.5            # H2：TRUST（去掉固定写法）本方法 − evidence 的区间下界不低于它
+  h3_answered: {长答案三集: -5.0, QAMPARI: -8.0}   # H3：部分证据题作答率，本方法 − evidence 的点估计不低于它（用户 11-28 选 A）
+  h3_completeness: -2.0           # H3：部分证据题回答完整度，本方法 − evidence 的点估计不低于它
 
 select:                           # 第 14b 步：在验证集上生成，按三档行为挑检查点（scripts/evaluation/select_checkpoint.py）
   temperature: 0.5                # 解码与 Trust-Score 评测相同（trust_eval 的默认值）

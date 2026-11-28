@@ -267,6 +267,14 @@ class NLIService:
         verdicts = await asyncio.gather(*(b.submit(premise, hypothesis) for b in self._batchers))
         return {b.model.name: verdict for b, verdict in zip(self._batchers, verdicts)}
 
+    async def score_with(self, names, premise, hypothesis):
+        """The full verdicts of the named models only: {model name: verdict}. A caller that can stop early asks a
+        cheap model first and the others only when needed (scripts/train/contrast.py screen)."""
+        wanted = [b for b in self._batchers if b.model.name in names]
+        self.stats["nli_pairs"] = self.stats.get("nli_pairs", 0) + 1
+        verdicts = await asyncio.gather(*(b.submit(premise, hypothesis) for b in wanted))
+        return {b.model.name: verdict for b, verdict in zip(wanted, verdicts)}
+
     async def entail(self, premise, hypothesis):
         """Decision of every model, in config order: [bool, ...]."""
         return [verdict["entail"] for verdict in (await self.score(premise, hypothesis)).values()]
