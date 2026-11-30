@@ -557,7 +557,7 @@ def score(args, cfg, true=None):
     if probes is None:
         print("探针集不全：先跑 sets。", file=sys.stderr)
         return 1
-    on_probe, original, missing = answers(args, cfg, probes, every_row(cfg))
+    on_probe, original, missing = answers(args, cfg, probes, list(getattr(args, "rows", None) or every_row(cfg)))
     if missing:
         print("还不能判：" + "；".join(missing), file=sys.stderr)
         return 1
@@ -828,7 +828,8 @@ def result_lines(out, settings):
 def main(argv=None, true=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("build", "sets", "generate", "score", "report"))
-    parser.add_argument("rows", nargs="*", help="generate: the rows (trust.rows) to generate on both probes")
+    parser.add_argument("rows", nargs="*", help="generate: the rows (trust.rows) to generate on both probes; score: the rows "
+                                                "whose answers TRUE is asked about (default: evidence_probe.pairs and shown)")
     parser.add_argument("--trust", nargs="+", default=["outputs_trust"],
                         help="step 15's roots: the start's generation files (their documents), the rows on the original documents, TRUE's cache")
     parser.add_argument("--probe-trust", default=PROBE_TRUST, help="the probes' generation root (<probe>/<row>/<run>/) and its TRUE cache")

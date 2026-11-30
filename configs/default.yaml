@@ -483,6 +483,9 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     dpo-evidence-seed43: {model: outputs_models/dpo-evidence-s43/checkpoint-140, shot: 0}
     # 证据对照训练阶段一（计划 11-28）：本方法 SFT，检查点按第 14b 步选（11-30：seed 42 选第 540 步）
     evidence-contrast: {model: outputs_models/sft-evidence-contrast/checkpoint-540, shot: 0}
+    # 本方法完整版（对照 DPO）：第 14b 步选第 20 步，早于第 40 步，用户 11-30 定主表行照用，另加训完时的第 150 步作敏感性检验（只跑第 15 步）
+    dpo-evidence-contrast: {model: outputs_models/dpo-evidence-contrast-s42/checkpoint-20, shot: 0}
+    dpo-evidence-contrast-150: {model: outputs_models/dpo-evidence-contrast-s42/checkpoint-150, shot: 0}
     dpo-evidence-152: {model: outputs_models/dpo-evidence-s42/checkpoint-152, shot: 0}        # 敏感性检验：第 14b 步选在训练四成处，另评训练结束时的（10-27 定，只跑第 15 步）
     dpo-align-seed43-142: {model: outputs_models/dpo-align-s43/checkpoint-142, shot: 0}    # 同上
     # Trust-Align 的复现（10-28 定）：SFT 第 120 步（DPO 的起点），和 DPO 照 TA 的规则挑出的检查点

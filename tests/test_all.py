@@ -34,7 +34,7 @@ from atomic.segment import locate_spans, split_sentences, window
 from scripts.annotation import export_annotation, export_csv, stability_probe, stability_rules
 from scripts.common import trust_align_pin
 from scripts.dpo import dpo_pairs, dpo_sources
-from scripts.evaluation import (bin_to_safetensors, contrast_report, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, factshuffle_report, gap_pilot,
+from scripts.evaluation import (bin_to_safetensors, contrast_dev, contrast_report, copy_rate, download_model, eval_overlap, evidence_probe, evidence_vs_align, factshuffle_report, gap_pilot,
                                  gate_cost, gate_sensitivity, gate_vs_filter, main_table, matched_subset, minicheck_judge,
                                  pick_ta_checkpoint, posthoc, refusal_auroc, select_checkpoint, selfrag, selfrag_shim, strict_gate,
                                  sufficient_context, thinkcite, thinkcite_worker, trust_score, verifier_sweep, verifiers, whole_question)
@@ -8281,6 +8281,13 @@ class InnovationTwoChecksTest(unittest.TestCase):
             self.assertIn("要问 TRUE 的新对", printed.getvalue())
             self.assertTrue(judge.asked)
             self.assertTrue(all("[" not in premise for premise, _ in judge.asked))     # asked without citations, as Trust-Score asks
+            only = self.ProbeTrue()                                                     # rows named: only theirs are asked
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(evidence_probe.main(["score", "evidence", *common], true=only), 0)
+            self.assertTrue(only.asked)
+            self.assertLessEqual(set(only.asked), set(judge.asked))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(evidence_probe.main(["score", "no-such-row", *common], true=self.ProbeTrue()), 1)
             with contextlib.redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(evidence_probe.main(["report", *common, "--resamples", "50"], true=self.ProbeTrue()), 0)
             with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
@@ -8810,6 +8817,46 @@ class SelectPrefetchTest(unittest.TestCase):
         stopped = threading.Event()
         stopped.set()
         self.assertEqual(select_checkpoint.prefetch(folder, stopped), 0)
+
+
+class ContrastDevTest(unittest.TestCase):
+    """scripts/evaluation/contrast_dev.py: minimal pairs of the contrast validation split."""
+
+    def test_pairs_and_items(self):
+        refusal = "I apologize, but I couldn't find an answer to your question in the search results."
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        plan = [{"id": "a#none", "source": "a", "kind": "none", "dataset": "asqa", "removed": ["p0"]},
+                {"id": "b#none", "source": "b", "kind": "none", "dataset": "asqa", "removed": ["p0"]},
+                {"id": "q#part", "source": "q", "kind": "part", "dataset": "qampari", "removed": ["p1"]}]
+        targets = [{"id": "q", "pool": [{"pid": "p0", "text": "Heat"}, {"pid": "p1", "text": "Ronin"}]},
+                   {"id": "a", "pool": [{"pid": "p0", "text": "X."}]}, {"id": "b", "pool": [{"pid": "p0", "text": "Y."}]}]
+        gen = [{"id": "a", "target_behaviour": "answer", "output": "X [1]. Z (uncertain) [2]."},
+               {"id": "a#none", "target_behaviour": "refuse", "output": refusal},
+               {"id": "b", "target_behaviour": "answer", "output": "Y [1]."},
+               {"id": "b#none", "target_behaviour": "refuse", "output": "Y [2]."},
+               {"id": "c", "target_behaviour": "refuse", "output": refusal},
+               {"id": "q", "target_behaviour": "answer", "output": "Heat [1], Ronin (uncertain) [2]"},
+               {"id": "q#part", "target_behaviour": "answer", "output": "Heat [1]"}]
+        for name, rows in (("plan.jsonl", plan), ("targets.jsonl", targets), ("gen.jsonl", gen)):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in rows)
+        out = os.path.join(root, "out")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(contrast_dev.main(["report", f"m={root}/gen.jsonl", "--contrast-dir", root, "--run", root,
+                                                "--out-dir", out]), 0)
+        with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+            found = json.load(f)["m"]
+        self.assertEqual(found["false_refusal"], 0.0)                       # a, b, q answered
+        self.assertEqual(found["natural_refusal"], 100.0)                   # c refused
+        self.assertEqual(found["none"]["original_refusal"], 0.0)
+        self.assertEqual(found["none"]["variant_refusal"], 50.0)            # a#none refused, b#none did not
+        self.assertEqual((found["none"]["answer_to_refuse"], found["none"]["answer_both"]), (1, 1))
+        self.assertEqual(found["J"], 50.0)
+        self.assertEqual(found["qampari_part"]["removed"], {"items": 1, "written_original": 100.0, "written_variant": 0.0})
+        self.assertEqual(found["qampari_part"]["kept"]["written_variant"], 100.0)
+        self.assertAlmostEqual(found["marked_share"], 100 * 2 / 3)          # a and q carry the mark
+        self.assertEqual(contrast_dev.answer_items("Heat (uncertain) [1], The Thing [2]", "(uncertain)"), {"heat", "thing"})
 
 
 class ContrastReportTest(unittest.TestCase):
