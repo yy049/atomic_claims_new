@@ -1241,6 +1241,18 @@ python scripts/train/contrast.py leak                                 # 不用�
   - 训练划分抽 `contrast.dpo_groups` 组，按各集变体数分配，每集内 none、part 各半；
   - 每组正反各一对：(q, D′) 上 y*(D′) 优于 y*(D)；(q, D) 上 y*(D) 优于 y*(D′)。
 - **泄露检验：** 照探针的做法，用表面特征分辨原文档和变体文档，报各特征和合起来的 AUROC。
+- **阶段一的评测顺序**（每一行都要走一遍；四行是 `evidence-contrast`、`evidence-contrast-seed43`（本方法 SFT）和 `dpo-evidence-contrast`、`dpo-evidence-contrast-seed43`（本方法完整版）。判线主判完整版，SFT 版照同样的线判，完整版不过而 SFT 版过时方法收口为 SFT 版，所以两种都要评）：
+
+  | 步 | 命令 | 给哪条线用 | 卡 |
+  |---|---|---|---|
+  | 第 14b 步挑检查点 | SFT：`run_select.sh <行>`；DPO：`SELECT_ARGS="--prefix dpo --models-root <DPO 输出的根目录> --out-dir outputs_select_dpo" bash scripts/evaluation/run_select.sh <起点>` | 选出的检查点写进 `trust.rows`（DPO 先进 `dpo.starts`） | 一张，约 70 GB |
+  | 第 15 步生成、打分 | `run_trust_score.sh generate <行>`，再 `run_trust_score.sh score <行>` | H2（TRUST）；H1a 原文档上的回答；H3、H5 的部分证据题 | 生成约 70 GB（要空出 80 GB），打分约 23 GB（TRUE） |
+  | 探针上的生成、打分 | `run_trust_score.sh probe <行>`，再 `python scripts/evaluation/evidence_probe.py score` | H1a、H1b | 同上 |
+  | 第 16 步标签 | `bash scripts/cluster/run_job.sh label --outputs outputs_trust --run t0.5-s42 --rows <行> --from outputs_label_eval outputs_label_eval_full61 --output-dir outputs_label_models` | 接闸门要用的逐陈述标签 | Qwen 一张加 NLI 一张 |
+  | 接闸门 | `python scripts/evaluation/posthoc.py build`（`posthoc.rows` 里已加这四行），再 `run_trust_score.sh score <行>+gated` | H5 | 建行不用卡；打分同第 15 步 |
+  | MiniCheck | `python scripts/evaluation/minicheck_judge.py judge <行>` | 只报的一列（全部句子无据率） | 一张 |
+  | 判定 | `python scripts/evaluation/contrast_report.py report ...`（见下） | H1a–H5 | 不用 |
+
 - **判定**（阶段一训练、评测都做完以后）：
 
   ```bash

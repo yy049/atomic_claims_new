@@ -158,6 +158,10 @@ posthoc:                          # 完整系统（scripts/evaluation/posthoc.py
     prompt-qwen: [gated]
     selfrag: [gated]              # 对比行（11-04）：Self-RAG（scripts/evaluation/selfrag.py convert 写原样的行）
     thinkcite: [gated]            # 对比行（11-05）：Think&Cite（scripts/evaluation/thinkcite.py convert 写原样的行）
+    evidence-contrast: [gated]    # 证据对照训练阶段一（计划 11-28）：只用于 H5（闸门的协同）；第 16 步标完才建得出来
+    evidence-contrast-seed43: [gated]
+    dpo-evidence-contrast: [gated]
+    dpo-evidence-contrast-seed43: [gated]
   light_rows: [dpo-evidence, dpo-evidence-seed43, trustalign]   # 轻量版要先跑 DeBERTa 的行
   light:
     support_line: 0.5             # DeBERTa 到这个分才算支持（和离线核算一样，没有调）
