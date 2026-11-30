@@ -163,8 +163,27 @@ def generate_one(checkpoint, data_path, out_base, cfg, samples=1):
     print(f"{checkpoint}: {len(fits)} 条 -> {out_base}.jsonl（{time.time() - started:.0f} 秒）", flush=True)
 
 
+def prefetch(path, stop=None, chunk=64 << 20):
+    """Read a checkpoint's weight files through once, in large pieces, so that the next process finds them in the page
+    cache: on the cluster's network file system vLLM's memory-mapped loading read them in small pieces, about five
+    minutes a shard (11-30). Returns the bytes read; `stop` (a threading.Event) ends it early."""
+    done = 0
+    for name in sorted(os.listdir(path)):
+        if not name.endswith(".safetensors"):
+            continue
+        with open(os.path.join(path, name), "rb", buffering=0) as f:
+            while not (stop and stop.is_set()):
+                piece = f.read(chunk)
+                if not piece:
+                    break
+                done += len(piece)
+    return done
+
+
 def generate(args, cfg):
-    """Every checkpoint of every version not generated yet, each in a fresh process."""
+    """Every checkpoint of every version not generated yet, each in a fresh process. While one runs, the next one's
+    weights are read ahead (select.prefetch)."""
+    import threading
     for version in args.versions:
         model_dir = os.path.join(args.models_root, f"{args.prefix}-{version}")
         data = args.data or os.path.join(args.data_root, _SEED_RUN.sub("", version), "sft", "test.jsonl")
@@ -181,11 +200,15 @@ def generate(args, cfg):
         todo = [(step, path) for step, path in steps
                 if not os.path.exists(os.path.join(out_dir, f"checkpoint-{step}.json"))]
         print(f"{version}：{len(steps)} 个检查点，已生成 {len(steps) - len(todo)} 个，这次跑 {len(todo)} 个", flush=True)
-        for step, path in todo:
+        for n, (step, path) in enumerate(todo):
+            stop = threading.Event()
+            if cfg["select"].get("prefetch", True) and n + 1 < len(todo):
+                threading.Thread(target=prefetch, args=(todo[n + 1][1], stop), daemon=True).start()
             command = [sys.executable, os.path.abspath(__file__), "one", path, data,
                        os.path.join(out_dir, f"checkpoint-{step}")]
             command += (["--config", args.config] if args.config else []) + [f"--set={item}" for item in args.set]
             code = subprocess.call(command)
+            stop.set()
             if code:
                 print(f"{version} checkpoint-{step} 生成失败（退出码 {code}），后面的检查点没有跑。", file=sys.stderr)
                 return code

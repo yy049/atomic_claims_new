@@ -396,6 +396,8 @@ dpo:                              # 第 18 步：DPO 偏好对的导出（script
     # 照 TA 公开模型实际的设置重训（10-30 定）：批大小 192（TA 是 6 卡 × 2 × 16，这里 GPU_COUNT=4 PER_DEVICE=1，累积 48），
     # 2 个 epoch 共 162 步；每 10 步验证、存一次，才有第 90 步；起点、数据、seed 同 ta-repro
     ta-repro-b192: {model: outputs_models/sft-ta-repro/checkpoint-120, seed: 42, as_is: true, data: ta-repro, batch: 192, checkpoint_every: 10}
+    # 证据对照训练阶段一（计划 11-28）：本方法 SFT 选中的检查点接对照 DPO，偏好对是 contrast.py export 写的成组正反对，超参同 E11
+    evidence-contrast-s42: {model: outputs_models/sft-evidence-contrast/checkpoint-540, seed: 42, data: evidence-contrast}
 
 contrast:                         # 证据对照训练（计划 11-27、11-28；gemini/32、claude/33；scripts/train/contrast.py）
   run: outputs_label_full         # 原记录的标注和目标
@@ -435,6 +437,7 @@ select:                           # 第 14b 步：在验证集上生成，按三
   refusal_threshold: 85           # 与它的 partial_ratio 大于这个值算拒答（Trust-Score 的规则）
   smooth_window: 1                # 每个检查点的分数和前后各这么多个检查点一起平均，再挑最高的
   earliest_step: 100              # 选出来的检查点早于这一步时，先拿来讨论，不直接用
+  prefetch: true                  # 生成一个检查点时，后台先把下一个的权重顺序读一遍进内存缓存（11-30：网络盘上 vLLM 按小块读，每个分片约 5 分钟）
 
 trust:                            # 第 15 步：在 Trust-Score 的四个评测集上生成、打分（scripts/evaluation/trust_score.py）
   datasets: [asqa, qampari, eli5, expertqa]   # 评测文件是 paths.evidence.trust_score 下的 <数据集>_eval_top100_calibrated.json
@@ -474,6 +477,8 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     dpo-evidence: {model: outputs_models/dpo-evidence-s42/checkpoint-60, shot: 0}
     dpo-align-seed43: {model: outputs_models/dpo-align-s43/checkpoint-60, shot: 0}
     dpo-evidence-seed43: {model: outputs_models/dpo-evidence-s43/checkpoint-140, shot: 0}
+    # 证据对照训练阶段一（计划 11-28）：本方法 SFT，检查点按第 14b 步选（11-30：seed 42 选第 540 步）
+    evidence-contrast: {model: outputs_models/sft-evidence-contrast/checkpoint-540, shot: 0}
     dpo-evidence-152: {model: outputs_models/dpo-evidence-s42/checkpoint-152, shot: 0}        # 敏感性检验：第 14b 步选在训练四成处，另评训练结束时的（10-27 定，只跑第 15 步）
     dpo-align-seed43-142: {model: outputs_models/dpo-align-s43/checkpoint-142, shot: 0}    # 同上
     # Trust-Align 的复现（10-28 定）：SFT 第 120 步（DPO 的起点），和 DPO 照 TA 的规则挑出的检查点

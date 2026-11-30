@@ -8797,6 +8797,21 @@ class GateVsFilterTest(unittest.TestCase):
             self.assertIn("重算的不一样", err.getvalue())
 
 
+class SelectPrefetchTest(unittest.TestCase):
+    def test_prefetch_reads_only_the_weight_files(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        for name, size in (("model-00001-of-00002.safetensors", 1000), ("model-00002-of-00002.safetensors", 10),
+                           ("optimizer.pt", 5000)):
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(b"x" * size)
+        self.assertEqual(select_checkpoint.prefetch(folder, chunk=64), 1010)
+        import threading
+        stopped = threading.Event()
+        stopped.set()
+        self.assertEqual(select_checkpoint.prefetch(folder, stopped), 0)
+
+
 class ContrastReportTest(unittest.TestCase):
     """scripts/evaluation/contrast_report.py: the lines of stage one (plan 11-28) as code."""
 
