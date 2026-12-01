@@ -88,6 +88,11 @@ class LLMClient:
                     return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as err:
                 detail = err.read().decode("utf-8", "replace")[:500]
+                if err.code in (400, 413, 422) and "response_format" in detail:
+                    # the server does not take the structured output we ask for (12-01: vLLM 0.5.4 in the wrong
+                    # environment): a setup error that fails every request, never a verdict on one item
+                    raise LLMError(f"服务器不接受 response_format（结构化输出），多半是 vLLM 版本不对，第二阶段要在 "
+                                   f"data-labeling 环境里跑。HTTP {err.code}: {detail}") from err
                 if err.code in (400, 413, 422):
                     raise LLMUnprocessable("request_rejected", f"HTTP {err.code}: {detail}") from err
                 if err.code not in (408, 429) and err.code < 500:

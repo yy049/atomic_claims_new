@@ -315,14 +315,13 @@ class LLMClientTest(unittest.TestCase):
         self.assertIn("4096", str(raised.exception))
         self.assertEqual(len(calls), 1)            # asking again would only truncate again
 
-    def test_rejected_request_is_final(self):
+    def rejecting_server(self, body):
         import threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
 
         class Reject(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
-                body = b'{"error": "maximum context length is 16384 tokens"}'
                 self.send_response(400)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -333,15 +332,25 @@ class LLMClientTest(unittest.TestCase):
 
         server = HTTPServer(("127.0.0.1", 0), Reject)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            client = self.client(base_url=f"http://127.0.0.1:{server.server_address[1]}/v1")
-            with self.assertRaises(LLMUnprocessable) as raised:
-                client._chat_json([{"role": "user", "content": "x"}], {}, "decompose", None, 0.0)
-            self.assertEqual(raised.exception.code, "request_rejected")
-            self.assertIn("maximum context length", str(raised.exception))
-        finally:
-            server.shutdown()
-            server.server_close()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return self.client(base_url=f"http://127.0.0.1:{server.server_address[1]}/v1", http_retries=0)
+
+    def test_rejected_request_is_final(self):
+        client = self.rejecting_server(b'{"error": "maximum context length is 16384 tokens"}')
+        with self.assertRaises(LLMUnprocessable) as raised:
+            client._chat_json([{"role": "user", "content": "x"}], {}, "decompose", None, 0.0)
+        self.assertEqual(raised.exception.code, "request_rejected")
+        self.assertIn("maximum context length", str(raised.exception))
+
+    def test_a_server_without_structured_output_is_a_setup_error(self):
+        """vLLM 0.5.4 rejects response_format json_schema (12-01): that must stop the run, not pass for a verdict."""
+        client = self.rejecting_server(b'{"message": "[{\'loc\': (\'body\', \'response_format\', \'type\'), '
+                                       b'\'msg\': \"Input should be \'text\' or \'json_object\'\"}]"}')
+        with self.assertRaises(LLMError) as raised:
+            client._chat_json([{"role": "user", "content": "x"}], {}, "entail_judge", None, 0.0)
+        self.assertNotIsInstance(raised.exception, LLMUnprocessable)
+        self.assertIn("data-labeling", str(raised.exception))
 
 
 class ScriptedLLM:
