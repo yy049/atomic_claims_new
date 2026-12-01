@@ -402,6 +402,7 @@ dpo:                              # 第 18 步：DPO 偏好对的导出（script
     ta-repro-b192: {model: outputs_models/sft-ta-repro/checkpoint-120, seed: 42, as_is: true, data: ta-repro, batch: 192, checkpoint_every: 10}
     # 证据对照训练阶段一（计划 11-28）：本方法 SFT 选中的检查点接对照 DPO，偏好对是 contrast.py export 写的成组正反对，超参同 E11
     evidence-contrast-s42: {model: outputs_models/sft-evidence-contrast/checkpoint-540, seed: 42, data: evidence-contrast}
+    evidence-contrast-s43: {model: outputs_models/sft-evidence-contrast-seed43/checkpoint-560, seed: 43, data: evidence-contrast}   # 偏好对和 s42 同一份（不依赖 SFT 的采样），seed 只管顺序
 
 contrast:                         # 证据对照训练（计划 11-27、11-28；gemini/32、claude/33；scripts/train/contrast.py）
   run: outputs_label_full         # 原记录的标注和目标
@@ -483,6 +484,7 @@ trust:                            # 第 15 步：在 Trust-Score 的四个评测
     dpo-evidence-seed43: {model: outputs_models/dpo-evidence-s43/checkpoint-140, shot: 0}
     # 证据对照训练阶段一（计划 11-28）：本方法 SFT，检查点按第 14b 步选（11-30：seed 42 选第 540 步）
     evidence-contrast: {model: outputs_models/sft-evidence-contrast/checkpoint-540, shot: 0}
+    evidence-contrast-seed43: {model: outputs_models/sft-evidence-contrast-seed43/checkpoint-560, shot: 0}   # 第 14b 步选第 560 步（12-01）
     # 本方法完整版（对照 DPO）：第 14b 步选第 20 步，早于第 40 步，用户 11-30 定主表行照用，另加训完时的第 150 步作敏感性检验（只跑第 15 步）
     dpo-evidence-contrast: {model: outputs_models/dpo-evidence-contrast-s42/checkpoint-20, shot: 0}
     dpo-evidence-contrast-150: {model: outputs_models/dpo-evidence-contrast-s42/checkpoint-150, shot: 0}
