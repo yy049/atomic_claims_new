@@ -8887,7 +8887,7 @@ class ContrastDevTest(unittest.TestCase):
             self.assertEqual(contrast_dev.main(["report", f"m={root}/gen.jsonl", "--contrast-dir", root, "--run", root,
                                                 "--out-dir", out]), 0)
         with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
-            found = json.load(f)["m"]
+            found = json.load(f)["rows"]["m"]
         self.assertEqual(found["false_refusal"], 0.0)                       # a, b, q answered
         self.assertEqual(found["natural_refusal"], 100.0)                   # c refused
         self.assertEqual(found["none"]["original_refusal"], 0.0)
@@ -8898,6 +8898,22 @@ class ContrastDevTest(unittest.TestCase):
         self.assertEqual(found["qampari_part"]["kept"]["written_variant"], 100.0)
         self.assertAlmostEqual(found["marked_share"], 100 * 2 / 3)          # a and q carry the mark
         self.assertEqual(contrast_dev.answer_items("Heat (uncertain) [1], The Thing [2]", "(uncertain)"), {"heat", "thing"})
+        # a second model that refuses b#none too: J higher by 50, the false refusals the same
+        other = [dict(r, output=refusal) if r["id"] == "b#none" else r for r in gen]
+        with open(os.path.join(root, "other.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(r) + "\n" for r in other)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(contrast_dev.main(["report", f"m={root}/gen.jsonl", f"o={root}/other.jsonl", "--compare", "o:m",
+                                                "--contrast-dir", root, "--run", root, "--out-dir", out, "--resamples", "50"]), 0)
+        with open(os.path.join(out, "report.json"), encoding="utf-8") as f:
+            pair = json.load(f)["comparisons"][0]
+        self.assertEqual((pair["ours"], pair["theirs"]), ("o", "m"))
+        self.assertEqual(pair["J"]["point"], 50.0)
+        self.assertEqual(pair["false_refusal"]["point"], 0.0)
+        self.assertLessEqual(pair["J"]["span"][0], pair["J"]["span"][1])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(contrast_dev.main(["report", f"m={root}/gen.jsonl", "--compare", "m:x", "--contrast-dir", root,
+                                                "--run", root, "--out-dir", out]), 1)
 
 
 class ContrastReportTest(unittest.TestCase):

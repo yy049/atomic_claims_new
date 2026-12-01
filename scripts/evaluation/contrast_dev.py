@@ -16,12 +16,17 @@ outputs_select/<version>/; `one` writes one file for any model on the same recor
                    variant, and the items left, by name in the answer list
 Refusals are Trust-Score's (select.refusal_flag / refusal_threshold); a QAMPARI item is written when its name, through
 Trust-Score's normalisation, is one of the answer's comma-separated items.
+
+--compare A:B (labels of single files, repeatable) adds the paired differences A - B of J, the false refusals and the
+refusals on none and part variants, with 95% intervals from resampling the answering originals, the none variants and
+the part variants (each on its own, the same draws for every comparison; posthoc.seed, --resamples).
 """
 import argparse
 import collections
 import glob
 import json
 import os
+import random
 import re
 import sys
 
@@ -85,6 +90,33 @@ def figures(rows, plan, pools, refuses, hedge):
     return out
 
 
+def refusal_vectors(rows, plan, refuses):
+    """(answering originals, none variants, part variants): one 0/1 refusal per record, in a fixed order."""
+    answering = [int(refuses(r["output"])) for i, r in sorted(rows.items()) if "#" not in i and r["target_behaviour"] != "refuse"]
+    kinds = {kind: [int(refuses(rows[v]["output"])) for v, e in sorted(plan.items())
+                    if e["kind"] == kind and v in rows and e["source"] in rows] for kind in ("none", "part")}
+    return answering, kinds["none"], kinds["part"]
+
+
+def paired_differences(a, b, draws):
+    """{measure: {"point", "span"}} of a - b, each a refusal_vectors() of the same records."""
+    def measures(vectors, picks):
+        orig, none, part = (v if p is None else [v[k] for k in p] for v, p in zip(vectors, picks))
+        false, none_rate, part_rate = (100 * sum(x) / len(x) for x in (orig, none, part))
+        return {"J": none_rate - false, "false_refusal": false, "none_refusal": none_rate, "part_refusal": part_rate}
+    point = {k: v - measures(b, (None, None, None))[k] for k, v in measures(a, (None, None, None)).items()}
+    seen = collections.defaultdict(list)
+    for picks in draws:
+        x, y = measures(a, picks), measures(b, picks)
+        for k in x:
+            seen[k].append(x[k] - y[k])
+    out = {}
+    for k, values in seen.items():
+        values.sort()
+        out[k] = {"point": point[k], "span": [values[int(.025 * len(values))], values[int(.975 * len(values)) - 1]]}
+    return out
+
+
 def generation_files(spec):
     """[(label, path)] of `name=folder-or-file`: a step 14b folder gives one entry per checkpoint, in step order."""
     name, _, path = spec.partition("=")
@@ -113,7 +145,7 @@ def report(args, cfg):
         if text not in memo:
             memo[text] = reads_as_refusal(text, flag, threshold)
         return memo[text]
-    found = {}
+    found, vectors = {}, {}
     for spec in args.generations:
         for label, path in generation_files(spec):
             if not os.path.exists(path):
@@ -121,9 +153,22 @@ def report(args, cfg):
                 return 1
             rows = {r["id"]: r for r in _jsonl(path)}
             found[label] = {"file": path, **figures(rows, plan, pools, refuses, hedge)}
-    lines = report_lines(found)
+            vectors[label] = refusal_vectors(rows, plan, refuses)
+    comparisons = []
+    if args.compare:
+        rng = random.Random(cfg["posthoc"]["seed"])
+        first = next(iter(vectors.values()))
+        draws = [tuple([rng.randrange(len(v)) for _ in v] for v in first) for _ in range(args.resamples)]
+        for spec in args.compare:
+            a, _, b = spec.partition(":")
+            if a not in vectors or b not in vectors or [len(v) for v in vectors[a]] != [len(v) for v in vectors[b]]:
+                print(f"--compare {spec}：两边要是同一批记录上的单个生成文件（已读：{', '.join(vectors)}）。", file=sys.stderr)
+                return 1
+            comparisons.append({"ours": a, "theirs": b, **paired_differences(vectors[a], vectors[b], draws)})
+    lines = report_lines(found, comparisons)
     os.makedirs(args.out_dir, exist_ok=True)
-    for name, text in (("report.json", json.dumps(found, indent=2, ensure_ascii=False)), ("report.md", "\n".join(lines) + "\n")):
+    data = {"rows": found, "comparisons": comparisons, "resamples": args.resamples if comparisons else None}
+    for name, text in (("report.json", json.dumps(data, indent=2, ensure_ascii=False)), ("report.md", "\n".join(lines) + "\n")):
         tmp = os.path.join(args.out_dir, name + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
@@ -136,7 +181,11 @@ def _n(value, signed=False):
     return "—" if value is None else (f"{value:+.1f}" if signed else f"{value:.1f}")
 
 
-def report_lines(found):
+def _span(entry):
+    return f"{entry['point']:+.1f} [{entry['span'][0]:+.1f}, {entry['span'][1]:+.1f}]"
+
+
+def report_lines(found, comparisons=()):
     first = next(iter(found.values()), None)
     lines = ["# 证据对照训练：验证划分上的最小对（scripts/evaluation/contrast_dev.py 生成，不要手改）", "",
              "训练侧验证划分，只作诊断，不是阶段一的判线。拒答按 Trust-Score 的规则认。"]
@@ -154,6 +203,13 @@ def report_lines(found):
                      f"{_n(f['J'], True)} | {_n(f['part']['variant_refusal'])} | {_n(q['removed']['written_original'])} / {_n(q['removed']['written_variant'])} | "
                      f"{_n(q['kept']['written_original'])} / {_n(q['kept']['written_variant'])} | {_n(f['marked_share'])} |")
     lines.append("")
+    if comparisons:
+        lines += ["配对比较（同一批记录；区间是目标作答的原题、none 变体、part 变体各自重抽样的 95% 区间）：", "",
+                  "| 比较 | J 差 | 误拒差 | none 变体拒答差 | part 变体误拒差 |", "|---|---|---|---|---|"]
+        for c in comparisons:
+            lines.append(f"| {c['ours']} − {c['theirs']} | {_span(c['J'])} | {_span(c['false_refusal'])} | {_span(c['none_refusal'])} | "
+                         f"{_span(c['part_refusal'])} |")
+        lines.append("")
     return lines
 
 
@@ -164,6 +220,8 @@ def main(argv=None):
                         help="a step 14b folder (every checkpoint) or one generation file of select_checkpoint.py")
     parser.add_argument("--contrast-dir", default=None, help="where plan.jsonl is (default contrast.out_dir)")
     parser.add_argument("--run", default=None, help="the run whose targets.jsonl holds the original pools (default contrast.run)")
+    parser.add_argument("--compare", action="append", default=[], metavar="A:B", help="paired differences A - B of two labels")
+    parser.add_argument("--resamples", type=int, default=2000)
     parser.add_argument("--out-dir", default=OUT_DIR)
     parser.add_argument("--config")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
