@@ -8805,6 +8805,47 @@ class GateVsFilterTest(unittest.TestCase):
 
 
 class SelectPrefetchTest(unittest.TestCase):
+    def test_one_writes_into_a_folder_it_makes(self):
+        """`one` makes the output folder itself (12-01: a missing folder lost the generation after the model loaded)."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        checkpoint = os.path.join(root, "ckpt")
+        os.makedirs(checkpoint)
+        with open(os.path.join(checkpoint, "config.json"), "w") as f:
+            json.dump({"eos_token_id": 9}, f)
+        data = os.path.join(root, "test.jsonl")
+        with open(data, "w") as f:
+            f.write(json.dumps({"id": "r1", "dataset": "asqa", "question": "Q?", "behaviour": "answer",
+                                "messages": [{"role": "user", "content": "Q?"}, {"role": "assistant", "content": "A."}]}) + "\n")
+
+        class Tokenizer:
+            bos_token_id = 0
+            def apply_chat_template(self, messages, **kwargs):
+                return messages[0]["content"]
+            def __call__(self, text):
+                return {"input_ids": [0, 1, 2]}
+
+        class LLM:
+            def __init__(self, *args, **kwargs):
+                pass
+            def get_tokenizer(self):
+                return Tokenizer()
+            def generate(self, prompts, params, use_tqdm=True):
+                one = types.SimpleNamespace(text="A [1].", finish_reason="stop", token_ids=[5, 6])
+                return [types.SimpleNamespace(outputs=[one], prompt_token_ids=[0, 1, 2]) for _ in prompts]
+
+        class SamplingParams:
+            def __init__(self, **kwargs):
+                self.stop_token_ids = kwargs.get("stop_token_ids", [])
+
+        fake = types.SimpleNamespace(LLM=LLM, SamplingParams=SamplingParams, __version__="stub")
+        out_base = os.path.join(root, "not", "there", "model")
+        with mock.patch.dict(sys.modules, {"vllm": fake}), contextlib.redirect_stdout(io.StringIO()):
+            select_checkpoint.generate_one(checkpoint, data, out_base, load_config())
+        with open(out_base + ".jsonl", encoding="utf-8") as f:
+            self.assertEqual(json.loads(f.readline())["output"], "A [1].")
+        self.assertTrue(os.path.exists(out_base + ".json"))
+
     def test_prefetch_reads_only_the_weight_files(self):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder)

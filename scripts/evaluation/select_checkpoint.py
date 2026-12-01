@@ -131,6 +131,11 @@ def generate_one(checkpoint, data_path, out_base, cfg, samples=1):
     select = cfg["select"]
     records = _jsonl(data_path)
     stop = eos_token_ids(checkpoint)
+    # the folder is made, and shown to be writable, before the model takes its time to load (12-01: an hour and a
+    # half of loading was lost when `one` found no folder to write to)
+    os.makedirs(os.path.dirname(os.path.abspath(out_base)), exist_ok=True)
+    _write(out_base + ".jsonl", "")
+    os.remove(out_base + ".jsonl")
     started = time.time()
     llm = LLM(checkpoint, dtype="bfloat16", seed=select["seed"], max_model_len=select["max_length"],
               gpu_memory_utilization=select["gpu_memory_utilization"])
